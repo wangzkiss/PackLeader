@@ -1279,9 +1279,23 @@ async function main(): Promise<void> {
         let from = 0
         let to = session.events.length
         let jumpTo: number | undefined
+        // 「从事件中间开始」时往前找一个安全起点：回放是按事件顺序画的，
+        // 从 tool/result 或 step/end 起头会画出没有父节点的孤儿行（工具行找不到 call、
+        // 步骤卡没有卡头）。所以起点一律退到最近的 step/start 或 user/message。
+        const safeStart = (index: number): number => {
+          for (let i = index; i >= 0; i--) {
+            const k = session.events[i]?.kind
+            if (k === 'step/start' || k === 'user/message' || k === 'turn/start') return i
+          }
+          return 0
+        }
         if (mode === 'before') {
+          // 往上翻一段：和首屏一样按事件数限流，不再「一整轮一次性给」——
+          // 一轮 240 个事件要 2.4 秒，用户点一次「显示更早的对话」就得等这么久。
           to = cursor
-          from = turnStart(questionBefore(to))
+          const backEvents = Math.max(8, Math.min(400, Number(cmd.tailEvents ?? 40)))
+          const begin = Math.max(0, to - backEvents)
+          from = begin === 0 ? 0 : safeStart(begin)
         } else if (mode === 'after') {
           from = cursor
           const question = questions.find((index) => index >= from)
@@ -1294,13 +1308,13 @@ async function main(): Promise<void> {
           to = next === undefined ? session.events.length : turnStart(next)
           jumpTo = question
         } else {
-          // 首屏：最后几轮一起给。只给最后一轮的话，长对话一打开就得往上翻几十次，
-          // 每翻一次一次往返（~270ms），体验上跟"卡"没区别。
-          // 首屏只给最新一轮。历史过程卡的 WPF 控件很多，默认六轮会让一次会话切换
-          // 创建数百个元素；更早轮次由顶部按钮/问题索引按需加载。调用方仍可显式传 turns。
-          const maxTailTurns = Math.max(1, Math.min(50, Number(cmd.turns ?? 1)))
-          const startAt = Math.max(0, questions.length - maxTailTurns)
-          from = turnStart(questions[startAt] ?? 0)
+          // 首屏：取最后一段事件，而不是最后一整轮。
+          // 一轮长任务可能有几百个事件（实测一个 3 轮的会话里最后一轮就有 240 个），
+          // 而前端每画一个事件要 10~20ms（PowerShell 侧逐控件构造，布局占不到两成），
+          // 整轮交给它就是两秒以上。这里按事件数切一段，更早的部分由顶部
+          // 「↑ 显示更早的对话」按 before 拉。
+          const tailEvents = Math.max(8, Math.min(400, Number(cmd.tailEvents ?? 40)))
+          from = safeStart(Math.max(0, session.events.length - tailEvents))
         }
         // 一次别把整段历史塞成一行大 JSON：PowerShell 侧 ConvertFrom-Json 是同步的，
         // 几 MB 的一行会把 UI 线程卡住。按字节切，切了就让前端接着拉下一段。

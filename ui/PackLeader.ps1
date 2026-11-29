@@ -1068,15 +1068,8 @@ $script:historyTailFill = $false
 $Scroller = $window.FindName('Scroller')
 $QuestionIndexCanvas = $window.FindName('QuestionIndexCanvas')
 $rootGrid = $window.FindName('RootGrid')
-# 滑到顶就自动补一批更早的记录（点顶部那一行也一样）。
-# 补的内容插在上方、视口会往下跳，Load-OlderHistory 里会补回去。
-$Scroller.Add_ScrollChanged({
-  param($s, $e)
-  if ($script:historyLoading -or $script:historyBefore -le 0) { return }
-  if ($e.VerticalChange -ge -0.5) { return }
-  if ($e.VerticalOffset -gt 0.5) { return }
-  Load-OlderHistory
-})
+# 只响应用户在顶部继续向上滚；不能用 ScrollChanged 自动加载，因为插入历史后
+# 恢复偏移、布局变化也会触发它，导致 before 一批接一批把整段历史全部铺开。
 $Scroller.Add_PreviewMouseWheel({
   param($s, $e)
   if ($e.Delta -le 0 -or $s.VerticalOffset -gt 0.5 -or $script:historyLoading -or $script:historyBefore -le 0) { return }
@@ -1748,9 +1741,19 @@ function Get-LiveHintText {
   return '正在处理…'
 }
 
+# 批量模式下推迟头行刷新的名册（见 Continue-ReplayRender）
+$script:replayBatch = $false
+$script:batchTurns = New-Object System.Collections.ArrayList
+$script:batchSteps = New-Object System.Collections.ArrayList
+$script:batchGroups = New-Object System.Collections.ArrayList
+
 # 刷新状态行：阶段词 + 计时；结束了就把绿点熄掉、词换成「已完成」
 function Update-TurnProc($t) {
   if (-not $t) { return }
+  if ($script:replayBatch -and -not $t.Done -and $script:renderEventIndex -ge 0) {
+    if (-not $script:batchTurns.Contains($t)) { $script:batchTurns.Add($t) | Out-Null }
+    return
+  }
   $verb = $(if ($t.Done -or (-not $t.Live)) { '已完成' } else { $script:thinkVerb })
   if (-not $verb) { $verb = '思考中' }
   # 历史里读回来的轮次（Live=$false）已经定局：进度词只报「已完成」，不再显示阶段词。
@@ -1938,6 +1941,8 @@ function Toggle-TurnProc($t) {
   # 一轮展开先看到的是「第 1 步… 第 2 步…」的目录，想看哪一步再点哪一步，
   # 不然一轮十几步会把每一段的思考链和工具行全铺开，翻半天也看不到别的步。
   if ($t.Open) {
+    # 展开这一轮时，卡身里挂着 pending 的正文才第一次画（见 Set-AssistantTextOf）
+    Set-AssistantTextIn $t.Body
     foreach ($node in @($t.StepNodes)) {
       if (-not $node) { continue }
       if (-not $node.Open) { continue }
@@ -2103,6 +2108,10 @@ function New-StepBlock {
 # 摘要取「这一步的结论」第一行；还在跑的时候取最新那段思考的开头。
 function Update-StepHead($n) {
   if (-not $n) { return }
+  if ($script:replayBatch -and -not $n.Done -and $script:renderEventIndex -ge 0) {
+    if (-not $script:batchSteps.Contains($n)) { $script:batchSteps.Add($n) | Out-Null }
+    return
+  }
   $arrow = $(if ($n.Open) { '▾' } else { '▸' })
   $snip = [string]$n.Snip
   if (-not $snip) {
@@ -2198,6 +2207,8 @@ function Test-StepHasText($node) {
   if ($node.Snip -and ([string]$node.Snip).Trim()) { return $true }
   if (-not $node.TextHost) { return $false }
   foreach ($k in @($node.TextHost.Children)) {
+    # 延迟渲染的正文块：文本还挂在 Tag 上没画，但它是真有内容
+    if ($k.Tag -is [hashtable] -and $k.Tag.ContainsKey('pending') -and [string]$k.Tag.pending) { return $true }
     $txt = ''
     if ($k -is [System.Windows.Controls.TextBlock]) { $txt = $k.Text }
     elseif ($k.Text) { $txt = $k.Text }
@@ -2223,18 +2234,58 @@ function Move-StepContent($from, $to) {
     }
   }
   # 原来的结论区（空的正文层）整块丢掉：留着就是一个孤零零的空白行，
-  # 界面上看起来像有个 ×/空框挂在卡中间
-  if ($from.TextHost) { $from.TextHost.Children.Clear() }
+  # 界面上看起来像有个 ×/空框挂在卡中间。
+  # 正文块可能是延迟渲染的（Tag 上挂着 pending）：它随正文层一起搬走，别丢。
+  if ($from.TextHost) {
+    foreach ($k in @($from.TextHost.Children)) {
+      $from.TextHost.Children.Remove($k) | Out-Null
+      $to.TextHost.Children.Add($k) | Out-Null
+    }
+  }
   $to.Tools += $from.Tools
   # 思考时间也带上，卡头「思考 Xs」才不是白丢
   $to.ReasonSecs += $from.ReasonSecs
   Update-StepHead $to
 }
 
+# 把一块延迟渲染的正文真正画出来。
+# 历史回放里 Add-AssistantMessage 建出的正文块只带着 Tag=@{pending=...}（外加一个空 TextBlock），
+# 文本不解析、不建控件；展开所在步骤卡（或轮过程区）时才走这里。
+function Set-AssistantText($node) {
+  if (-not $node) { return }
+  if ($node.TextHost) { Set-AssistantTextIn $node.TextHost }
+  if ($node.Body -and $node.Card) { Set-AssistantTextIn $node.Body }
+}
+
+# 遍历一个容器，把里面还挂着 pending 的正文块画出来
+function Set-AssistantTextIn($panel) {
+  if (-not $panel) { return }
+  foreach ($k in @($panel.Children)) { Set-AssistantTextOf $k }
+}
+
+# 单块正文：Tag 上挂着 pending 才画（画完就摘掉，重复展开不再重绘）
+function Set-AssistantTextOf($block) {
+  if (-not $block) { return }
+  $tag = $block.Tag
+  if ($tag -isnot [hashtable]) { return }
+  if (-not $tag.ContainsKey('pending')) { return }
+  $txt = [string]$tag.pending
+  $tag.Remove('pending')
+  if (-not $txt) { return }
+  # 正文块的孩子：先是头行（DockPanel）+ 正文宿主。宿主里的空 TextBlock 由 Render-Markdown 清掉。
+  $host = $null
+  foreach ($c in @($block.Children)) {
+    if ($c -is [System.Windows.Controls.StackPanel]) { $host = $c }
+  }
+  if (-not $host) { return }
+  Render-Markdown $host $txt
+}
+
 # 点步骤卡头：展开 / 收起这一步的思考与工具
 function Toggle-StepBlock($n) {
   if (-not $n) { return }
   $n.Open = -not $n.Open
+  if ($n.Open) { Set-AssistantText $n }
   $n.Body.Visibility = $(if ($n.Open) { 'Visible' } else { 'Collapsed' })
   Update-StepHead $n
 }
@@ -2263,9 +2314,11 @@ function Close-TurnProc {
   if ($t.Body -and $t.Final) {
     # 兜底：正文直接挂在过程区上（没有步骤卡），先把它挑出来
     foreach ($k in @($t.Body.Children)) {
-      if ($k.Tag -eq 'assistant') {
+      if ($k.Tag -eq 'assistant' -or ($k.Tag -is [hashtable] -and $k.Tag.ContainsKey('pending'))) {
         $t.Body.Children.Remove($k) | Out-Null
         $t.Final.Children.Add($k) | Out-Null
+        # 搬到 Final 的结论是要一直看得见的：挂着的 pending 在这里立刻画
+        Set-AssistantTextOf $k
       }
     }
     # 最后一段结论：从后往前找第一张带正文的步骤卡，把它的正文块搬到 Final，
@@ -2282,9 +2335,11 @@ function Close-TurnProc {
       if (-not $sn -or -not $sn.TextHost) { continue }
       $moved = $false
       foreach ($k in @($sn.TextHost.Children)) {
-        if ($k.Tag -eq 'assistant') {
+        if ($k.Tag -eq 'assistant' -or ($k.Tag -is [hashtable] -and $k.Tag.ContainsKey('pending'))) {
           $sn.TextHost.Children.Remove($k) | Out-Null
           $t.Final.Children.Add($k) | Out-Null
+          # 最后一段结论不随轮头折叠：挂着的 pending 在这里立刻画出来
+          Set-AssistantTextOf $k
           $moved = $true
         }
       }
@@ -2331,6 +2386,10 @@ function Format-ToolSecs([double]$ms) {
 
 function Update-ToolGroup($g) {
   if (-not $g) { return }
+  if ($script:replayBatch -and $script:renderEventIndex -ge 0) {
+    if (-not $script:batchGroups.Contains($g)) { $script:batchGroups.Add($g) | Out-Null }
+    return
+  }
   $arrow = $(if ($g.Open) { '▾' } else { '▸' })
   # 左侧固定成「N 次工具调用 · 共 8.4s」：合计只算已经回来的调用，
   # 还在跑的那件由右边的红字和底部胶囊报，这串数字才不会每 100ms 自己往上跳
@@ -4112,13 +4171,12 @@ function Render-ReplayEvent($ev) {
       Close-ToolGroup
       if (-not $script:currentAssistant) { $script:currentAssistant = Add-AssistantMessage }
       $txt = [string]$ev.text
-      if ($txt.Length -gt $script:replayFoldChars) {
-        # 一条几千字的回答一次全画出来，布局和滚动都会变慢：先画前面一段
-        Render-Markdown $script:assistantBody $txt.Substring(0, $script:replayFoldChars)
-        Add-FoldMore $script:assistantBody $txt.Substring($script:replayFoldChars) ($txt.Length - $script:replayFoldChars)
-      } else {
-        Render-Markdown $script:assistantBody $txt
-      }
+      # 历史轮的过程默认是收起的（Close-TurnProc 只把最后一段结论搬到 Final，
+      # 其余正文跟着步骤卡一起收起）。所以这里不再逐条 Render-Markdown：
+      # 一条两百多 KB 的回答全解析成 Inline 要一两百毫秒，画出来还看不见。
+      # 正文先挂在步骤节点上，展开这一步时才真正画（Set-AssistantText）。
+      $script:assistantBox.text = $txt
+      $script:assistantBody.Tag = @{ pending = $txt }
       # 卡头摘要取这条消息的第一行（回放里收起态就看这一行）
       Set-StepConclusion $script:stepNode $txt
       $script:currentAssistant = $null
@@ -4804,8 +4862,10 @@ function Start-HistoryRender($e) {
   if ($mode -eq 'before') {
     $insertAt = 0
     if ($script:moreRow -and $Transcript.Children.IndexOf($script:moreRow) -eq 0) { $insertAt = 1 }
+    $anchorOffset = $Scroller.VerticalOffset
+    $anchorExtent = $Scroller.ExtentHeight
     $Transcript.Children.Insert($insertAt, $panel)
-    $script:replayRenderJob = @{ events = $events; from = $from; next = 0; panel = $panel; mode = $mode; truncated = [bool]$e.truncated; nextFrom = [int]$e.nextFrom }
+    $script:replayRenderJob = @{ events = $events; from = $from; next = 0; panel = $panel; mode = $mode; truncated = [bool]$e.truncated; nextFrom = [int]$e.nextFrom; anchorOffset = $anchorOffset; anchorExtent = $anchorExtent }
   } else {
     $Transcript.Children.Add($panel) | Out-Null
     $script:replayRenderJob = @{ events = $events; from = $from; next = 0; panel = $panel; mode = $mode; jumpTo = $e.jumpTo; truncated = [bool]$e.truncated; nextFrom = [int]$e.nextFrom }
@@ -4820,11 +4880,16 @@ function Start-HistoryRender($e) {
 function Continue-ReplayRender {
   $job = $script:replayRenderJob
   if (-not $job) { return }
-  $chunkOffset = $Scroller.VerticalOffset
-  $chunkExtent = if ($job.mode -eq 'before') { $Scroller.ExtentHeight } else { 0 }
   $prevHost = $script:renderHost
   $script:renderHost = $job.panel
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  # 批量模式：一整批事件只建控件，头行（轮头 / 步骤卡头 / 工具组头）先只登记
+  # 到名册里，整批画完统算一次。每个事件都重算这三处文案的话，纯 PowerShell
+  # 的字符串拼接 + 多次 .Text 赋值会吃掉相当一部分渲染时间，而且中间态
+  # 用户根本看不见（这一批是连着画完的）。
+  if (-not $script:replayBatch) {
+    $script:replayBatch = $true
+  }
   try {
     while ([int]$job.next -lt $job.events.Count -and $sw.ElapsedMilliseconds -lt 12) {
       $script:renderEventIndex = [int]$job.from + [int]$job.next
@@ -4834,11 +4899,6 @@ function Continue-ReplayRender {
   } finally {
     $script:renderEventIndex = -1
     $script:renderHost = $prevHost
-  }
-  if ($job.mode -eq 'before') {
-    $Scroller.UpdateLayout()
-    $delta = $Scroller.ExtentHeight - [double]$chunkExtent
-    if ($delta -gt 0) { $Scroller.ScrollToVerticalOffset($chunkOffset + $delta) }
   }
   if ([int]$job.next -lt $job.events.Count) {
     # 靠 50ms 定时器轮询接着画的话，每帧只干 12ms、空等 38ms，长历史切过去就是
@@ -4858,8 +4918,23 @@ function Continue-ReplayRender {
 
   Close-TurnProc
   Close-ToolGroup
+  # 批量模式收尾：把这一批里推迟的头行统一刷一遍（各函数仍是幂等的）
+  $script:replayBatch = $false
+  foreach ($t in @($script:batchTurns)) { Update-TurnProc $t }
+  foreach ($n in @($script:batchSteps)) { Update-StepHead $n }
+  foreach ($g in @($script:batchGroups)) { Update-ToolGroup $g }
+  $script:batchTurns.Clear() | Out-Null
+  $script:batchSteps.Clear() | Out-Null
+  $script:batchGroups.Clear() | Out-Null
   $script:currentAssistant = $null
   $script:replayRenderJob = $null
+  if ($job.mode -eq 'before') {
+    # 整批只强制布局一次。以前每个渲染切片都 UpdateLayout，会把 240 个事件放大成
+    # 多次完整测量/排列，并产生数百毫秒的 UI stall。
+    $Scroller.UpdateLayout()
+    $delta = $Scroller.ExtentHeight - [double]$job.anchorExtent
+    if ($delta -gt 0) { $Scroller.ScrollToVerticalOffset(([double]$job.anchorOffset) + $delta) }
+  }
   # 历史画完了：如果这个会话此刻真的还有一轮在跑，末尾补一张活卡（呼吸灯 + 阶段词 + 计时）。
   # 历史里的轮次都已经定格「已完成」，进行中的状态只由这张活卡来报，两者不会混在一起。
   # 这一轮的事件可能先于历史到达（那时 $script:turnProc 已经是活卡），那就不再补第二张。
@@ -4927,7 +5002,7 @@ function Update-ReplayMore {
       $b.BorderBrush = (Brush '#1FFFFFFF')
       $b.BorderThickness = '1'
       $b.Template = (New-FlatTemplate)
-      $b.ToolTip = '也可以直接往上滚，到底会自动加载'
+      $b.ToolTip = '也可以直接往上滚，到顶会自动加载'
       $b.Add_Click({ param($s, $e) Load-OlderHistory })
       $script:moreRow = $b
     }

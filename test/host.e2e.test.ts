@@ -195,18 +195,24 @@ test('host: ready sends a question index and history-slice returns only the requ
     host.send({ cmd: 'history-slice', session: savedSession.id, requestId: 1, mode: 'tail' })
     const slice = await host.next('history-slice')
     assert.equal(slice.requestId, 1)
-    // tail 默认只给最后一轮，避免打开长会话时一次创建数百个 WPF 控件。
-    assert.equal(slice.from, 3)
+    // tail 默认取最后 40 个事件（这里整个会话才 5 个），所以从 0 开始；
+    // 起点要落在事件边界上，不能从 tool/result、step/end 这种半截事件起头。
+    assert.equal(slice.from, 0)
     assert.deepEqual((slice.events as Array<{ kind: string }>).map((event) => event.kind), [
+      'session/start',
+      'user/message',
+      'assistant/message',
       'turn/start',
       'user/message',
       'assistant/message',
     ])
 
-    host.send({ cmd: 'history-slice', session: savedSession.id, requestId: 11, mode: 'tail', turns: 2 })
-    const widerTail = await host.next('history-slice')
-    assert.equal(widerTail.from, 1)
-    assert.equal((widerTail.events as unknown[]).length, 5)
+    // tailEvents 有 8 的下限（再小就退回整段会话）；这里整个会话才 6 个事件，
+    // 所以给 2 也是从头开始，不会切在半截事件上。
+    host.send({ cmd: 'history-slice', session: savedSession.id, requestId: 11, mode: 'tail', tailEvents: 2 })
+    const narrowTail = await host.next('history-slice')
+    assert.equal(narrowTail.from, 0)
+    assert.equal((narrowTail.events as unknown[]).length, (slice.events as unknown[]).length)
 
     host.send({ cmd: 'history-slice', session: savedSession.id, requestId: 2, mode: 'around', target: 1 })
     const around = await host.next('history-slice')
@@ -216,8 +222,13 @@ test('host: ready sends a question index and history-slice returns only the requ
 
     host.send({ cmd: 'history-slice', session: savedSession.id, requestId: 3, mode: 'before', cursor: 3 })
     const before = await host.next('history-slice')
-    assert.equal(before.from, 1)
-    assert.deepEqual((before.events as Array<{ kind: string }>).map((event) => event.kind), ['user/message', 'assistant/message'])
+    // before 也按事件数切段（这里退到会话开头），不再一次给一整轮
+    assert.equal(before.from, 0)
+    assert.deepEqual((before.events as Array<{ kind: string }>).map((event) => event.kind), [
+      'session/start',
+      'user/message',
+      'assistant/message',
+    ])
   } finally {
     await host.close()
     await llm.close()

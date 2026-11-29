@@ -75,6 +75,11 @@ export interface Settings {
   /** 性能日志：见 PERF_MODES；缺省＝basic */
   perf?: PerfMode
   /**
+   * 日志目录：工具调用日志、性能日志、界面运行日志都往这一处落。
+   * 留空＝默认 ~/.packleader/logs（环境变量 PL_LOGS 优先于这里的值）。
+   */
+  logsDir?: string
+  /**
    * 首字节超时（秒）：请求发出去多久还没等到第一个字节就算失败。
    * 长上下文（几十次工具调用之后）服务端 prefill 很慢，30 秒那种默认值会把正常请求判死，
    * 所以缺省给到 120 秒；真遇到更慢的网关就在 config.json 里写大一点。
@@ -304,6 +309,11 @@ export async function saveSettings(dataDir: string, patch: Settings): Promise<Se
   }
   // 性能日志开关：三档，写坏了就当没写（不能因为一个手改错的字段把采集带进未知状态）
   if (patch.perf !== undefined && (PERF_MODES as readonly string[]).includes(patch.perf)) merged.perf = patch.perf
+  // 日志目录：空串＝回到默认，所以空的时候把字段删掉（跟 verify 一个语义）
+  if (patch.logsDir !== undefined) {
+    if (patch.logsDir.trim()) merged.logsDir = patch.logsDir.trim()
+    else delete merged.logsDir
+  }
   // 超时是纯数字配置：界面上暂不暴露，但手写 config.json / 以后加输入框都能走这条路
   for (const k of ['firstByteSecs', 'idleSecs', 'requestSecs'] as const) {
     const v = patch[k]

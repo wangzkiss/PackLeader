@@ -82,7 +82,7 @@ export class Audit {
   private db: DatabaseSync | undefined
   readonly path: string
   readonly enabled: boolean
-  /** 人类可读的工具调用日志目录（按天一个 jsonl）：<dataDir>/logs */
+  /** 人类可读的工具调用日志目录（按天一个 jsonl）：默认 ~/.packleader/logs */
   readonly logsDir: string
   private toolLogDay = ''
   private toolLogFile = ''
@@ -99,9 +99,12 @@ export class Audit {
     this.logsDir = logsDir
   }
 
-  static async open(path: string): Promise<Audit> {
-    // 工具调用日志和 sqlite 审计并行：谁也不依赖谁，sqlite 挂了日志照样要有
-    const logsDir = join(dirname(path), 'logs')
+  static async open(path: string, opts: { logsDir?: string } = {}): Promise<Audit> {
+    // 工具调用日志和 sqlite 审计并行：谁也不依赖谁，sqlite 挂了日志照样要有。
+    // 生产调用方（CLI / host）显式传统一日志根 logsDir()，也就是 ~/.packleader/logs；
+    // 不传时退回 <sqlite 所在目录>/logs —— 测试用临时目录建 Audit，这样既
+    // 不会往真实的家目录写日志，也不用每个用例都记得传参数。
+    const logsDir = opts.logsDir ?? join(dirname(path), 'logs')
     try {
       mkdirSync(logsDir, { recursive: true })
     } catch {

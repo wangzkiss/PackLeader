@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, stat, utimes, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { dayStamp, newRunId, parsePerfLine, PerfLog, perfDir, prunePerfDir } from '../src/core/perf.ts'
+import { dayStamp, newRunId, parsePerfLine, PerfLog, perfDir, logsDir, prunePerfDir } from '../src/core/perf.ts'
 import { adviceOf, analyze, renderPerfReport } from '../src/core/perfreport.ts'
 import { loadSettings, saveSettings } from '../src/core/settings.ts'
 
@@ -94,8 +94,12 @@ test('perf: prunePerfDir 删过旧文件，保留今天的和不相干的文件'
   assert.equal(await exists(other), true, '不是 perf 文件的不碰')
 })
 
-test('perf: 目录默认落在 <LOCALAPPDATA>\\PackLeader\\perf', () => {
-  assert.equal(perfDir({ LOCALAPPDATA: 'C:\\L' } as NodeJS.ProcessEnv), join('C:\\L', 'PackLeader', 'perf'))
+test('perf: 日志目录默认在 ~/.packleader/logs，PL_LOGS 可整体改掉', () => {
+  // 性能日志、GUI 运行日志、工具调用日志都落这一处，不再散在 %TEMP% 和 %LOCALAPPDATA%。
+  assert.equal(logsDir({} as NodeJS.ProcessEnv), join(homedir(), '.packleader', 'logs'))
+  assert.equal(logsDir({ PL_LOGS: 'C:\\L\\logs' } as NodeJS.ProcessEnv), 'C:\\L\\logs')
+  // perfDir 是旧名字，语义已经并进 logsDir
+  assert.equal(perfDir({ PL_LOGS: 'C:\\L\\logs' } as NodeJS.ProcessEnv), 'C:\\L\\logs')
 })
 
 test('perf: run id 与日期戳的形状', () => {

@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 /**
  * PackLeader CLI
  *
@@ -30,7 +30,7 @@ import { Session } from './core/session.ts'
 import { llmTimeoutsOf, loadSettingsSync, providersOf } from './core/settings.ts'
 import { PERF_MODES } from './core/settings.ts'
 import type { PerfMode } from './core/settings.ts'
-import { PerfLog, newRunId, perfDir } from './core/perf.ts'
+import { PerfLog, newRunId, logsDir, resolveLogsDir, perfDir } from './core/perf.ts'
 import { analyze, loadPerfRecords, renderPerfReport } from './core/perfreport.ts'
 import type { Mode } from './core/types.ts'
 import { OpenAiClient } from './llm/openai.ts'
@@ -105,6 +105,8 @@ interface Config {
   llmTimeouts: { firstByteMs?: number; idleMs?: number; timeoutMs?: number }
   /** 性能日志档（off / basic / full），启动时传给界面进程 */
   perf: PerfMode
+  /** 日志目录：命令行 > PL_LOGS > config.json > ~/.packleader/logs */
+  logsDir: string
 }
 
 function resolveConfig(flags: Record<string, string | boolean>): Config {
@@ -159,6 +161,8 @@ function resolveConfig(flags: Record<string, string | boolean>): Config {
       const raw = str(flags, 'perf') ?? process.env.PL_PERF ?? saved.perf ?? 'basic'
       return (PERF_MODES as readonly string[]).includes(raw) ? (raw as PerfMode) : 'basic'
     })(),
+    // 日志目录：命令行 > PL_LOGS > config.json > ~/.packleader/logs
+    logsDir: str(flags, 'logs-dir') ?? resolveLogsDir(saved),
   }
 }
 
@@ -250,6 +254,8 @@ async function cmdGui(cfg: Config, flags: Record<string, string | boolean>): Pro
       PL_GUI_CWD: cfg.root,
       PL_GUI_MODE: cfg.mode,
       PL_GUI_DATA: cfg.dataDir,
+      // 日志目录一条路传下去：GUI 的 packleader-ui.log 与性能日志都写这里
+      PL_LOGS: cfg.logsDir,
       PL_GUI_BASE_URL: cfg.baseURL,
       PL_GUI_API_KEY: cfg.apiKey,
       PL_GUI_MODEL: cfg.model,
@@ -329,7 +335,7 @@ async function cmdDoctor(cfg: Config, flags: Record<string, string | boolean>): 
   let auditDetail = join(cfg.dataDir, 'audit.sqlite')
   try {
     const { Audit } = await import('./core/audit.ts')
-    const audit = await Audit.open(join(cfg.dataDir, 'audit.sqlite'))
+    const audit = await Audit.open(join(cfg.dataDir, 'audit.sqlite'), { logsDir: cfg.logsDir })
     auditOk = audit.enabled
     auditDetail = audit.enabled ? `${audit.path}（写失败不影响会话）` : `${audit.path} 不可用，仍靠 JSONL 日志`
     audit.close()
@@ -401,7 +407,7 @@ async function cmdSessions(cfg: Config): Promise<void> {
 
 async function cmdAudit(cfg: Config, flags: Record<string, string | boolean>, positional: string[]): Promise<void> {
   const { Audit } = await import('./core/audit.ts')
-  const audit = await Audit.open(join(cfg.dataDir, 'audit.sqlite'))
+  const audit = await Audit.open(join(cfg.dataDir, 'audit.sqlite'), { logsDir: cfg.logsDir })
   const sessionId = str(flags, 'session')
   const limit = num(flags, 'n') ?? 20
 
@@ -532,7 +538,7 @@ async function main(): Promise<void> {
   }
 
   const { Audit } = await import('./core/audit.ts')
-  const audit = await Audit.open(join(cfg.dataDir, 'audit.sqlite'))
+  const audit = await Audit.open(join(cfg.dataDir, 'audit.sqlite'), { logsDir: cfg.logsDir })
   const checkpoints = new Checkpoints(join(cfg.dataDir, 'ckpt'))
   const tools = createDefaultTools({ root: cfg.root, dataDir: cfg.dataDir })
   const llm = new OpenAiClient({ baseURL: cfg.baseURL, apiKey: cfg.apiKey, model: cfg.model, ...cfg.llmTimeouts })

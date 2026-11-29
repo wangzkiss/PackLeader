@@ -175,6 +175,14 @@ $script:perfT0 = 0L
 if ($env:PL_PERF_T0) { [void][long]::TryParse([string]$env:PL_PERF_T0, [ref]$script:perfT0) }
 if ($script:perfT0 -le 0) { $script:perfT0 = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
 $script:perf = $null
+# 日志根目录：默认 ~/.packleader/logs，PL_LOGS 可整体改掉。
+# 性能日志、GUI 运行日志、工具调用日志都落这一处（以前分别散在
+# %LOCALAPPDATA%\PackLeader\perf、%TEMP%、数据目录的 logs 三个地方）。
+function Get-LogsDir {
+  if ($env:PL_LOGS -and $env:PL_LOGS.Trim()) { return $env:PL_LOGS.Trim() }
+  return (Join-Path (Join-Path $env:USERPROFILE '.packleader') 'logs')
+}
+
 $script:perfFile = ''
 $script:perfMark = [System.Diagnostics.Stopwatch]::StartNew()
 
@@ -293,8 +301,10 @@ function Step-PerfWatch {
 
 if ($script:perfMode -ne 'off') {
   try {
-    $perfBase = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:TEMP }
-    $perfDir = Join-Path (Join-Path $perfBase 'PackLeader') 'perf'
+    # 日志根：默认 ~/.packleader/logs，PL_LOGS 可整体改掉。
+    # 性能日志、GUI 运行日志、工具调用日志都落这一处（以前分别散在
+    # %LOCALAPPDATA%\PackLeader\perf、%TEMP%、数据目录的 logs 三个地方）。
+    $perfDir = Get-LogsDir
     New-Item -ItemType Directory -Force -Path $perfDir | Out-Null
     $script:perfFile = Join-Path $perfDir ('ui-' + (Get-Date -Format 'yyyyMMdd') + '.jsonl')
     $script:perf = New-Object -TypeName PL.PerfWriter -ArgumentList $script:perfFile
@@ -309,7 +319,10 @@ if ($script:perfMode -ne 'off') {
   } catch { $script:perf = $null }
 }
 
-$script:guiLog = Join-Path $env:TEMP 'packleader-ui.log'
+# GUI 运行日志也落统一的日志根（默认 ~/.packleader/logs），不再写 %TEMP%。
+# 目录可能还没建（perf 关了、或第一次启动），这里自己兜一下。
+$script:guiLog = Join-Path (Get-LogsDir) 'packleader-ui.log'
+try { New-Item -ItemType Directory -Force -Path (Split-Path -Parent $script:guiLog) | Out-Null } catch { }
 # 启动早期就得能落盘：trap 里不能再依赖 Log（它自己可能就是没生效的那个）
 $script:boot = {
   param([string]$m)
@@ -318,7 +331,7 @@ $script:boot = {
 [System.IO.File]::WriteAllText($script:guiLog, "", (New-Object System.Text.UTF8Encoding $false))
 & $script:boot ("boot ps=$($PSVersionTable.PSVersion) aumid=$($script:appUserModelId) hr=$($script:aumidHr) psStart=$([Diagnostics.Process]::GetCurrentProcess().StartTime.ToString('HH:mm:ss.fff'))")
 function Log([string]$m) { & $script:boot $m }
-trap { if ($script:boot) { & $script:boot ("异常: " + ($_ | Out-String)) } else { try { [System.IO.File]::AppendAllText((Join-Path $env:TEMP 'packleader-ui.log'), ("early: " + ($_ | Out-String)), (New-Object System.Text.UTF8Encoding $false)) } catch { } }; throw }
+trap { if ($script:boot) { & $script:boot ("异常: " + ($_ | Out-String)) } else { try { $earlyDir = Get-LogsDir; New-Item -ItemType Directory -Force -Path $earlyDir | Out-Null; [System.IO.File]::AppendAllText((Join-Path $earlyDir 'packleader-ui.log'), ("early: " + ($_ | Out-String)), (New-Object System.Text.UTF8Encoding $false)) } catch { } }; throw }
 
 # 直接起 powershell ui/PackLeader.ps1（绕过启动器）时也要单实例：已经有窗口就把
 # 那个窗口叫出来，然后自己退出。启动器那边有互斥锁兜最外层，这里只按「找得到别人的
@@ -747,17 +760,21 @@ $xaml = @'
           <TextBlock Text="改完文件后自动跑它，失败会把输出回灌给模型让它自己修。留空＝自动识别（npm test / cargo test / go test / pytest）。"
                      Foreground="#5B626D" FontSize="10.5" Margin="0,5,0,0" TextWrapping="Wrap"/>
 
-          <!-- 工具调用日志：每次调用往这里追加一行，复杂任务卡在哪一步就看它 -->
-          <TextBlock Text="工具调用日志" Foreground="#ADB2B8" FontSize="11" Margin="0,13,0,5"/>
+          <!-- 日志目录：工具调用日志、性能日志、GUI 运行日志都往这一处落 -->
+          <TextBlock Text="日志目录" Foreground="#ADB2B8" FontSize="11" Margin="0,13,0,5"/>
           <DockPanel>
             <Button x:Name="CfgOpenLogs" DockPanel.Dock="Right" Content="打开目录" Height="30" Padding="12,0" Cursor="Hand"
                     FontSize="11.5" Margin="8,0,0,0" Background="Transparent" Foreground="#8AB4FF"
                     BorderBrush="#4D8AB4FF" BorderThickness="1"/>
-            <TextBox x:Name="CfgLogsDir" IsReadOnly="True" Height="30" Background="#0F1115" Foreground="#ADB2B8"
+            <Button x:Name="CfgResetLogs" DockPanel.Dock="Right" Content="恢复默认" Height="30" Padding="12,0" Cursor="Hand"
+                    FontSize="11.5" Margin="8,0,0,0" Background="Transparent" Foreground="#ADB2B8"
+                    BorderBrush="#33FFFFFF" BorderThickness="1"/>
+            <TextBox x:Name="CfgLogsDir" Height="30" Background="#0F1115" Foreground="#F9FAFB"
                      BorderBrush="#1FFFFFFF" BorderThickness="1" Padding="9,0" VerticalContentAlignment="Center"
-                     FontSize="10.5" FontFamily="Cascadia Mono, Consolas" ToolTip="日志文件：tool-calls-YYYY-MM-DD.jsonl"/>
+                     FontSize="10.5" FontFamily="Cascadia Mono, Consolas"
+                     ToolTip="留空＝默认 ~/.packleader/logs。目录里会有 tool-calls-YYYY-MM-DD.jsonl、ui-YYYYMMDD.jsonl、packleader-ui.log"/>
           </DockPanel>
-          <TextBlock Text="每次调用工具追加一行 jsonl（轮次/步号/工具/参数/审批/成败/耗时），排查复杂任务卡在哪一步就看它。"
+          <TextBlock Text="工具调用日志、性能日志、界面运行日志都写在这里。留空＝默认 ~/.packleader/logs（也可用环境变量 PL_LOGS 覆盖）。"
                      Foreground="#5B626D" FontSize="10.5" Margin="0,5,0,0" TextWrapping="Wrap"/>
 
               <TextBlock x:Name="CfgError" Text="" Foreground="#F87171" FontSize="11" Margin="0,10,0,0" TextWrapping="Wrap"/>
@@ -5186,6 +5203,8 @@ if ($BaseUrl) { $hostArgs += @('--base-url', $BaseUrl) }
 if ($Model) { $hostArgs += @('--model', $Model) }
 if ($ApiKey) { $hostArgs += @('--api-key', $ApiKey) }
 if ($Session) { $hostArgs += @('--resume', $Session) }
+# 日志目录：用户显式改过（PL_LOGS）才传下去；留空交给 host 读 config.json 再退默认
+if ($env:PL_LOGS) { $hostArgs += @('--logs-dir', $env:PL_LOGS) }
 # .NET Framework 4.8 没有 ArgumentList（那是 .NET Core 的），只能自己拼带引号的字符串
 $psi.Arguments = ($hostArgs | ForEach-Object {
   if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
@@ -6679,6 +6698,8 @@ function Save-Settings {
     model = [string]$cur.model
     verify = $CfgVerify.Text.Trim()
     vision = [bool]$CfgVision.IsChecked
+    # 日志目录：留空＝回默认（host 会把字段删掉）
+    logsDir = $CfgLogsDir.Text.Trim()
   }
   Send-Host $payload
 }
@@ -7630,9 +7651,18 @@ $CfgProviderDel.Add_Click({
 
 # 打开日志目录：资源管理器直接定位过去，方便复杂任务卡住时按日志复盘
 $CfgOpenLogs.Add_Click({
-  $dir = $script:logsDir
+  $dir = $CfgLogsDir.Text.Trim()
+  if (-not $dir) { $dir = $script:logsDir }
   if (-not $dir) { return }
+  # 目录可能还没建（第一次启动、还没写日志）：先建出来再打开，不然资源管理器弹报错框
+  try { New-Item -ItemType Directory -Force -Path $dir | Out-Null } catch { }
   try { Start-Process explorer.exe -ArgumentList ('"' + $dir + '"') } catch { }
+})
+
+# 恢复默认日志目录：留空就是回到 ~/.packleader/logs（host 保存时会把字段删掉）
+$CfgResetLogs.Add_Click({
+  $CfgLogsDir.Text = ''
+  $CfgLogsDir.Focus() | Out-Null
 })
 
 # 拉取模型：用对话框里当前填的地址和 Key（Key 留空就让 host 用已保存的那个）

@@ -47,10 +47,34 @@ export function dayStamp(d: Date = new Date()): string {
   return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`
 }
 
-/** %LOCALAPPDATA%\PackLeader\perf —— 与数据目录无关，装在哪台机器都能找到 */
+/**
+ * 日志目录：默认 `~/.packleader/logs`，PL_LOGS 可以整体改掉。
+ * 性能日志、GUI 的 packleader-ui.log、工具调用日志都往这一处落，
+ * 排查问题时不用再记三个路径（以前分别散在 %TEMP%、%LOCALAPPDATA%\PackLeader\perf、
+ * 数据目录的 logs 三处）。设置面板里改的也是这个值。
+ */
+export function logsDir(env: NodeJS.ProcessEnv = process.env): string {
+  const custom = env.PL_LOGS?.trim()
+  if (custom) return custom
+  return join(homedir(), '.packleader', 'logs')
+}
+
+/**
+ * 解析最终的日志目录：环境变量 PL_LOGS > config.json 的 logsDir > 默认。
+ * 单独一个函数是因为 GUI（PowerShell）和 host 都要按同一套优先级算，
+ * 否则设置面板里改完、只有一边生效。
+ */
+export function resolveLogsDir(cfg: { logsDir?: string } = {}, env: NodeJS.ProcessEnv = process.env): string {
+  const envValue = env.PL_LOGS?.trim()
+  if (envValue) return envValue
+  const fromCfg = cfg.logsDir?.trim()
+  if (fromCfg) return fromCfg
+  return join(homedir(), '.packleader', 'logs')
+}
+
+/** 兼容旧名字：性能日志就是写进 logs 目录 */
 export function perfDir(env: NodeJS.ProcessEnv = process.env): string {
-  const base = env.LOCALAPPDATA ?? (env.USERPROFILE ? join(env.USERPROFILE, 'AppData', 'Local') : join(homedir(), 'AppData', 'Local'))
-  return join(base, 'PackLeader', 'perf')
+  return logsDir(env)
 }
 
 /** 一次启动一个 run id：`r-<36 进制时间戳>-<4 位随机>` */

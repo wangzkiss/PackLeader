@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 /**
  * PackLeader 主机：给 GUI 用的 NDJSON 双向通道。
  *
@@ -35,7 +35,7 @@ import {
   visionFrom,
 } from './core/settings.ts'
 import type { PerfMode, Provider } from './core/settings.ts'
-import { PerfLog } from './core/perf.ts'
+import { PerfLog, resolveLogsDir } from './core/perf.ts'
 import { registerSecret } from './core/redact.ts'
 import type { AskRequest } from './core/tools.ts'
 import { MemoryStore } from './core/memory.ts'
@@ -93,6 +93,8 @@ interface Opts {
   visionSet: boolean
   /** LLM 三层超时（毫秒）：来自 config.json 的 *Secs，缺省由客户端决定 */
   llmTimeouts: { firstByteMs?: number; idleMs?: number; timeoutMs?: number }
+  /** 日志目录：命令行 --logs-dir / PL_LOGS 显式给的值；空串＝交给 config.json 再退默认 */
+  logsDir?: string
 }
 
 function parseArgs(argv: string[]): Opts {
@@ -265,7 +267,9 @@ async function main(): Promise<void> {
   opts.llmTimeouts = llmTimeoutsOf(saved)
 
   const { Audit: AuditClass } = await import('./core/audit.ts')
-  const audit: Audit = await AuditClass.open(join(opts.dataDir, 'audit.sqlite'))
+  // 日志根：命令行 > PL_LOGS > config.json > ~/.packleader/logs（和 GUI 用同一套）
+  const logsRoot = opts.logsDir ?? resolveLogsDir(saved)
+  const audit: Audit = await AuditClass.open(join(opts.dataDir, 'audit.sqlite'), { logsDir: logsRoot })
   // 把当前 key 登记进脉教器：日志/审计落盘时按字面遮掉它
   registerSecret(opts.apiKey)
   const checkpoints = new Checkpoints(join(opts.dataDir, 'ckpt'))
@@ -1091,6 +1095,9 @@ async function main(): Promise<void> {
         const hasVerify = Object.prototype.hasOwnProperty.call(cmd, 'verify')
         const verify = String(cmd.verify ?? '').trim()
         const hasVision = Object.prototype.hasOwnProperty.call(cmd, 'vision')
+        // 日志目录：空串＝回默认，所以按「有没有传这个字段」判断
+        const hasLogsDir = Object.prototype.hasOwnProperty.call(cmd, 'logsDir')
+        const logsDirInput = String(cmd.logsDir ?? '').trim()
 
         // 界面传来的列表先清洗（去空白、丢空端点、补 id）
         let incoming: Provider[] = hasProviders ? normalizeProviders(cmd.providers as Provider[]) : providerList
@@ -1144,7 +1151,12 @@ async function main(): Promise<void> {
             model: picked.model,
             verify: hasVerify ? verify : undefined,
             vision: hasVision ? Boolean(cmd.vision) : undefined,
+            // 日志目录留空＝把字段删掉回到默认（见 saveSettings）
+            logsDir: hasLogsDir ? logsDirInput : undefined,
           })
+          // 日志目录改了：下次启动生效（性能日志文件已经按旧目录打开着，
+          // 当场换会把一份文件劈成两半），这一轮先只回显给界面。
+          if (hasLogsDir) opts.logsDir = logsDirInput
           // 验证命令变了要重建 agent，否则还用着旧的
           agent = await buildAgent()
           send({
@@ -1155,7 +1167,7 @@ async function main(): Promise<void> {
             verify: opts.verify,
             vision: opts.vision,
             saved: true,
-            logsDir: audit.logsDir,
+            logsDir: hasLogsDir ? resolveLogsDir({ logsDir: logsDirInput }) : audit.logsDir,
             providers: providerList.map(publicProvider),
             activeProvider: activeId,
           })

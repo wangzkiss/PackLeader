@@ -2194,13 +2194,13 @@ function Merge-EmptySteps($t) {
   for ($i = $nodes.Count - 2; $i -ge 0; $i--) {
     $node = $nodes[$i]
     if (Test-StepHasText $node) { continue }
-    $host = $null
+    $hostStep = $null
     for ($j = $i + 1; $j -lt $nodes.Count; $j++) {
       if ($dropped -contains $nodes[$j]) { continue }
-      if (Test-StepHasText $nodes[$j]) { $host = $nodes[$j]; break }
+      if (Test-StepHasText $nodes[$j]) { $hostStep = $nodes[$j]; break }
     }
-    if (-not $host) { continue }
-    Move-StepContent $node $host
+    if (-not $hostStep) { continue }
+    Move-StepContent $node $hostStep
     $t.Body.Children.Remove($node.Card) | Out-Null
     $dropped += $node
   }
@@ -2285,18 +2285,23 @@ function Set-AssistantTextIn($panel) {
 function Set-AssistantTextOf($block) {
   if (-not $block) { return }
   $tag = $block.Tag
-  if ($tag -isnot [hashtable]) { return }
-  if (-not $tag.ContainsKey('pending')) { return }
-  $txt = [string]$tag.pending
-  $tag.Remove('pending')
-  if (-not $txt) { return }
   # 正文块的孩子：先是头行（DockPanel）+ 正文宿主。宿主里的空 TextBlock 由 Render-Markdown 清掉。
-  $host = $null
+  # 不能叫 $host：PowerShell 变量名不区分大小写，这会撞到只读的内置变量 $Host。
+  $bodyHost = $null
   foreach ($c in @($block.Children)) {
-    if ($c -is [System.Windows.Controls.StackPanel]) { $host = $c }
+    if ($c -is [System.Windows.Controls.StackPanel]) {
+      $bodyHost = $c
+      # 历史回放将 pending 保存在正文宿主上；外层消息卡的 Tag 仍用来标记 assistant。
+      if ($c.Tag -is [hashtable] -and $c.Tag.ContainsKey('pending')) { $tag = $c.Tag; break }
+    }
   }
-  if (-not $host) { return }
-  Render-Markdown $host $txt
+  if (-not $bodyHost) { return }
+  if ($tag -isnot [hashtable] -or -not $tag.ContainsKey('pending')) { return }
+  $txt = [string]$tag.pending
+  if (-not $txt) { $tag.Remove('pending'); return }
+  # 找到可写的宿主之后才消费 pending，避免控件树意外变化时静默丢正文。
+  $tag.Remove('pending')
+  Render-Markdown $bodyHost $txt
 }
 
 # 点步骤卡头：展开 / 收起这一步的思考与工具

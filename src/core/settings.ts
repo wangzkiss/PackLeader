@@ -41,6 +41,13 @@ export interface Provider {
   baseURL: string
   apiKey: string
   model: string
+  /** 这家默认的上下文窗口上限（token）；用户按模型规格填，兼容 API 的标准响应里没有这一项 */
+  contextWindow?: number
+  /**
+   * 「模型名 → 上限」：一家挂多个模型时各自窗口不一样（128K 的便宜模型和 950K 的长上下文）。
+   * 有这一项就按模型名取，取不到再退回 contextWindow。
+   */
+  modelContextWindows?: Record<string, number>
   /**
    * 这家能用的模型名。对话框底部的模型菜单按它分组列出来；没拉取过就是空，
    * 由 modelsOf 用当前 model 兜底（老 config.json 没有这个字段也能用）。
@@ -167,6 +174,12 @@ function coerceProvider(raw: unknown): Provider | undefined {
   if (!baseURL) return undefined
   const id = str('id') || `p-${Math.random().toString(36).slice(2, 10)}`
   const p: Provider = { id, name: str('name'), baseURL, apiKey: str('apiKey'), model: str('model') }
+  // 上下文窗口上限：只有正整数才算数，写坏了当没写（算不出百分比也比算错好）
+  if (typeof obj.contextWindow === 'number' && Number.isSafeInteger(obj.contextWindow) && obj.contextWindow > 0) {
+    p.contextWindow = obj.contextWindow
+  }
+  const overrides = cleanContextOverrides(obj.modelContextWindows)
+  if (overrides) p.modelContextWindows = overrides
   const models = cleanModels(obj.models)
   if (models) {
     // 当前 model 必须在这家的列表里：菜单上要靠它打勾
@@ -224,6 +237,34 @@ function cleanModels(raw: unknown): string[] | undefined {
 }
 
 /**
+ * 「模型名 → 上下文上限」清洗：丢掉非名字、非正整数的项；一条都不剩就当没写。
+ * 手写 config.json 里塞了字符串 "128000" 这种也顺手接受。
+ */
+export function cleanContextOverrides(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, number> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const name = String(k ?? '').trim()
+    if (!name) continue
+    const n = Number(v)
+    if (!Number.isSafeInteger(n) || n <= 0) continue
+    out[name] = n
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/**
+ * 某个模型在这家供应商下的上下文上限：模型名覆盖优先，退回这家的 contextWindow。
+ * 界面上那个「已用 / 上限」的百分比、以及切换到新模型时的重置都靠它。
+ */
+export function contextWindowOf(p: Provider | undefined, model: string): number | undefined {
+  if (!p) return undefined
+  const hit = model ? p.modelContextWindows?.[model] : undefined
+  if (typeof hit === 'number' && hit > 0) return hit
+  return p.contextWindow && p.contextWindow > 0 ? p.contextWindow : undefined
+}
+
+/**
  * 一家供应商可供选择的模型：缓存过的列表优先，没缓存就用当前 model 兜底。
  *
  * 界面底部的模型菜单按这个分组画；返回的列表里一定包含当前正在用的那个模型，
@@ -259,6 +300,11 @@ export function normalizeProviders(list: Provider[]): Provider[] {
       apiKey: raw.apiKey?.trim() ?? '',
       model: raw.model?.trim() ?? '',
     }
+    if (typeof raw.contextWindow === 'number' && Number.isSafeInteger(raw.contextWindow) && raw.contextWindow > 0) {
+      p.contextWindow = raw.contextWindow
+    }
+    const overrides = cleanContextOverrides(raw.modelContextWindows)
+    if (overrides) p.modelContextWindows = overrides
     const models = cleanModels(raw.models)
     if (models) {
       if (p.model && !models.includes(p.model)) models.unshift(p.model)

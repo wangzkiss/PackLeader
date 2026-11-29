@@ -58,6 +58,29 @@ function fmtSecs(ms: number): string {
   return ms % 1000 === 0 ? `${ms / 1000} 秒` : `${ms}ms`
 }
 
+/**
+ * 端点没回 usage 时的兜底估算：约 4 个英文字符 / 1 个 token，CJK 按 1 字 → 1 token。
+ * 只用来说明「大致用了多少上下文」，宁可保守（偏大）一点，别让人以为还有一整窗余量。
+ */
+function estimatePromptTokens(messages: LlmMessage[]): number {
+  let tokens = 0
+  for (const m of messages) {
+    // 每条消息的 role / 分隔符也要占几个 token（OpenAI 官方给的 ~4）
+    tokens += 4
+    const text = typeof m.content === 'string' ? m.content : ''
+    let ascii = 0
+    let wide = 0
+    for (const ch of text) {
+      if (ch.codePointAt(0)! > 0x2e80) wide++
+      else ascii++
+    }
+    tokens += wide + Math.ceil(ascii / 4)
+    for (const img of m.images ?? []) tokens += Math.ceil((img.dataBase64.length * 3) / 4 / 750)
+    for (const tc of m.toolCalls ?? []) tokens += Math.ceil((tc.rawArguments ?? '').length / 4) + 8
+  }
+  return tokens
+}
+
 export interface ChatOptions {
   messages: LlmMessage[]
   tools: ToolSchema[]
@@ -70,7 +93,8 @@ export interface ChatResult {
   text: string
   reasoning: string
   toolCalls: ToolCall[]
-  usage: { prompt: number; completion: number; cacheRead: number }
+  /** prompt / completion 是本次请求的 token；cacheRead 命中缓存的输入，cacheWrite 写进缓存的输入 */
+  usage: { prompt: number; completion: number; cacheRead: number; cacheWrite: number }
   finish: string | null
   ms: number
 }
@@ -270,7 +294,7 @@ export class OpenAiClient {
     let text = ''
     let reasoning = ''
     let finish: string | null = null
-    const usage = { prompt: 0, completion: 0, cacheRead: 0 }
+    const usage = { prompt: 0, completion: 0, cacheRead: 0, cacheWrite: 0 }
     /** index → 聚合中的调用 */
     const pending = new Map<number, { id: string; name: string; args: string }>()
 
@@ -294,7 +318,11 @@ export class OpenAiClient {
       if (chunk.usage) {
         usage.prompt = chunk.usage.prompt_tokens ?? usage.prompt
         usage.completion = chunk.usage.completion_tokens ?? usage.completion
-        usage.cacheRead = chunk.usage.prompt_tokens_details?.cached_tokens ?? usage.cacheRead
+        const d = chunk.usage.prompt_tokens_details
+        usage.cacheRead = d?.cached_tokens ?? chunk.usage.cache_read_input_tokens ?? usage.cacheRead
+        // 「写进缓存」各家叫法不一样：OpenAI 兼容的 cache_creation_tokens / cache_write_tokens，
+        // Anthropic 形态的 cache_creation_input_tokens；都没有就当 0（多数端点本来就不收这项费）
+        usage.cacheWrite = d?.cache_creation_tokens ?? d?.cache_write_tokens ?? chunk.usage.cache_creation_input_tokens ?? usage.cacheWrite
       }
       const choice = chunk.choices?.[0]
       if (!choice) return true
@@ -348,6 +376,10 @@ export class OpenAiClient {
       cleanup()
     }
     if (!done && buffer.trim()) consume(buffer)
+
+    // 有的网关（vLLM / LM Studio / 部分代理）不认 stream_options，流里一条 usage 都不带。
+    // 这时别报 0：0 会被界面算成「上下文利用率 0%」，看着像这一轮什么都没发出去。
+    if (usage.prompt <= 0) usage.prompt = estimatePromptTokens(opts.messages)
 
     const toolCalls: ToolCall[] = [...pending.entries()]
       .sort((a, b) => a[0] - b[0])

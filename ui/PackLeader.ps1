@@ -658,6 +658,9 @@ $xaml = @'
                       ToolTip="切换工作目录"/>
               <!-- 模型和权限都放在输入框下面这条：发消息时就在手边，不用再往左上角去找 -->
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="ContextPill" Content="◌ —" Height="26" Padding="8,0" Cursor="Hand" FontSize="10.5"
+                        FontFamily="Cascadia Mono, Consolas" Background="#0BFFFFFF" Foreground="#8A9099"
+                        BorderBrush="#0AFFFFFF" BorderThickness="1" ToolTip="上下文用量尚不可用" Margin="0,0,7,0"/>
                 <TextBlock x:Name="UsageText" Text="" Foreground="#5B626D" FontSize="10.5"
                            VerticalAlignment="Center" Margin="0,0,8,0"/>
                 <Button x:Name="ModelPill" Content="模型" Height="26" Padding="9,0" Cursor="Hand" FontSize="11"
@@ -749,6 +752,20 @@ $xaml = @'
           </DockPanel>
           <WrapPanel x:Name="ModelChips" Orientation="Horizontal" Margin="0,7,0,0" Visibility="Collapsed"/>
           <TextBlock x:Name="ModelHint" Text="" Foreground="#5B626D" FontSize="10.5" Margin="0,6,0,0" TextWrapping="Wrap"/>
+
+          <TextBlock Text="上下文窗口上限（Token）" Foreground="#ADB2B8" FontSize="11" Margin="0,13,0,5"/>
+          <DockPanel>
+            <Button x:Name="CfgCtxFromChips" DockPanel.Dock="Right" Content="按模型分别填" Height="30" Padding="10,0" Cursor="Hand"
+                    FontSize="11" Margin="8,0,0,0" Background="Transparent" Foreground="#8AB4FF"
+                    BorderBrush="#4D8AB4FF" BorderThickness="1"
+                    ToolTip="一家挂多个模型、各自窗口不同时用：展开后按模型名分别填。"/>
+            <TextBox x:Name="CfgContextWindow" Height="30" Background="#0F1115" Foreground="#F9FAFB" BorderBrush="#1FFFFFFF"
+                     BorderThickness="1" Padding="9,0" VerticalContentAlignment="Center" FontSize="11.5"
+                     FontFamily="Cascadia Mono, Consolas" ToolTip="这家的默认上下文上限，例如 128000；留空时只显示已用 Token，不计算百分比。"/>
+          </DockPanel>
+          <TextBlock x:Name="CfgContextHint" Text="按供应商保存。模型上限不由兼容 API 标准统一提供，请按模型实际规格填写。"
+                     Foreground="#5B626D" FontSize="10.5" Margin="0,5,0,0" TextWrapping="Wrap"/>
+          <StackPanel x:Name="CfgCtxRows" Margin="0,4,0,0" Visibility="Collapsed"/>
 
           <CheckBox x:Name="CfgVision" Content="模型支持看图（图片会作为图片发过去，不是只给路径）"
                     Foreground="#CFD3D6" FontSize="11" Margin="0,13,0,0"/>
@@ -1103,6 +1120,7 @@ $InputBox.Add_TextChanged({
 $SendBtn = $window.FindName('SendBtn')
 $StopBtn = $window.FindName('StopBtn')
 $UsageText = $window.FindName('UsageText')
+$ContextPill = $window.FindName('ContextPill')
 $ThinkRow = $window.FindName('ThinkRow')
 $ThinkText = $window.FindName('ThinkText')
 $PickFolderBtn = $window.FindName('PickFolderBtn')
@@ -1118,6 +1136,7 @@ $CfgUrl = $window.FindName('CfgUrl')
 $CfgKey = $window.FindName('CfgKey')
 $CfgKeyHint = $window.FindName('CfgKeyHint')
 $CfgModel = $window.FindName('CfgModel')
+$CfgContextWindow = $window.FindName('CfgContextWindow')
 $CfgVerify = $window.FindName('CfgVerify')
 $CfgError = $window.FindName('CfgError')
 $CfgCancel = $window.FindName('CfgCancel')
@@ -6357,6 +6376,14 @@ $window.Add_Drop({
 $script:providers = @()
 $script:activeProvider = ''
 $script:editingProvider = ''
+# 最近一次模型请求的 prompt token（当前上下文）与会话累计 token 分开保存。
+$script:contextLatestPrompt = 0L
+$script:contextLatestCacheRead = 0L
+$script:contextWindowLimit = 0L
+$script:contextTotals = @{ prompt = 0L; completion = 0L; cacheRead = 0L; cacheWrite = 0L; calls = 0 }
+# 这张卡片的弹层只在点胶囊时才建，平时一次都不用
+$script:ctxPopup = $null
+$script:ctxCardRows = $null
 # 最近一次「拉取」拿到的候选模型名（只用来画 chips，勾选状态存在 $p.models 上）
 $script:modelChipAll = @()
 $script:provSelBrush = Brush '#1E2836'
@@ -6364,6 +6391,288 @@ $script:provCurBrush = Brush '#1B2230'
 
 function New-ProviderId {
   return ('p-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+}
+
+function Format-TokenCount([long]$count) {
+  if ($count -ge 1000000) { return ([string][math]::Round($count / 1000000.0, 1) + 'M') }
+  if ($count -ge 1000) { return ([string][math]::Round($count / 1000.0, 1) + 'K') }
+  return [string][math]::Max(0, $count)
+}
+
+function Update-ContextPill($usage, $limit = $null) {
+  if ($null -ne $limit) {
+    $script:contextWindowLimit = if ([long]$limit -gt 0) { [long]$limit } else { 0L }
+  }
+  if ($usage) {
+    # usage 有两种形状：模型的实时用量（prompt/cacheRead 是这一次请求的），
+    # 和 host 的会话快照（带 latest* 与累计值）。实时的那种要把缓存写也收下。
+    if ($null -ne $usage.latestPrompt) {
+      $script:contextLatestPrompt = [long]$usage.latestPrompt
+      $script:contextLatestCacheRead = [long]$usage.latestCacheRead
+    } elseif ($null -ne $usage.prompt) {
+      $script:contextLatestPrompt = [long]$usage.prompt
+      $script:contextLatestCacheRead = [long]$usage.cacheRead
+    }
+    if ($null -ne $usage.calls) {
+      # 会话快照：整份换掉
+      $script:contextTotals = @{
+        prompt = [long]$usage.prompt
+        completion = [long]$usage.completion
+        cacheRead = [long]$usage.cacheRead
+        cacheWrite = [long]$usage.cacheWrite
+        calls = [int]$usage.calls
+      }
+    } else {
+      # 单次请求：累加进本会话（和 host 那边的 sessionUsage 口径一致）
+      $script:contextTotals.prompt += [long]$usage.prompt
+      $script:contextTotals.completion += [long]$usage.completion
+      $script:contextTotals.cacheRead += [long]$usage.cacheRead
+      $script:contextTotals.cacheWrite += [long]$usage.cacheWrite
+      $script:contextTotals.calls += 1
+    }
+  }
+  $used = [long]$script:contextLatestPrompt
+  $max = [long]$script:contextWindowLimit
+  if ($max -gt 0) {
+    $pct = [math]::Round(($used * 100.0) / $max, 1)
+    $shown = [math]::Min(999.9, $pct)
+    $ContextPill.Content = "◌ $shown%"
+    $ContextPill.Foreground = $(if ($pct -ge 90) { Brush '#F87171' } elseif ($pct -ge 75) { Brush '#FBBF24' } else { Brush '#9BA3B4' })
+    $ContextPill.ToolTip = '上下文窗口占用，点开看细账'
+  } else {
+    $ContextPill.Content = $(if ($used -gt 0) { '◌ ' + (Format-TokenCount $used) } else { '◌ —' })
+    $ContextPill.Foreground = (Brush '#8A9099')
+    # 没有上限就只能报用了多少：百分比算不出来，别硬编一个
+    $ContextPill.ToolTip = $(if ($used -gt 0) { '上下文已用 Token，点开看细账' } else { '还没有用量（跑一轮后这里会显示上下文占用）' })
+  }
+  # 卡片开着就顺手刷新：跑着的时候用户可能正盯着它
+  if ($script:ctxPopup -and $script:ctxPopup.IsOpen) { Fill-ContextCard }
+}
+
+# 卡片里的一行「标题 …… 数值」
+function New-CtxRow([string]$label, [string]$value, [string]$brush = '#E6E8EE', [double]$size = 12, [bool]$bold = $false) {
+  $g = New-Object System.Windows.Controls.Grid
+  $g.Margin = '0,2,0,2'
+  $c0 = New-Object System.Windows.Controls.ColumnDefinition
+  $c0.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+  $c1 = New-Object System.Windows.Controls.ColumnDefinition
+  $c1.Width = [System.Windows.GridLength]::Auto
+  $g.ColumnDefinitions.Add($c0)
+  $g.ColumnDefinitions.Add($c1)
+  $l = New-Object System.Windows.Controls.TextBlock
+  $l.Text = $label
+  $l.FontSize = $size
+  $l.FontFamily = 'Segoe UI'
+  $l.Foreground = (Brush '#8A9099')
+  $l.VerticalAlignment = 'Center'
+  [System.Windows.Controls.Grid]::SetColumn($l, 0)
+  $g.Children.Add($l) | Out-Null
+  $v = New-Object System.Windows.Controls.TextBlock
+  $v.Text = $value
+  $v.FontSize = $size
+  $v.FontFamily = 'Cascadia Mono, Consolas'
+  $v.Foreground = (Brush $brush)
+  if ($bold) { $v.FontWeight = [System.Windows.FontWeights]::SemiBold }
+  $v.VerticalAlignment = 'Center'
+  $v.HorizontalAlignment = 'Right'
+  [System.Windows.Controls.Grid]::SetColumn($v, 1)
+  $g.Children.Add($v) | Out-Null
+  return $g
+}
+
+function New-CtxSep {
+  $s = New-Object System.Windows.Controls.Border
+  $s.Height = 1
+  $s.Margin = '0,8,0,6'
+  $s.Background = (Brush '#1FFFFFFF')
+  return $s
+}
+
+# 卡片内容：先清空再按当前数字重画（数字变了就整张重画，行数固定，开销可以忽略）
+function Fill-ContextCard {
+  $rows = $script:ctxCardRows
+  if (-not $rows) { return }
+  $rows.Children.Clear()
+  $used = [long]$script:contextLatestPrompt
+  $max = [long]$script:contextWindowLimit
+  $tot = $script:contextTotals
+  $cachePct = if ($used -gt 0) { [math]::Round(([long]$script:contextLatestCacheRead * 100.0) / $used, 1) } else { 0 }
+  $pct = if ($max -gt 0) { [math]::Round(($used * 100.0) / $max, 1) } else { 0 }
+
+  # 标题行：左边标题、右边百分比（参考图里百分比和标题同一行、字号更大）
+  $head = New-Object System.Windows.Controls.Grid
+  $h0 = New-Object System.Windows.Controls.ColumnDefinition
+  $h0.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+  $h1 = New-Object System.Windows.Controls.ColumnDefinition
+  $h1.Width = [System.Windows.GridLength]::Auto
+  $head.ColumnDefinitions.Add($h0)
+  $head.ColumnDefinitions.Add($h1)
+  $t = New-Object System.Windows.Controls.TextBlock
+  $t.Text = '上下文窗口'
+  $t.FontSize = 14
+  $t.FontFamily = 'Segoe UI'
+  $t.Foreground = (Brush '#E6E8EE')
+  [System.Windows.Controls.Grid]::SetColumn($t, 0)
+  $head.Children.Add($t) | Out-Null
+  $pv = New-Object System.Windows.Controls.TextBlock
+  $pv.FontSize = 15
+  $pv.FontFamily = 'Cascadia Mono, Consolas'
+  $pv.FontWeight = [System.Windows.FontWeights]::SemiBold
+  if ($max -gt 0) {
+    $pct = [math]::Round(($used * 100.0) / $max, 1)
+    $pv.Text = "$([math]::Min(999.9, $pct))%"
+  } else {
+    $pv.Text = '—'
+  }
+  $pv.Foreground = $(if ($pct -ge 90) { Brush '#F87171' } elseif ($pct -ge 75) { Brush '#FBBF24' } elseif ($max -gt 0) { Brush '#E6E8EE' } else { Brush '#8A9099' })
+  $pv.HorizontalAlignment = 'Right'
+  [System.Windows.Controls.Grid]::SetColumn($pv, 1)
+  $head.Children.Add($pv) | Out-Null
+  $rows.Children.Add($head) | Out-Null
+
+  # 进度条：上限没填就画一条灰底，别画成看起来「用了很多」
+  $bar = New-Object System.Windows.Controls.Border
+  $bar.Height = 6
+  $bar.CornerRadius = '3'
+  $bar.Background = (Brush '#1FFFFFFF')
+  $bar.Margin = '0,7,0,9'
+  $track = New-Object System.Windows.Controls.Grid
+  $fill = New-Object System.Windows.Controls.Border
+  $fill.CornerRadius = '3'
+  $fill.HorizontalAlignment = 'Left'
+  $fill.Background = $(if ($pct -ge 90) { Brush '#F87171' } elseif ($pct -ge 75) { Brush '#FBBF24' } else { Brush '#9BA3B4' })
+  $fill.Width = if ($max -gt 0) { [math]::Max(2, [math]::Round(240 * [math]::Min(1.0, $used / $max))) } else { 0 }
+  $track.Children.Add($fill) | Out-Null
+  # Border 里放 Grid 会把子元素撑满，所以宽度那条用固定 240 的容器
+  $track.Width = 240
+  $bar.Child = $track
+  $bar.HorizontalAlignment = 'Left'
+  $rows.Children.Add($bar) | Out-Null
+
+  $rows.Children.Add((New-CtxRow '已用 / 上限' ("$(Format-TokenCount $used) / " + $(if ($max -gt 0) { Format-TokenCount $max } else { '未设置' })) '#C7CDD6')) | Out-Null
+  $rows.Children.Add((New-CtxRow '缓存命中率' "$cachePct%" '#C7CDD6')) | Out-Null
+  $rows.Children.Add((New-CtxSep)) | Out-Null
+
+  $cap = New-Object System.Windows.Controls.TextBlock
+  $cap.Text = 'Token 用量（本会话累计）'
+  $cap.FontSize = 12
+  $cap.FontFamily = 'Segoe UI'
+  $cap.Foreground = (Brush '#E6E8EE')
+  $cap.Margin = '0,2,0,4'
+  $rows.Children.Add($cap) | Out-Null
+
+  $rows.Children.Add((New-CtxRow '输入' (Format-TokenCount ([long]$tot.prompt)))) | Out-Null
+  $rows.Children.Add((New-CtxRow '输出' (Format-TokenCount ([long]$tot.completion)))) | Out-Null
+  $rows.Children.Add((New-CtxRow '缓存读取' (Format-TokenCount ([long]$tot.cacheRead)))) | Out-Null
+  $rows.Children.Add((New-CtxRow '缓存写入' (Format-TokenCount ([long]$tot.cacheWrite)))) | Out-Null
+  $rows.Children.Add((New-CtxSep)) | Out-Null
+  $sum = [long]$tot.prompt + [long]$tot.completion
+  $rows.Children.Add((New-CtxRow '总计' (Format-TokenCount $sum) '#E6E8EE' 13 $true)) | Out-Null
+  $rows.Children.Add((New-CtxRow '请求' ("$([int]$tot.calls) 次") '#8A9099' 11)) | Out-Null
+  if ($max -le 0) {
+    $hint = New-Object System.Windows.Controls.TextBlock
+    $hint.Text = '没填上下文上限，比例算不出来。点「设置 → 上下文窗口上限」填上模型的实际窗口。'
+    $hint.FontSize = 10.5
+    $hint.FontFamily = 'Segoe UI'
+    $hint.Foreground = (Brush '#7C838E')
+    $hint.TextWrapping = 'Wrap'
+    $hint.Margin = '0,7,0,0'
+    $hint.MaxWidth = 240
+    $rows.Children.Add($hint) | Out-Null
+  }
+}
+
+# 点胶囊弹这张卡：和模型菜单一样是贴着胶囊往上弹的深色卡
+function Show-ContextCard([object]$anchor) {
+  if ($script:ctxPopup -and $script:ctxPopup.IsOpen) { $script:ctxPopup.IsOpen = $false }
+  if (-not $script:ctxPopup) {
+    $box = New-Object System.Windows.Controls.Border
+    $box.Background = (Brush '#161A21')
+    $box.BorderBrush = (Brush '#2A2F39')
+    $box.BorderThickness = '1'
+    $box.CornerRadius = '10'
+    $box.Padding = '14,12,14,12'
+    $box.MinWidth = 270
+    $col = New-Object System.Windows.Controls.StackPanel
+    $script:ctxCardRows = $col
+    $box.Child = $col
+    $pop = New-Object System.Windows.Controls.Primitives.Popup
+    $pop.PlacementTarget = $anchor
+    $pop.Placement = [System.Windows.Controls.Primitives.PlacementMode]::Top
+    $pop.VerticalOffset = -6
+    $pop.StaysOpen = $false
+    $pop.AllowsTransparency = $true
+    $pop.Child = $box
+    $script:ctxPopup = $pop
+  }
+  Fill-ContextCard
+  $script:ctxPopup.IsOpen = $true
+}
+
+function Reset-ContextUsage {
+  $script:contextLatestPrompt = 0L
+  $script:contextLatestCacheRead = 0L
+  $script:contextTotals = @{ prompt = 0L; completion = 0L; cacheRead = 0L; cacheWrite = 0L; calls = 0 }
+}
+
+# ---------------------------------------------------------------- 按模型填上下文上限
+# 一家挂多个模型时各自窗口不同（128K 的便宜模型和 950K 的长上下文），一家一个上限不够用。
+# 这里给「这家列表里勾过的模型」各画一行输入框，存在 provider.modelContextWindows 里。
+$script:ctxRowBoxes = @()
+# 「按模型分别填」是否展开：展开过一次就一直展开（用户明显是想按模型填）
+$script:ctxRowsOpen = $false
+
+function Draw-ContextRows {
+  $script:ctxRowBoxes = @()
+  $CfgCtxRows.Children.Clear()
+  $p = Get-Provider $script:editingProvider
+  if (-not $p) {
+    $CfgCtxRows.Visibility = 'Collapsed'
+    return
+  }
+  # 这一行里能填哪些模型：勾过的模型 + 模型名框里那个（还没勾也算）
+  $names = @(Get-ProviderModels $p)
+  $cur = ([string]$CfgModel.Text).Trim()
+  if ($cur -and ($names -notcontains $cur)) { $names = @($cur) + $names }
+  if ($names.Count -eq 0) {
+    $CfgCtxRows.Visibility = 'Collapsed'
+    return
+  }
+  $overrides = $p.modelContextWindows
+  foreach ($m in $names) {
+    $dock = New-Object System.Windows.Controls.DockPanel
+    $dock.Margin = '0,0,0,5'
+    $tb = New-Object System.Windows.Controls.TextBox
+    $tb.Height = 26
+    $tb.Width = 110
+    $tb.Background = (Brush '#0F1115')
+    $tb.Foreground = (Brush '#F9FAFB')
+    $tb.BorderBrush = (Brush '#1FFFFFFF')
+    $tb.BorderThickness = 1
+    $tb.Padding = '7,0'
+    $tb.VerticalContentAlignment = 'Center'
+    $tb.FontSize = 11
+    $tb.FontFamily = 'Cascadia Mono, Consolas'
+    $tb.Text = ''
+    if ($overrides) {
+      $v = $overrides.($m)
+      if ($null -ne $v -and [long]$v -gt 0) { $tb.Text = [string]$v }
+    }
+    $tb.Dock = 'Right'
+    $dock.Children.Add($tb) | Out-Null
+    $nm = New-Object System.Windows.Controls.TextBlock
+    $nm.Text = $m
+    $nm.FontSize = 11
+    $nm.FontFamily = 'Cascadia Mono, Consolas'
+    $nm.Foreground = (Brush '#ADB2B8')
+    $nm.VerticalAlignment = 'Center'
+    $nm.TextTrimming = 'CharacterEllipsis'
+    $nm.Margin = '0,0,8,0'
+    $dock.Children.Add($nm) | Out-Null
+    $CfgCtxRows.Children.Add($dock) | Out-Null
+    $script:ctxRowBoxes += [pscustomobject]@{ model = $m; box = $tb }
+  }
+  $CfgCtxRows.Visibility = $(if ($script:ctxRowsOpen) { 'Visible' } else { 'Collapsed' })
 }
 
 # 把表单里正在编辑的那一行的三个输入框回写进列表（输入框留空＝不动该项，与 host 的语义一致）
@@ -6377,6 +6686,35 @@ function Apply-FormToProvider {
     $key = $CfgKey.Text.Trim()
     if ($key) { $p.apiKey = $key; $p.hasKey = $true; $p.newKey = $key }
     $p.model = $CfgModel.Text.Trim()
+    $ctxText = $CfgContextWindow.Text.Trim()
+    if ($ctxText) {
+      $ctxValue = 0L
+      if (-not [long]::TryParse($ctxText, [ref]$ctxValue) -or $ctxValue -le 0 -or $ctxValue -gt 100000000) {
+        $CfgError.Text = '上下文窗口上限必须是 1 到 100,000,000 之间的整数。'
+        return
+      }
+      $p | Add-Member -NotePropertyName contextWindow -NotePropertyValue $ctxValue -Force
+    } else {
+      $p.PSObject.Properties.Remove('contextWindow')
+    }
+    # 按模型分别填的那几格：有值就写进 modelContextWindows，全空就把字段删掉
+    $overrides = @{}
+    foreach ($row in @($script:ctxRowBoxes)) {
+      if (-not $row) { continue }
+      $text = ([string]$row.box.Text).Trim()
+      if (-not $text) { continue }
+      $v = 0L
+      if (-not [long]::TryParse($text, [ref]$v) -or $v -le 0 -or $v -gt 100000000) {
+        $CfgError.Text = "模型 $($row.model) 的上下文上限必须是 1 到 100,000,000 之间的整数。"
+        return
+      }
+      $overrides[[string]$row.model] = $v
+    }
+    if ($overrides.Count -gt 0) {
+      $p | Add-Member -NotePropertyName modelContextWindows -NotePropertyValue $overrides -Force
+    } else {
+      $p.PSObject.Properties.Remove('modelContextWindows')
+    }
     # 模型名框里那个必须留在这家的列表里：对话框菜单靠它在当前项上打勾
     $models = @(Get-ProviderModels $p)
     if ($p.model -and ($models -notcontains [string]$p.model)) { $models = @([string]$p.model) + $models }
@@ -6533,6 +6871,8 @@ function Select-Provider([string]$id) {
   $CfgUrl.Text = [string]$p.baseURL
   $CfgKey.Text = ''
   $CfgModel.Text = [string]$p.model
+  $CfgContextWindow.Text = if ($p.contextWindow) { [string]$p.contextWindow } else { '' }
+  Draw-ContextRows
   if ($p.hasKey) {
     $CfgKeyHint.Text = "已设置（$($p.apiKeyMasked)）；留空表示保持不变。"
   } else {
@@ -6625,6 +6965,7 @@ function Sync-SettingsForm {
     $CfgUrl.Text = [string]$keep.baseURL
     $CfgKey.Text = ''
     $CfgModel.Text = [string]$keep.model
+    $CfgContextWindow.Text = if ($keep.contextWindow) { [string]$keep.contextWindow } else { '' }
     if ($keep.hasKey -and $keep.apiKeyMasked) { $CfgKeyHint.Text = "已设置（$($keep.apiKeyMasked)）；留空表示保持不变。" }
     else { $CfgKeyHint.Text = '这一家没填 Key。端点不校验鉴权的话可以留空（请求时不带 Key）。' }
   } else {
@@ -6632,6 +6973,7 @@ function Sync-SettingsForm {
     $CfgUrl.Text = $(if ($script:cfgBaseURL) { $script:cfgBaseURL } else { '' })
     $CfgKey.Text = ''
     $CfgModel.Text = $script:modelName
+    $CfgContextWindow.Text = ''
     # 判「有没有 Key」看掩码而不是 hasKey：没有 Key 时别显示「已设置（）」这种空门牌号
     if ($script:cfgKeyMasked) { $CfgKeyHint.Text = "已设置（$($script:cfgKeyMasked)）；留空表示保持不变。" }
     else { $CfgKeyHint.Text = '还没有设置 Key。端点不校验鉴权的话可以留空。' }
@@ -6649,6 +6991,7 @@ function Sync-SettingsForm {
     $ModelHint.Text = '点「拉取」从端点列出可用模型；勾上的模型会保存到这家，所有对话都能选。'
   }
   $CfgError.Text = ''
+  Draw-ContextRows
   Draw-ProviderList
 }
 
@@ -6669,7 +7012,9 @@ function Close-Settings {
 
 # 整份提交：列表 + 当前项 + 表单里正在编辑的那行（可能刚改还没回写）
 function Save-Settings {
+  $CfgError.Text = ''
   Apply-FormToProvider
+  if ($CfgError.Text) { return }
   if (@($script:providers).Count -eq 0) {
     $CfgError.Text = '至少配一个供应商：点「＋ 新增」填上端点地址和 Key。'
     return
@@ -6687,6 +7032,7 @@ function Save-Settings {
   $list = @()
   foreach ($p in $script:providers) {
     $item = @{ id = [string]$p.id; name = [string]$p.name; baseURL = [string]$p.baseURL; model = [string]$p.model }
+    if ([long]$p.contextWindow -gt 0) { $item.contextWindow = [long]$p.contextWindow }
     if ($p.newKey) { $item.apiKey = [string]$p.newKey }
     # 这家的模型列表整份带上：界面上勾了哪几个就存哪几个。
     # 不带的话 host 会当成「没传」——保存一次就把刚拉到的列表抹掉了。
@@ -6702,6 +7048,7 @@ function Save-Settings {
     activeProvider = [string]$script:activeProvider
     baseURL = [string]$cur.baseURL
     model = [string]$cur.model
+    contextWindow = $(if ([long]$cur.contextWindow -gt 0) { [long]$cur.contextWindow } else { $null })
     verify = $CfgVerify.Text.Trim()
     vision = [bool]$CfgVision.IsChecked
     # 日志目录：留空＝回默认（host 会把字段删掉）
@@ -7007,7 +7354,7 @@ function Handle-Event-Core([string]$line) {
   # 只有轮次里产生的事件才有「属于哪个会话」之分。ready / sessions / config 这些是全局状态，
   # 带上 session 只是交代当前会话是谁——切会话时它必然不等于切换前的那个，一丢界面就卡在旧状态
   # （按钮还显示「插话」、左栏列表也不刷新，看着像那一轮被中断了）。
-  $turnTypes = @('turn-start', 'step', 'text', 'reasoning', 'assistant-end', 'tool-start', 'tool-end', 'approval', 'question', 'usage', 'turn-end', 'memory-saved', 'memory-undone')
+  $turnTypes = @('turn-start', 'step', 'text', 'reasoning', 'assistant-end', 'tool-start', 'tool-end', 'approval', 'question', 'usage', 'context-usage', 'turn-end', 'memory-saved', 'memory-undone')
   if ($evSession -and $script:sessionId -and $evSession -ne $script:sessionId -and ($turnTypes -contains [string]$e.type)) {
     if ($e.type -eq 'turn-end') {
       $t = [string]$script:sessionTitles[$evSession]
@@ -7038,6 +7385,7 @@ function Handle-Event-Core([string]$line) {
       $script:cfgBaseURL = [string]$e.baseURL
       $script:cfgKeyMasked = [string]$e.apiKeyMasked
       if ($null -ne $e.providers) { $script:cfgProviders = @($e.providers); $script:cfgActiveProvider = [string]$e.activeProvider }
+      Update-ContextPill $e.usage $e.contextWindow
       $script:verifyCmd = [string]$e.verify
       $script:visionOn = [bool]$e.vision
       $script:logsDir = [string]$e.logsDir
@@ -7270,15 +7618,18 @@ function Handle-Event-Core([string]$line) {
       if ($e.fatal) { Set-Busy $false }
     }
     'config' {
+      $modelChanged = ([string]$script:modelName -ne [string]$e.model)
       $script:cfgBaseURL = [string]$e.baseURL
       $script:cfgKeyMasked = [string]$e.apiKeyMasked
       if ($null -ne $e.verify) { $script:verifyCmd = [string]$e.verify }
       if ($null -ne $e.vision) { $script:visionOn = [bool]$e.vision }
       if ($e.logsDir) { $script:logsDir = [string]$e.logsDir }
       $script:modelName = [string]$e.model
+      if ($modelChanged) { Reset-ContextUsage }
       # 没 Key 也能保存（免鉴权的端点），所以不能无脑置 true：按掩码判断到底有没有 Key
       $script:hasKey = [bool]$e.apiKeyMasked
       if ($null -ne $e.providers) { $script:cfgProviders = @($e.providers); $script:cfgActiveProvider = [string]$e.activeProvider }
+      Update-ContextPill $null $e.contextWindow
       if ($e.baseURL) { $script:cfgBaseURL = [string]$e.baseURL }
       Update-ModelPill ([string]$e.model)
       Close-Settings
@@ -7293,6 +7644,7 @@ function Handle-Event-Core([string]$line) {
       $script:modelName = [string]$e.model
       $script:hasKey = [bool]$e.hasKey
       if ($null -ne $e.providers) { $script:cfgProviders = @($e.providers); $script:cfgActiveProvider = [string]$e.activeProvider }
+      Update-ContextPill $null $e.contextWindow
       Update-ModelPill ([string]$e.model)
       if ($SettingsOverlay.Visibility -eq 'Visible') {
         Sync-SettingsForm
@@ -7340,6 +7692,10 @@ function Handle-Event-Core([string]$line) {
       $p = [int]$e.prompt; $c = [int]$e.completion; $cr = [int]$e.cacheRead
       $pct = if ($p -gt 0) { [math]::Round($cr * 100 / $p) } else { 0 }
       $UsageText.Text = "$($e.calls) 次 · 缓存 $pct%"
+      Update-ContextPill $e $e.contextWindow
+    }
+    'context-usage' {
+      Update-ContextPill $e $e.contextWindow
     }
     'turn-end' {
       Close-ToolGroup
@@ -7380,7 +7736,9 @@ function Handle-Event-Core([string]$line) {
     'sessions' { Set-Sessions $e.items }
     'mode' { Set-ModeVisual ([string]$e.mode) }
     'model' {
+      if ([string]$script:modelName -ne [string]$e.model) { Reset-ContextUsage }
       $script:modelName = [string]$e.model
+      Update-ContextPill $null $e.contextWindow
       # use-model 是从「某一家的某个模型」切过来的：当前供应商要跟着换，
       # 否则设置面板里那行「● 当前」和模型菜单打勾会停在旧的那家
       if ($e.providerId) {
@@ -7685,7 +8043,27 @@ $CfgFetch.Add_Click({
 })
 $CfgCancel.Add_Click({ Close-Settings })
 $CfgSave.Add_Click({ Save-Settings })
-foreach ($box in @($CfgUrl, $CfgKey, $CfgModel, $CfgVerify)) {
+# 「按模型分别填」：展开/收起那一组输入框。名字也变一下，让人知道点它会收起
+$CfgCtxFromChips.Add_Click({
+  $script:ctxRowsOpen = -not $script:ctxRowsOpen
+  $CfgCtxFromChips.Content = $(if ($script:ctxRowsOpen) { '收起按模型填' } else { '按模型分别填' })
+  if ($script:ctxRowsOpen) {
+    # 展开前先把当前行回写进列表，否则刚勾上的模型名还没进 models，这一组会少行
+    Apply-FormToProvider
+    Draw-ContextRows
+    if (@($script:ctxRowBoxes).Count -eq 0) {
+      $script:ctxRowsOpen = $false
+      $CfgCtxFromChips.Content = '按模型分别填'
+      $CfgContextHint.Text = '这家还没勾模型：先用「拉取」勾几个模型，或在上面的模型名框里填一个，再按模型分别填上限。'
+    } else {
+      $CfgContextHint.Text = '每行填那个模型自己的窗口（token）；留空＝沿用上面的默认上限。'
+    }
+  } else {
+    $CfgCtxRows.Visibility = 'Collapsed'
+    $CfgContextHint.Text = '按供应商保存。模型上限不由兼容 API 标准统一提供，请按模型实际规格填写。'
+  }
+})
+foreach ($box in @($CfgUrl, $CfgKey, $CfgModel, $CfgContextWindow, $CfgVerify)) {
   $box.Add_PreviewKeyDown({
     param($s, $e)
     if ($e.Key -eq [System.Windows.Input.Key]::Return) { $e.Handled = $true; Save-Settings }
@@ -7734,6 +8112,12 @@ $ModelPill.Add_Click({
   param($s, $e)
   # 菜单自己会在「有哪家还没拉到模型」时去拉一次（list-models all），这里只管弹菜单
   Show-ModelMenu $s
+})
+
+# 上下文胶囊：点一下弹出用量卡片（跑着的时候数字会自己跟着走）
+$ContextPill.Add_Click({
+  param($s, $e)
+  Show-ContextCard $s
 })
 
 # 图片预览：× / 点背景 / Esc 都能关

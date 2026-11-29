@@ -25,6 +25,8 @@ import { Session } from './core/session.ts'
 import { ingestFiles } from './core/attach.ts'
 import {
   PERF_MODES,
+  cleanContextOverrides,
+  contextWindowOf,
   llmTimeoutsOf,
   loadSettings,
   maskKey,
@@ -54,7 +56,7 @@ let eventSession: string | undefined
 // 给它们补上「正在跑的那个会话」会让界面把它们当成别的会话的事件丢掉。
 const TURN_EVENT_TYPES = new Set([
   'turn-start', 'step', 'text', 'reasoning', 'assistant-end', 'tool-start', 'tool-end',
-  'approval', 'question', 'usage', 'turn-end', 'memory-saved', 'memory-undone',
+  'approval', 'question', 'usage', 'context-usage', 'turn-end', 'memory-saved', 'memory-undone',
 ])
 
 const send = (e: Record<string, unknown>): void => {
@@ -427,6 +429,15 @@ async function main(): Promise<void> {
       send({ type: 'reasoning', delta })
     },
     onAssistantEnd: (text) => send({ type: 'assistant-end', text }),
+    onUsage: (usage) => {
+      // 模型响应一到就把「当前上下文用了多少」推给界面：不必等这一轮跑完，
+      // 长轮次里用户也能看到上下文正在长起来（参考图里那个百分比就是这么来的）
+      send({
+        type: 'context-usage',
+        ...usage,
+        contextWindow: contextWindowFor(usage.model),
+      })
+    },
     onNotice: (text) => send({ type: 'notice', text }),
     onToolStart: (call: ToolCall) => {
       closeThought()
@@ -580,6 +591,8 @@ async function main(): Promise<void> {
     name: p.name,
     baseURL: p.baseURL,
     model: p.model,
+    contextWindow: p.contextWindow ?? null,
+    modelContextWindows: p.modelContextWindows ?? null,
     // 这家的模型列表：没拉取过时用当前 model 兜底，菜单总能有东西可列
     models: modelsOf(p),
     apiKeyMasked: maskKey(p.apiKey),
@@ -602,6 +615,8 @@ async function main(): Promise<void> {
     // 供应商列表：界面上的下拉/列表按它画；Key 只给门牌号
     providers: providerList.map(publicProvider),
     activeProvider: activeId,
+    usage: sessionUsage(),
+    contextWindow: contextWindowFor(sessionUsage().latestModel),
     historyCount: session.events.length,
     questions: questionPositions(),
     // 工具调用日志目录：界面上「设置」里直接显示出来，方便按日志改
@@ -617,29 +632,50 @@ async function main(): Promise<void> {
     pendingQuestion: asker.last ?? null,
   })
 
-  send(state())
-  perf.point('ready', { ms: Date.now() - bootT0, events: session.events.length, tools: tools.all().length })
-
   let controller: AbortController | undefined
   let current: Promise<void> | undefined
   /** 停止键的兜底：工具有不响应中断的，到时强制解锁界面 */
   let stopWatchdog: ReturnType<typeof setTimeout> | undefined
 
   // 本会话的用量（audit.cost() 是全库累计，界面上看着会误导）
-  const sessionUsage = (forSession: Session = session): { calls: number; prompt: number; completion: number; cacheRead: number } => {
+  const sessionUsage = (forSession: Session = session): {
+    calls: number; prompt: number; completion: number; cacheRead: number; cacheWrite: number
+    latestPrompt: number; latestCacheRead: number; latestModel: string
+  } => {
     let calls = 0
     let prompt = 0
     let completion = 0
     let cacheRead = 0
+    let cacheWrite = 0
+    let latestPrompt = 0
+    let latestCacheRead = 0
+    let latestModel = ''
     for (const e of forSession.events) {
       if (e.kind !== 'llm/usage') continue
       calls++
       prompt += e.prompt
       completion += e.completion
       cacheRead += e.cacheRead
+      cacheWrite += e.cacheWrite ?? 0
+      latestPrompt = e.prompt
+      latestCacheRead = e.cacheRead
+      latestModel = e.model
     }
-    return { calls, prompt, completion, cacheRead }
+    return { calls, prompt, completion, cacheRead, cacheWrite, latestPrompt, latestCacheRead, latestModel }
   }
+
+  const contextWindowFor = (model: string): number | null => {
+    const active = providerList.find((p) => p.id === activeId)
+    let provider = active
+    if (model && !(active && (active.model === model || active.models?.includes(model)))) {
+      // 模型名不在当前这家（比如命令行 --model 指定了别家的模型）：按名字去找那家
+      provider = providerList.find((p) => p.model === model || p.models?.includes(model)) ?? active
+    }
+    return contextWindowOf(provider, model) ?? null
+  }
+
+  send(state())
+  perf.point('ready', { ms: Date.now() - bootT0, events: session.events.length, tools: tools.all().length })
 
   // 把「文字 + 本地文件」整理成一条要落进会话的用户消息：
   // 附件先入库（拷进数据目录），文本类内联，图片留给 deriveMessages 按需读成 base64。
@@ -744,7 +780,8 @@ async function main(): Promise<void> {
           clearTimeout(stopWatchdog)
           stopWatchdog = undefined
         }
-        send({ type: 'usage', ...sessionUsage(turnSession) })
+        const usage = sessionUsage(turnSession)
+        send({ type: 'usage', ...usage, contextWindow: contextWindowFor(usage.latestModel) })
         // 上面的收尾事件还得带这一轮的会话，清空放最后
         eventSession = undefined
         runningSession = undefined
@@ -1002,9 +1039,12 @@ async function main(): Promise<void> {
         if (m) {
           llm.cfg.model = m
           opts.model = m
+          const currentProvider = providerList.find((p) => p.id === activeId)
+          if (currentProvider && currentProvider.model !== m) currentProvider.model = m
           // 界面里直接改模型名也要能留住，不然下次启动又变回去
-          void saveSettings(opts.dataDir, { model: m }).catch(() => {})
-          send({ type: 'model', model: m })
+          void saveSettings(opts.dataDir, { providers: providerList, activeProvider: activeId, model: m }).catch(() => {})
+          // 换了模型就重新按这家/这个模型的上限算一次，别把上一个模型的窗口一直挂在那儿
+          send({ type: 'model', model: m, contextWindow: contextWindowFor(m) })
         }
         break
       }
@@ -1025,7 +1065,8 @@ async function main(): Promise<void> {
           send({ type: 'error', message: '找不到这个供应商（可能在设置里被删了），重开一下模型菜单' })
           break
         }
-        // 正在跑的那一轮不打断，只影响下一轮（和切档、切模型的行为一致）
+        // 正在跑的那一轮不打断，只影响下一轮（和切档、切模型的行为一致）。
+        // 上限不跟着删：它可能只是被写在这家的 contextWindow 里，删了就再也算不出百分比
         applyProvider(target)
         target.model = wantModel
         llm.cfg.model = wantModel
@@ -1043,7 +1084,10 @@ async function main(): Promise<void> {
         } catch (e) {
           send({ type: 'error', message: `模型已切换，但没写进磁盘：${(e as Error).message}` })
         }
-        send({ type: 'model', model: wantModel, providerId: target.id, providerName: target.name || target.baseURL })
+        send({
+          type: 'model', model: wantModel, providerId: target.id,
+          providerName: target.name || target.baseURL, contextWindow: contextWindowFor(wantModel),
+        })
         break
       }
       case 'load-config': {
@@ -1074,6 +1118,7 @@ async function main(): Promise<void> {
           logsDir: audit.logsDir,
           providers: providers.map(publicProvider),
           activeProvider: active,
+          contextWindow: contextWindowOf(providers.find((p) => p.id === active), String(llm.cfg.model)),
           // 把客户端当前实际生效的毫秒超时折成秒报回去：界面/测试据此确认 config.json 里的值已经落地
           firstByteSecs: Math.round((llm.cfg.firstByteMs ?? LLM_DEFAULT_TIMEOUTS.firstByteMs) / 1000),
           idleSecs: Math.round((llm.cfg.idleMs ?? LLM_DEFAULT_TIMEOUTS.idleMs) / 1000),
@@ -1095,6 +1140,9 @@ async function main(): Promise<void> {
         const hasVerify = Object.prototype.hasOwnProperty.call(cmd, 'verify')
         const verify = String(cmd.verify ?? '').trim()
         const hasVision = Object.prototype.hasOwnProperty.call(cmd, 'vision')
+        const hasContextWindow = Object.prototype.hasOwnProperty.call(cmd, 'contextWindow')
+        // 多个模型共用一个供应商时，上限按「模型名 → 上限」覆盖；值是整数 token 数
+        const ctxOverrides = cleanContextOverrides(cmd.modelContextWindows)
         // 日志目录：空串＝回默认，所以按「有没有传这个字段」判断
         const hasLogsDir = Object.prototype.hasOwnProperty.call(cmd, 'logsDir')
         const logsDirInput = String(cmd.logsDir ?? '').trim()
@@ -1108,6 +1156,16 @@ async function main(): Promise<void> {
           if (formUrl) picked.baseURL = formUrl
           if (formKey) picked.apiKey = formKey
           if (formModel) picked.model = formModel
+          if (hasContextWindow) {
+            if (Number.isSafeInteger(Number(cmd.contextWindow)) && Number(cmd.contextWindow) > 0) {
+              picked.contextWindow = Number(cmd.contextWindow)
+            } else delete picked.contextWindow
+          }
+          // 「模型名 → 上限」：同一家挂了多个模型时各自的上限不一样（128K 的便宜模型和 950K 的长上下文）
+          if (ctxOverrides) {
+            if (Object.keys(ctxOverrides).length) picked.modelContextWindows = ctxOverrides
+            else delete picked.modelContextWindows
+          }
         }
         // 列表里一家都没有、表单也没填端点：退回「单端点」老写法，别把人卡在保存不了上
         if (!picked && !formUrl) {
@@ -1128,8 +1186,10 @@ async function main(): Promise<void> {
         // 界面没带 models 的那家沿用之前的列表（老版本界面、或只改了端点/Key）：
         // 不补的话保存一次就把对话框模型菜单里那家的模型全抹掉了
         for (const p of incoming) {
-          if (p.models?.length) continue
           const prev = providerList.find((x) => x.id === p.id)
+          if (p.contextWindow === undefined && prev?.contextWindow) p.contextWindow = prev.contextWindow
+          if (p.modelContextWindows === undefined && prev?.modelContextWindows) p.modelContextWindows = prev.modelContextWindows
+          if (p.models?.length) continue
           if (prev?.models?.length) p.models = modelsOf({ ...p, models: prev.models })
         }
         // 这家当前用的模型必须留在列表里：菜单靠它给当前项打勾
@@ -1168,6 +1228,7 @@ async function main(): Promise<void> {
             vision: opts.vision,
             saved: true,
             logsDir: hasLogsDir ? resolveLogsDir({ logsDir: logsDirInput }) : audit.logsDir,
+            contextWindow: contextWindowFor(llm.cfg.model) ?? null,
             providers: providerList.map(publicProvider),
             activeProvider: activeId,
           })

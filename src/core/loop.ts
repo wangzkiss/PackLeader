@@ -28,6 +28,7 @@ export interface Renderer {
   onReasoning?(chunk: string): void
   onText?(chunk: string): void
   onAssistantEnd?(text: string): void
+  onUsage?(usage: { prompt: number; completion: number; cacheRead: number; cacheWrite: number; model: string }): void
   onToolStart?(call: ToolCall): void
   onToolEnd?(call: ToolCall, result: ToolResult): void
   onVerifyStart?(label: string, round: number): void
@@ -513,7 +514,15 @@ export class Agent {
           prompt: res.usage.prompt,
           completion: res.usage.completion,
           cacheRead: res.usage.cacheRead,
+          cacheWrite: res.usage.cacheWrite,
           ms: res.ms,
+          model: llm.cfg.model,
+        })
+        renderer?.onUsage?.({
+          prompt: res.usage.prompt,
+          completion: res.usage.completion,
+          cacheRead: res.usage.cacheRead,
+          cacheWrite: res.usage.cacheWrite,
           model: llm.cfg.model,
         })
         audit.recordLlmCall({
@@ -636,7 +645,15 @@ export class Agent {
             prompt: wrap.usage.prompt,
             completion: wrap.usage.completion,
             cacheRead: wrap.usage.cacheRead,
+            cacheWrite: wrap.usage.cacheWrite,
             ms: wrap.ms,
+            model: llm.cfg.model,
+          })
+          renderer?.onUsage?.({
+            prompt: wrap.usage.prompt,
+            completion: wrap.usage.completion,
+            cacheRead: wrap.usage.cacheRead,
+            cacheWrite: wrap.usage.cacheWrite,
             model: llm.cfg.model,
           })
           audit.recordLlmCall({

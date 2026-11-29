@@ -141,6 +141,27 @@ test('settings: 多个供应商各存各的 Key，切换只换当前项不动别
   assert.equal(s.activeProvider, 'b', '当前项被删了要回落到列表里存在的那个')
 })
 
+test('settings: provider 保存上下文窗口上限，损坏的值不进入运行配置', async () => {
+  const dir = await tmp()
+  await saveSettings(dir, {
+    providers: [
+      { id: 'ctx', name: 'context provider', baseURL: 'https://ctx.example/v1', apiKey: '', model: 'ctx-model', contextWindow: 950_000 },
+    ],
+    activeProvider: 'ctx',
+  })
+  let saved = await loadSettings(dir)
+  assert.equal(saved.providers?.[0]?.contextWindow, 950_000)
+
+  await saveSettings(dir, {
+    providers: [
+      { id: 'ctx', name: 'context provider', baseURL: 'https://ctx.example/v1', apiKey: '', model: 'ctx-model', contextWindow: -100 },
+    ],
+    activeProvider: 'ctx',
+  })
+  saved = await loadSettings(dir)
+  assert.equal(saved.providers?.[0]?.contextWindow, undefined)
+})
+
 test('settings: 旧版单端点配置会被折成一家供应商（升级不用重填 Key）', async () => {
   const dir = await tmp()
   await writeFile(

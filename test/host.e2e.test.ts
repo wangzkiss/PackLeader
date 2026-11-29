@@ -260,6 +260,10 @@ test('host: task → 审批 → 放行 → 写入落盘 → turn-end', async () 
 
     const usage = await s.host.next('usage')
     assert.ok(Number(usage.calls) >= 2)
+    assert.ok(Number(usage.latestPrompt) > 0, '会话 usage 快照包含最近一次请求的上下文 token')
+    const liveContext = await s.host.next('context-usage')
+    assert.ok(Number(liveContext.prompt) > 0, '模型响应后立即推送当前 prompt token')
+    assert.equal(liveContext.model, 'demo-model')
   } finally {
     await s.close()
   }

@@ -1058,8 +1058,7 @@ $Transcript = $window.FindName('Transcript')
 # 回放旧历史时要往「临时面板」里画（画完一次性插到顶部），平时就是 Transcript
 $script:renderHost = $Transcript
 # 历史回放：单条正文超过 6000 字先只画前面一段，点「展开」再画剩下的。
-# 思考过程不折叠也不延迟渲染：打开旧会话就整段写好，点展开当场就看到全文，
-# 不会出现「点开之后内容才一段段长出来」的加载动作。
+# 历史思考与工具详情按需填充；首屏只渲染最近一轮，长正文也分段展开。
 $script:replayFoldChars = 6000
 # 一次 history-slice 的耗时统计（跟着 UI 日志走，方便以后看趋势）
 $script:historyT0 = $null
@@ -1523,7 +1522,7 @@ function Set-AssistantFold($st, [bool]$open) {
 $script:spinFrames = @('⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏')
 $script:spinIndex = 0
 
-function Add-ToolRow([string]$name, [string]$summary, [string]$argsText = '', [object]$parent = $null) {
+function Add-ToolRow([string]$name, [string]$summary, [string]$argsText = '', [object]$parent = $null, [switch]$LazyDetails) {
   $outer = New-Object System.Windows.Controls.Border
   $outer.Background = (Brush '#12141A')
   $outer.BorderBrush = (Brush '#0FFFFFFF')
@@ -1617,8 +1616,12 @@ function Add-ToolRow([string]$name, [string]$summary, [string]$argsText = '', [o
     Border = $outer; Button = $head; Icon = $icon; Name = $nameTb; Sum = $sumTb; Status = $status
     Detail = $detail; ArgsTb = $argsTb; ResTb = $resTb; Thumbs = $thumbs
     Open = $false; State = 'running'; Group = $null; Box = $box
+    LazyDetails = $false; DetailsLoaded = $false; PendingArgs = ''; PendingArgsObject = $null; PendingPreview = ''
   }
-  if ($argsText) { $row.ArgsTb.Text = $argsText }
+  if ($LazyDetails) {
+    $row.LazyDetails = $true
+    $row.PendingArgs = $argsText
+  } elseif ($argsText) { $row.ArgsTb.Text = $argsText }
   $head.Tag = $row
   $head.Add_Click({ param($s, $e) Toggle-ToolRow $s.Tag })
   return $row
@@ -1628,6 +1631,19 @@ function Add-ToolRow([string]$name, [string]$summary, [string]$argsText = '', [o
 function Toggle-ToolRow($row) {
   if (-not $row) { return }
   $row.Open = -not $row.Open
+  if ($row.Open -and $row.LazyDetails -and -not $row.DetailsLoaded) {
+    $argsText = [string]$row.PendingArgs
+    if ($null -ne $row.PendingArgsObject) {
+      try { $argsText = $row.PendingArgsObject | ConvertTo-Json -Compress -Depth 4 } catch { $argsText = '' }
+      if ($argsText.Length -gt 2000) { $argsText = $argsText.Substring(0, 2000) + '…' }
+    }
+    $row.ArgsTb.Text = $argsText
+    $row.ResTb.Text = [string]$row.PendingPreview
+    $row.DetailsLoaded = $true
+    $row.PendingArgs = ''
+    $row.PendingArgsObject = $null
+    $row.PendingPreview = ''
+  }
   $row.Detail.Visibility = $(if ($row.Open) { 'Visible' } else { 'Collapsed' })
 }
 
@@ -2337,7 +2353,9 @@ function Update-ToolGroup($g) {
     $g.Border.Margin = '0'
   } else {
     # 同一步里又来了第二件工具：壳重新出现，并且直接展开（否则新行会被折起来看不见）
-    if ($wasSingle) { $g.Open = $true }
+    # 实时调用继续自动展开，方便看刚出现的新工具；历史回放始终保持折叠，
+    # 否则第二个调用会把整组工具行展开并触发大量布局。
+    if ($wasSingle -and -not $g.Historical) { $g.Open = $true }
     # 壳重新出现：整行组头和标题都放回来
     if ($g.HeadBtn) { $g.HeadBtn.Visibility = 'Visible' }
     $g.Head.Visibility = 'Visible'
@@ -2425,6 +2443,7 @@ function New-ToolGroupAt([object]$where = $null) {
     Head = $title; HeadBtn = $head; Sum = $sum; Run = $run; Items = $items; Border = $outer
     Count = 0; Counts = @{}; Order = (New-Object System.Collections.ArrayList)
     Running = 0; Failed = 0; Open = $false; TotalMs = 0; Single = $false
+    Historical = ($null -ne $script:renderEventIndex -and $script:renderEventIndex -ge 0)
   }
   # 同样拿 Tag 传节点：事件里直接引用 $g 会拿到 null
   $head.Tag = $g
@@ -2508,11 +2527,12 @@ function Update-BottomPill {
   if ($script:bottomPill) { $script:bottomPill.Border.Visibility = 'Collapsed' }
 }
 
-function Add-ToolLine([string]$name, [string]$summary, [string]$argsText = '') {
+function Add-ToolLine([string]$name, [string]$summary, [string]$argsText = '', [switch]$LazyDetails, [object]$PendingArgsObject = $null) {
   $g = Get-ToolGroup
   # 同一步里的调用都落进这张步骤卡的工具区；块本身的位置不再靠挪动，
   # 区域容器已经固定成「思考 → 工具 → 结论」的顺序
-  $st = Add-ToolRow $name $summary $argsText $g.Items
+  $st = Add-ToolRow $name $summary $argsText $g.Items -LazyDetails:$LazyDetails
+  if ($LazyDetails) { $st.PendingArgsObject = $PendingArgsObject }
   $g.Count++
   # 步骤卡头：这一步调了几次
   $sn = $script:stepNode
@@ -2553,9 +2573,9 @@ function Set-ToolLineDone([string]$id, [string]$text, [bool]$ok, [int]$ms = 0, [
   $row.Status.Text = $(if ($ms -gt 0) { Format-ToolSecs ([double]$ms) } else { '' })
   $row.Status.Foreground = $(if ($ok) { Brush '#5B626D' } else { Brush '#F87171' })
   # 展开区里的结果：有就给一段开头，没有就说明一下
-  if ($preview) { $row.ResTb.Text = $preview }
-  elseif (-not $ok) { $row.ResTb.Text = '(失败，没有输出)' }
-  else { $row.ResTb.Text = '(没有输出)' }
+  $resultText = if ($preview) { $preview } elseif (-not $ok) { '(失败，没有输出)' } else { '(没有输出)' }
+  if ($row.LazyDetails -and -not $row.DetailsLoaded) { $row.PendingPreview = $resultText }
+  else { $row.ResTb.Text = $resultText }
   $row.ResTb.Foreground = $(if ($ok) { Brush '#C7CBD2' } else { Brush '#F0A0A0' })
   if ($row.Box) { $row.Box.text = $row.Box.text + " -> $text" }
   $g = $row.Group
@@ -2593,7 +2613,7 @@ function Format-ReasonSecs([double]$secs) {
   return (Format-Elapsed $secs)
 }
 
-# 这条思考的完整文本（实时和回放都直接在 TextBlock 里，没有挂起态）
+# 这条思考的完整文本。历史回放可能先只保留在 FullText，展开时再填入 TextBlock。
 # 超长思考的 Body 里只放了前一段，复制/日志要用 FullText 才不丢字
 function Get-ReasonFullText($n) {
   if (-not $n) { return '' }
@@ -2623,7 +2643,7 @@ function Update-ReasoningHeader($n) {
   # 右边这一格只留展开/收起箭头：耗时已经进状态行和 tooltip 了
   $n.Time.Text = $(if ($n.Open) { '▾' } else { '▸' })
   # 收起时右边只挂一行摘要：想完了取这一段的开头，还在想就取最新那一小段（单行、超长截断）
-  $s = Get-ReasonSegText $n
+  $s = if ($n.PSObject.Properties['LazySummary'] -and $n.LazySummary) { [string]$n.SummaryText } else { Get-ReasonSegText $n }
   # 截多少字看窗口实际宽度（窄窗口下 110 字会铺到窗口外被硬裁）
   $maxChars = Get-RowChars 230 7
   if ($s.Length -gt $maxChars) {
@@ -2678,12 +2698,23 @@ function Add-ReasonChainMore($n) {
   $n.ChainHost.Children.Add($b) | Out-Null
 }
 
-function Set-ReasoningFull($n, [string]$text, [switch]$Append) {
+function Set-ReasoningFull($n, [string]$text, [switch]$Append, [switch]$Lazy) {
   if (-not $n) { return }
   $full = $text
   # 同一轮里第二段、第三段思考接着往后写（段间空一行），不是覆盖前面那段
   if ($Append -and $n.FullText) { $full = [string]$n.FullText + "`r`n`r`n" + $text }
   $n.FullText = $full
+  if ($Lazy) {
+    $n.LazyBody = $true
+    $sample = $text.Substring(0, [math]::Min(2048, $text.Length))
+    $n.SummaryText = ($sample -replace "\s+", ' ').Trim()
+    $n.LazySummary = $true
+    $n.Body.Text = ''
+    $n.RestShown = $false
+    return
+  }
+  $n.LazyBody = $false
+  $n.LazySummary = $false
   if ($full.Length -gt $script:reasonLongChars) {
     $n.Body.Text = $full.Substring(0, $script:reasonLongChars)
     $n.RestShown = $false
@@ -2697,6 +2728,18 @@ function Set-ReasoningFull($n, [string]$text, [switch]$Append) {
 function Toggle-Reasoning($n) {
   if (-not $n) { return }
   $n.Open = -not $n.Open
+  if ($n.Open -and $n.LazyBody) {
+    $full = [string]$n.FullText
+    if ($full.Length -gt $script:reasonLongChars) {
+      $n.Body.Text = $full.Substring(0, $script:reasonLongChars)
+      $n.RestShown = $false
+      if ($n.ChainHost.Children.Count -eq 0) { Add-ReasonChainMore $n }
+    } else {
+      $n.Body.Text = $full
+      $n.RestShown = $true
+    }
+    $n.LazyBody = $false
+  }
   Update-ReasoningHeader $n
 }
 
@@ -2810,10 +2853,10 @@ function Add-ReasoningBlock {
     Head = $head; Title = $title; Time = $time; Sum = $sum; Body = $body; Caret = $caret
     ChainHost = $chainHost
     Border = $outer; Box = $box
-    # FullText / RestShown：打开历史时整段思考已经写进 Body（超过 reasonLongChars 才先放一段）
+    # FullText / RestShown：历史全文可先只保存在 FullText，展开时最多先写 reasonLongChars
     # PendingEnd：「这段思考已经结束，但队列里的字还没吐完」——泵吐空了才真正定格
     T0 = (Get-Date); Open = $false; Done = $false; Secs = 0; SegStart = 0; PendingEnd = $false
-    FullText = ''; RestShown = $true
+    FullText = ''; RestShown = $true; LazyBody = $false; LazySummary = $false; SummaryText = ''
     # 这段思考属于哪张步骤卡：收尾时按 Owner 累加耗时，不按「当前」步骤——
     # 思考常常在下一步的 step 事件之后才被 onText/onToolStart 关掉，按当前算会串到隔壁
     Owner = $script:stepNode
@@ -2944,7 +2987,8 @@ function Finish-Reasoning($n) {
   if ($sn) {
     $sn.ReasonSecs = [double]$sn.ReasonSecs + [double]$n.Secs
     if (-not $sn.Snip) {
-      $one = (($full -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 1)
+      if ($n.LazySummary) { $one = [string]$n.SummaryText }
+      else { $one = (($full -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 1) }
       if ($null -ne $one) {
         $one = ($one -replace '^\s*[#>\-*]+\s*', '').Trim()
         if ($one) { $sn.Snip = $one }
@@ -4054,15 +4098,13 @@ function Render-ReplayEvent($ev) {
     # 这样轮头从第一帧起就是「已完成」，不会先闪一下「思考中…」。
     Set-TurnHistorical (Get-TurnProc)
     New-StepBlock | Out-Null
-    # 历史里的思考过程也要能看，默认收起成一行摘要。
-    # 正文在这里就整段写进 TextBlock（不再挂起到「点开那一刻」才写）：
-    # 打开旧会话是一次性的，之后点展开永远立刻看到全文，没有内容往外长的加载过程。
+    # 历史思考只保留纯文本与摘要，折叠时不填充正文控件；首次展开再渲染。
     if ($ev.reasoning) {
       $tp = $script:turnProc
       if ($tp.At0 -le 0) { $tp.At0 = $at }
       $rn = Add-ReasoningBlock
       # Add-ReasoningBlock 复用整轮的同一张思考条：同轮后续几段按追加写，段前那行空行由它自己加
-      Set-ReasoningFull $rn ([string]$ev.reasoning) -Append
+      Set-ReasoningFull $rn ([string]$ev.reasoning) -Append -Lazy
       $rn.Secs = [math]::Round(([double]$ev.ms) / 1000.0, 1)
       Complete-Reasoning
     }
@@ -4089,17 +4131,14 @@ function Render-ReplayEvent($ev) {
     if ($tp.At0 -le 0) { $tp.At0 = $at }
     # 历史里只存了入参和结果：摘要取自关键字段，展开区放完整参数
     $sum = ''
-    $argsText = ''
     if ($ev.call.args) {
-      try { $argsText = ($ev.call.args | ConvertTo-Json -Compress -Depth 4) } catch { $argsText = '' }
-      if ($argsText.Length -gt 2000) { $argsText = $argsText.Substring(0, 2000) + '…' }
       foreach ($k in @('path', 'pattern', 'cmd', 'command', 'query', 'url')) {
         $p = $ev.call.args.PSObject.Properties[$k]
         if ($p -and $p.Value) { $sum = [string]$p.Value; break }
       }
-      if (-not $sum) { $sum = $argsText }
+      if (-not $sum) { $sum = '(查看参数)' }
     }
-    $st = Add-ToolLine ([string]$ev.call.name) $sum $argsText
+    $st = Add-ToolLine ([string]$ev.call.name) $sum '' -LazyDetails -PendingArgsObject $ev.call.args
     $script:toolRows[[string]$ev.call.id] = $st
   }
   elseif ($ev.kind -eq 'tool/result') {
@@ -4800,9 +4839,6 @@ function Continue-ReplayRender {
     $Scroller.UpdateLayout()
     $delta = $Scroller.ExtentHeight - [double]$chunkExtent
     if ($delta -gt 0) { $Scroller.ScrollToVerticalOffset($chunkOffset + $delta) }
-  } elseif ($job.mode -eq 'tail' -or ($job.mode -eq 'after' -and $script:historyTailFill)) {
-    # 首屏边画边贴底：不然用户会看着内容从上往下填，而 Kite 切过去就是直接停在最新一条
-    $Scroller.ScrollToEnd()
   }
   if ([int]$job.next -lt $job.events.Count) {
     # 靠 50ms 定时器轮询接着画的话，每帧只干 12ms、空等 38ms，长历史切过去就是
@@ -4839,6 +4875,7 @@ function Continue-ReplayRender {
     if ($null -ne $job.jumpTo -and $script:userElements.ContainsKey([int]$job.jumpTo)) {
       $script:userElements[[int]$job.jumpTo].BringIntoView()
     } elseif ($job.mode -eq 'tail' -or ($job.mode -eq 'after' -and $script:historyTailFill)) {
+      # 分片期间不强制布局；整批完成后只定位一次，避免每 12ms ScrollToEnd 触发重排。
       $Scroller.ScrollToEnd()
     }
   }

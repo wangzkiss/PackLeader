@@ -1296,7 +1296,9 @@ async function main(): Promise<void> {
         } else {
           // 首屏：最后几轮一起给。只给最后一轮的话，长对话一打开就得往上翻几十次，
           // 每翻一次一次往返（~270ms），体验上跟"卡"没区别。
-          const maxTailTurns = Math.max(1, Math.min(50, Number(cmd.turns ?? 6)))
+          // 首屏只给最新一轮。历史过程卡的 WPF 控件很多，默认六轮会让一次会话切换
+          // 创建数百个元素；更早轮次由顶部按钮/问题索引按需加载。调用方仍可显式传 turns。
+          const maxTailTurns = Math.max(1, Math.min(50, Number(cmd.turns ?? 1)))
           const startAt = Math.max(0, questions.length - maxTailTurns)
           from = turnStart(questions[startAt] ?? 0)
         }

@@ -1141,8 +1141,10 @@ async function main(): Promise<void> {
         const verify = String(cmd.verify ?? '').trim()
         const hasVision = Object.prototype.hasOwnProperty.call(cmd, 'vision')
         const hasContextWindow = Object.prototype.hasOwnProperty.call(cmd, 'contextWindow')
-        // 多个模型共用一个供应商时，上限按「模型名 → 上限」覆盖；值是整数 token 数
-        const ctxOverrides = cleanContextOverrides(cmd.modelContextWindows)
+        // 多个模型共用一个供应商时，上限按「模型名 → 上限」覆盖；值是整数 token 数。
+        // 「有没有传这个字段」要单独判：界面把整张模型表发过来，表被清空时也要能清掉旧值。
+        const hasCtxOverrides = Object.prototype.hasOwnProperty.call(cmd, 'modelContextWindows')
+        const ctxOverrides = cleanContextOverrides(cmd.modelContextWindows) ?? {}
         // 日志目录：空串＝回默认，所以按「有没有传这个字段」判断
         const hasLogsDir = Object.prototype.hasOwnProperty.call(cmd, 'logsDir')
         const logsDirInput = String(cmd.logsDir ?? '').trim()
@@ -1161,8 +1163,9 @@ async function main(): Promise<void> {
               picked.contextWindow = Number(cmd.contextWindow)
             } else delete picked.contextWindow
           }
-          // 「模型名 → 上限」：同一家挂了多个模型时各自的上限不一样（128K 的便宜模型和 950K 的长上下文）
-          if (ctxOverrides) {
+          // 「模型名 → 上限」：同一家挂了多个模型时各自的上限不一样（128K 的便宜模型和 950K 的长上下文）。
+          // 界面每次保存都发整张表，所以按整份覆盖：表里的行删掉了，这里的覆盖也要跟着消失。
+          if (hasCtxOverrides) {
             if (Object.keys(ctxOverrides).length) picked.modelContextWindows = ctxOverrides
             else delete picked.modelContextWindows
           }
@@ -1187,8 +1190,11 @@ async function main(): Promise<void> {
         // 不补的话保存一次就把对话框模型菜单里那家的模型全抹掉了
         for (const p of incoming) {
           const prev = providerList.find((x) => x.id === p.id)
-          if (p.contextWindow === undefined && prev?.contextWindow) p.contextWindow = prev.contextWindow
-          if (p.modelContextWindows === undefined && prev?.modelContextWindows) p.modelContextWindows = prev.modelContextWindows
+          // 正在编辑的那家以表单为准（上面对 picked 已经处理过），这里只补其他家的旧值
+          if (p.id !== picked!.id) {
+            if (p.contextWindow === undefined && prev?.contextWindow) p.contextWindow = prev.contextWindow
+            if (p.modelContextWindows === undefined && prev?.modelContextWindows) p.modelContextWindows = prev.modelContextWindows
+          }
           if (p.models?.length) continue
           if (prev?.models?.length) p.models = modelsOf({ ...p, models: prev.models })
         }

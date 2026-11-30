@@ -17,6 +17,13 @@ import type { Mode } from './types.ts'
 export const MODES = ['read-only', 'guarded', 'full'] as const
 
 /**
+ * 推断不出来的模型按这个窗口算（200k）。兼容 API 的响应里没有窗口这一项，
+ * 不填又不猜的话界面上只能显示「未设置」，百分比一片空白。
+ * 用户在模型表里填的值、以及能按名字认出来的，都优先于这个默认。
+ */
+export const DEFAULT_CONTEXT_WINDOW = 200_000
+
+/**
  * 性能日志三档：
  *   off   全关，一条不写（自己排查兼容性时用）
  *   basic 只记启动分段、卡顿、交互响应与轮次汇总（缺省，一天几 MB 以内）
@@ -254,14 +261,44 @@ export function cleanContextOverrides(raw: unknown): Record<string, number> | un
 }
 
 /**
- * 某个模型在这家供应商下的上下文上限：模型名覆盖优先，退回这家的 contextWindow。
- * 界面上那个「已用 / 上限」的百分比、以及切换到新模型时的重置都靠它。
+ * 按模型名猜上下文窗口（token）：不少端点把窗口写进模型名里，例如
+ * `qwen2.5-128k`、`glm-4-1m`、`gemini-1.5-pro-2m`、`deepseek-v3-64K`。
+ * 认不出就返回 undefined，由 contextWindowOf 回落到全局默认。猜错的代价只是
+ * 百分比不准；用户填过值的那一侧永远优先，所以这里可以放心猜。
+ */
+export function inferContextWindow(model: string): number | undefined {
+  const name = (model ?? '').trim().toLowerCase()
+  if (!name) return undefined
+  // 带单位的写法（128k / 1m / 2M），取最靠后的那个：名字前面常带版本号（v3-0324-128k）
+  const unit = /(\d+(?:\.\d+)?)\s*([km])(?![a-z0-9])/g
+  let hit: number | undefined
+  for (let m = unit.exec(name); m; m = unit.exec(name)) {
+    const n = Number(m[1])
+    if (!Number.isFinite(n) || n <= 0) continue
+    const tokens = Math.round(n * (m[2] === 'm' ? 1_000_000 : 1_000))
+    // 4k 以下的多半是别的东西（量化位宽、张量并行数），不当窗口
+    if (tokens >= 4000 && tokens <= 100_000_000) hit = tokens
+  }
+  return hit
+}
+
+/**
+ * 某个模型在这家供应商下的上下文上限。取值顺序：
+ *   1) 用户在模型表里给这个模型填的（modelContextWindows）
+ *   2) 这家老的「一家一个上限」（contextWindow，老 config.json 里可能还有）
+ *   3) 按模型名推断（…-128k / …-1m 这类命名）
+ *   4) 全局默认 200k
+ * 界面上那个「已用 / 上限」的百分比靠它；第 3、4 步存在的理由：兼容 API 的响应里
+ * 没有窗口这项，让用户给每个模型手填一遍不现实，按名字猜一个总比显示「未设置」有用。
  */
 export function contextWindowOf(p: Provider | undefined, model: string): number | undefined {
   if (!p) return undefined
   const hit = model ? p.modelContextWindows?.[model] : undefined
   if (typeof hit === 'number' && hit > 0) return hit
-  return p.contextWindow && p.contextWindow > 0 ? p.contextWindow : undefined
+  if (typeof p.contextWindow === 'number' && p.contextWindow > 0) return p.contextWindow
+  const guess = inferContextWindow(model)
+  if (guess) return guess
+  return DEFAULT_CONTEXT_WINDOW
 }
 
 /**

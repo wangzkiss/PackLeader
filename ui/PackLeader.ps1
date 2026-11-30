@@ -331,7 +331,19 @@ $script:boot = {
 [System.IO.File]::WriteAllText($script:guiLog, "", (New-Object System.Text.UTF8Encoding $false))
 & $script:boot ("boot ps=$($PSVersionTable.PSVersion) aumid=$($script:appUserModelId) hr=$($script:aumidHr) psStart=$([Diagnostics.Process]::GetCurrentProcess().StartTime.ToString('HH:mm:ss.fff'))")
 function Log([string]$m) { & $script:boot $m }
-trap { if ($script:boot) { & $script:boot ("异常: " + ($_ | Out-String)) } else { try { $earlyDir = Get-LogsDir; New-Item -ItemType Directory -Force -Path $earlyDir | Out-Null; [System.IO.File]::AppendAllText((Join-Path $earlyDir 'packleader-ui.log'), ("early: " + ($_ | Out-String)), (New-Object System.Text.UTF8Encoding $false)) } catch { } }; throw }
+trap {
+  # 异常先落盘再抛：gui log 记一行摘要，packleader-crash.log 记完整堆栈（带行号，才好定位）。
+  # 以前只把错误文本写进 gui log，看不出是脚本哪一行——排查全靠猜。
+  try {
+    $dir = $(if ($script:guiLog) { Split-Path -Parent $script:guiLog } else { Get-LogsDir })
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $enc = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::AppendAllText((Join-Path $dir 'packleader-ui.log'), ("{0:HH:mm:ss.fff} 异常: {1}`r`n" -f (Get-Date), ($_ | Out-String)), $enc)
+    $dump = "时间: $([DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss.fff'))`r`n错误: " + ($_ | Out-String) + "`r`n堆栈: " + $_.ScriptStackTrace + "`r`n位置: " + $_.InvocationInfo.PositionMessage + "`r`n----`r`n"
+    [System.IO.File]::AppendAllText((Join-Path $dir 'packleader-crash.log'), $dump, $enc)
+  } catch { }
+  throw
+}
 
 # 直接起 powershell ui/PackLeader.ps1（绕过启动器）时也要单实例：已经有窗口就把
 # 那个窗口叫出来，然后自己退出。启动器那边有互斥锁兜最外层，这里只按「找得到别人的
@@ -741,31 +753,60 @@ $xaml = @'
                    FontFamily="Cascadia Mono, Consolas"/>
           <TextBlock x:Name="CfgKeyHint" Text="" Foreground="#5B626D" FontSize="10.5" Margin="0,5,0,0" TextWrapping="Wrap"/>
 
-          <TextBlock Text="模型名" Foreground="#ADB2B8" FontSize="11" Margin="0,13,0,5"/>
+          <!-- 可用模型：拉一次清单，后面的「默认模型」和下面的模型表都从这份清单里挑 -->
+          <TextBlock Text="可用模型" Foreground="#ADB2B8" FontSize="11" Margin="0,13,0,5"/>
           <DockPanel>
-            <Button x:Name="CfgFetch" DockPanel.Dock="Right" Content="拉取" Height="30" Padding="12,0" Cursor="Hand"
-                    FontSize="11.5" Margin="8,0,0,0" Background="Transparent" Foreground="#8AB4FF"
-                    BorderBrush="#4D8AB4FF" BorderThickness="1"/>
+            <Button x:Name="CfgFetch" DockPanel.Dock="Left" Content="⟳  重新获取" Height="26" Padding="10,0" Cursor="Hand"
+                    FontSize="11" Margin="0,0,10,0" Background="Transparent" Foreground="#CFD3D6"
+                    BorderBrush="#33FFFFFF" BorderThickness="1" ToolTip="用上面填的端点地址和 Key 去问一次模型清单"/>
+            <TextBlock x:Name="ModelHint" Text="还没拉取：点「重新获取」从端点读模型清单。" VerticalAlignment="Center"
+                       Foreground="#5B626D" FontSize="10.5" TextWrapping="Wrap"/>
+          </DockPanel>
+
+          <!-- 默认模型：文本框可手填（端点还没拉取过时也能用），右边的 ▾ 从清单里挑 -->
+          <TextBlock Text="默认模型" Foreground="#ADB2B8" FontSize="11" Margin="0,13,0,5"/>
+          <DockPanel>
+            <Button x:Name="CfgModelPick" DockPanel.Dock="Right" Content="&#x25BE;" Height="30" Width="30" Padding="0" Cursor="Hand"
+                    FontSize="11" Margin="6,0,0,0" Background="Transparent" Foreground="#ADB2B8"
+                    BorderBrush="#1FFFFFFF" BorderThickness="1" ToolTip="从可用模型清单里挑一个当默认模型"/>
             <TextBox x:Name="CfgModel" Height="30" Background="#0F1115" Foreground="#F9FAFB" BorderBrush="#1FFFFFFF"
                      BorderThickness="1" Padding="9,0" VerticalContentAlignment="Center" FontSize="11.5"
                      FontFamily="Cascadia Mono, Consolas"/>
           </DockPanel>
-          <WrapPanel x:Name="ModelChips" Orientation="Horizontal" Margin="0,7,0,0" Visibility="Collapsed"/>
-          <TextBlock x:Name="ModelHint" Text="" Foreground="#5B626D" FontSize="10.5" Margin="0,6,0,0" TextWrapping="Wrap"/>
-
-          <TextBlock Text="上下文窗口上限（Token）" Foreground="#ADB2B8" FontSize="11" Margin="0,13,0,5"/>
-          <DockPanel>
-            <Button x:Name="CfgCtxFromChips" DockPanel.Dock="Right" Content="按模型分别填" Height="30" Padding="10,0" Cursor="Hand"
-                    FontSize="11" Margin="8,0,0,0" Background="Transparent" Foreground="#8AB4FF"
-                    BorderBrush="#4D8AB4FF" BorderThickness="1"
-                    ToolTip="一家挂多个模型、各自窗口不同时用：展开后按模型名分别填。"/>
-            <TextBox x:Name="CfgContextWindow" Height="30" Background="#0F1115" Foreground="#F9FAFB" BorderBrush="#1FFFFFFF"
-                     BorderThickness="1" Padding="9,0" VerticalContentAlignment="Center" FontSize="11.5"
-                     FontFamily="Cascadia Mono, Consolas" ToolTip="这家的默认上下文上限，例如 128000；留空时只显示已用 Token，不计算百分比。"/>
-          </DockPanel>
-          <TextBlock x:Name="CfgContextHint" Text="按供应商保存。模型上限不由兼容 API 标准统一提供，请按模型实际规格填写。"
+          <TextBlock Text="这个渠道默认用哪个模型；对话里还能临时换成清单里的别的。"
                      Foreground="#5B626D" FontSize="10.5" Margin="0,5,0,0" TextWrapping="Wrap"/>
-          <StackPanel x:Name="CfgCtxRows" Margin="0,4,0,0" Visibility="Collapsed"/>
+
+          <!-- 模型表：一行一个模型 + 它的上下文窗口（k）。表格是草稿，点「保存」才落盘。 -->
+          <Border Background="#121418" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="10"
+                  Padding="12,10,12,10" Margin="0,16,0,0">
+            <StackPanel>
+              <DockPanel>
+                <Button x:Name="CfgAddModel" DockPanel.Dock="Right" Content="＋  添加模型" Height="26" Padding="10,0" Cursor="Hand"
+                        FontSize="11" Background="Transparent" Foreground="#CFD3D6"
+                        BorderBrush="#33FFFFFF" BorderThickness="1"/>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <TextBlock Text="&#xE8FD;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="#8AB4FF"
+                             VerticalAlignment="Center" Margin="0,0,7,0"/>
+                  <TextBlock Text="模型" Foreground="#E6E8EE" FontSize="12" FontFamily="Segoe UI" VerticalAlignment="Center"/>
+                  <TextBlock Text="&#xE73E;" FontFamily="Segoe MDL2 Assets" FontSize="11" Foreground="#4ADE80"
+                             VerticalAlignment="Center" Margin="7,0,0,0" ToolTip="这张表和 config.json 对得上时亮起"/>
+                </StackPanel>
+              </DockPanel>
+              <Grid Margin="0,12,0,5">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="132"/>
+                  <ColumnDefinition Width="58"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="请求模型" Foreground="#8A9099" FontSize="10.5"/>
+                <TextBlock Grid.Column="1" Text="上下文窗口（k）" Foreground="#8A9099" FontSize="10.5" Margin="6,0,0,0"/>
+              </Grid>
+              <StackPanel x:Name="CfgModelRows"/>
+              <TextBlock x:Name="CfgModelTableHint"
+                         Text="表格是草稿——添加/换模型/改窗口/删行都只动本地，「保存」才落盘。窗口单位是 k（填 200 就是 200k，小数也行如 262.144）；留空按名字推断，推断不出按全局默认 200k。"
+                         Foreground="#5B626D" FontSize="10.5" Margin="0,8,0,0" TextWrapping="Wrap"/>
+            </StackPanel>
+          </Border>
 
           <CheckBox x:Name="CfgVision" Content="模型支持看图（图片会作为图片发过去，不是只给路径）"
                     Foreground="#CFD3D6" FontSize="11" Margin="0,13,0,0"/>
@@ -1136,7 +1177,10 @@ $CfgUrl = $window.FindName('CfgUrl')
 $CfgKey = $window.FindName('CfgKey')
 $CfgKeyHint = $window.FindName('CfgKeyHint')
 $CfgModel = $window.FindName('CfgModel')
-$CfgContextWindow = $window.FindName('CfgContextWindow')
+# 「默认模型」右边的 ▾ 和模型表里的「＋ 添加模型」/ 行容器
+$CfgModelPick = $window.FindName('CfgModelPick')
+$CfgAddModel = $window.FindName('CfgAddModel')
+$CfgModelRows = $window.FindName('CfgModelRows')
 $CfgVerify = $window.FindName('CfgVerify')
 $CfgError = $window.FindName('CfgError')
 $CfgCancel = $window.FindName('CfgCancel')
@@ -1150,7 +1194,6 @@ $CfgName = $window.FindName('CfgName')
 $CfgProviderList = $window.FindName('CfgProviderList')
 $CfgProviderAdd = $window.FindName('CfgProviderAdd')
 $CfgProviderDel = $window.FindName('CfgProviderDel')
-$ModelChips = $window.FindName('ModelChips')
 $ModelHint = $window.FindName('ModelHint')
 # 自绘标题栏上的控件（logo / 会话标题 / 设置齿轮 / 三个窗口按钮）
 $TitleLogo = $window.FindName('TitleLogo')
@@ -5340,6 +5383,12 @@ $script:cwdPath = ''
 $script:modelPopup = $null
 $script:flatTpl = $null
 $script:fetching = $false
+# 上次成功拉到模型清单的时刻（HH:mm），显示在「可用模型」那行提示里
+$script:fetchAt = ''
+# 模型表：mdRows 是数据（模型名 + 窗口文本），mdCells 是与行对应的控件。
+# 这里先置空，等 Set-ModelTableFromProvider 从 config 生成、Draw-ModelTable 重建控件。
+$script:mdRows = @()
+$script:mdCells = @()
 $script:sessionId = ''
 $script:hostGone = $false
 $script:history = New-Object System.Collections.ArrayList
@@ -6615,64 +6664,229 @@ function Reset-ContextUsage {
   $script:contextTotals = @{ prompt = 0L; completion = 0L; cacheRead = 0L; cacheWrite = 0L; calls = 0 }
 }
 
-# ---------------------------------------------------------------- 按模型填上下文上限
-# 一家挂多个模型时各自窗口不同（128K 的便宜模型和 950K 的长上下文），一家一个上限不够用。
-# 这里给「这家列表里勾过的模型」各画一行输入框，存在 provider.modelContextWindows 里。
-$script:ctxRowBoxes = @()
-# 「按模型分别填」是否展开：展开过一次就一直展开（用户明显是想按模型填）
-$script:ctxRowsOpen = $false
+# ---------------------------------------------------------------- 模型表（模型 + 上下文窗口）
+# 一家挂多个模型时各自窗口不同（128K 的便宜模型和 950K 的长上下文），所以按模型一行一行填。
+#
+# 数据流刻意做成「两份」：
+#   $script:mdRows  纯数据（模型名 + 窗口输入框里的文本），表格的唯一真相；
+#   $script:mdCells 与行一一对应的控件（只用来读回用户刚敲的字）。
+# 任何一次结构变化（换模型 / 加行 / 删行 / 上移）都先把控件读回 $script:mdRows 再整表重绘，
+# 否则用户敲了一半的窗口值会被重绘冲掉。
+$script:mdRows = @()
+$script:mdCells = @()
 
-function Draw-ContextRows {
-  $script:ctxRowBoxes = @()
-  $CfgCtxRows.Children.Clear()
+# token → 输入框里那个 k 数：200000 → "200"，262144 → "262.144"（末尾不补零）
+function Format-CtxK([long]$tokens) {
+  if ($tokens -le 0) { return '' }
+  $k = $tokens / 1000.0
+  if ($k -eq [math]::Floor($k)) { return [string][long]$k }
+  return [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.######}', $k)
+}
+
+# 输入框文本 → token：'' 表示「留空」（0），-1 表示非法（调用方负责报错）
+function Parse-CtxK([string]$text) {
+  $t = ([string]$text).Trim()
+  if (-not $t) { return 0L }
+  $v = 0.0
+  $ok = [double]::TryParse($t,
+    [System.Globalization.NumberStyles]::Float,
+    [System.Globalization.CultureInfo]::InvariantCulture,
+    [ref]$v)
+  if (-not $ok -or $v -le 0) { return -1L }
+  $tokens = [long][math]::Round($v * 1000)
+  if ($tokens -lt 1 -or $tokens -gt 100000000) { return -1L }
+  return $tokens
+}
+
+# 这一家现在有哪些模型可挑：已存的列表 ∪ 最近一次拉取的清单，去空去重保序
+function Get-ModelCandidates {
+  $out = @()
   $p = Get-Provider $script:editingProvider
-  if (-not $p) {
-    $CfgCtxRows.Visibility = 'Collapsed'
-    return
+  foreach ($m in @(Get-ProviderModels $p)) {
+    $m = ([string]$m).Trim()
+    if ($m -and ($out -notcontains $m)) { $out += $m }
   }
-  # 这一行里能填哪些模型：勾过的模型 + 模型名框里那个（还没勾也算）
-  $names = @(Get-ProviderModels $p)
+  foreach ($m in @($script:modelChipAll)) {
+    $m = ([string]$m).Trim()
+    if ($m -and ($out -notcontains $m)) { $out += $m }
+  }
   $cur = ([string]$CfgModel.Text).Trim()
-  if ($cur -and ($names -notcontains $cur)) { $names = @($cur) + $names }
+  if ($cur -and ($out -notcontains $cur)) { $out = @($cur) + $out }
+  return $out
+}
+
+# 从这一家已存的设置生成表格数据：行序＝模型列表顺序；没有列表就先用当前默认模型占一行
+function Set-ModelTableFromProvider($p) {
+  $script:mdRows = @()
+  if (-not $p) { return }
+  $names = @(Get-ProviderModels $p)
   if ($names.Count -eq 0) {
-    $CfgCtxRows.Visibility = 'Collapsed'
-    return
+    $cur = ([string]$CfgModel.Text).Trim()
+    if (-not $cur) { $cur = [string]$p.model }
+    if ($cur) { $names = @($cur) }
   }
-  $overrides = $p.modelContextWindows
   foreach ($m in $names) {
-    $dock = New-Object System.Windows.Controls.DockPanel
-    $dock.Margin = '0,0,0,5'
-    $tb = New-Object System.Windows.Controls.TextBox
-    $tb.Height = 26
-    $tb.Width = 110
-    $tb.Background = (Brush '#0F1115')
-    $tb.Foreground = (Brush '#F9FAFB')
-    $tb.BorderBrush = (Brush '#1FFFFFFF')
-    $tb.BorderThickness = 1
-    $tb.Padding = '7,0'
-    $tb.VerticalContentAlignment = 'Center'
-    $tb.FontSize = 11
-    $tb.FontFamily = 'Cascadia Mono, Consolas'
-    $tb.Text = ''
+    $k = ''
+    $overrides = $p.modelContextWindows
     if ($overrides) {
       $v = $overrides.($m)
-      if ($null -ne $v -and [long]$v -gt 0) { $tb.Text = [string]$v }
+      if ($null -ne $v -and [long]$v -gt 0) { $k = Format-CtxK ([long]$v) }
     }
-    $tb.Dock = 'Right'
-    $dock.Children.Add($tb) | Out-Null
-    $nm = New-Object System.Windows.Controls.TextBlock
-    $nm.Text = $m
-    $nm.FontSize = 11
-    $nm.FontFamily = 'Cascadia Mono, Consolas'
-    $nm.Foreground = (Brush '#ADB2B8')
-    $nm.VerticalAlignment = 'Center'
-    $nm.TextTrimming = 'CharacterEllipsis'
-    $nm.Margin = '0,0,8,0'
-    $dock.Children.Add($nm) | Out-Null
-    $CfgCtxRows.Children.Add($dock) | Out-Null
-    $script:ctxRowBoxes += [pscustomobject]@{ model = $m; box = $tb }
+    $script:mdRows += [pscustomobject]@{ model = [string]$m; k = [string]$k }
   }
-  $CfgCtxRows.Visibility = $(if ($script:ctxRowsOpen) { 'Visible' } else { 'Collapsed' })
+  # 一行都没有：给一个空行，用户点行里的下拉挑模型（或先「重新获取」）
+  if ($script:mdRows.Count -eq 0) { $script:mdRows = @([pscustomobject]@{ model = ''; k = '' }) }
+}
+
+# 控件 → 数据：把用户刚敲的窗口值收回去（结构变化前必须调用）
+function Sync-ModelTableFromUi {
+  if (-not $script:mdCells -or $script:mdCells.Count -eq 0) { return }
+  $rows = @()
+  for ($i = 0; $i -lt $script:mdCells.Count; $i++) {
+    $cell = $script:mdCells[$i]
+    if (-not $cell) { continue }
+    $rows += [pscustomobject]@{ model = [string]$cell.model; k = [string]$cell.box.Text }
+  }
+  if ($rows.Count -gt 0) { $script:mdRows = $rows }
+}
+
+# 行里那一格「请求模型」：一个能弹出候选清单的下拉按钮（不是系统 ComboBox：
+# 深色界面里系统 ComboBox 的弹层是白底，跟别处不像一家人）
+function New-ModelPickerCell([string]$model, [int]$index) {
+  $b = New-Object System.Windows.Controls.Button
+  $b.Height = 28
+  $b.Padding = '9,0'
+  $b.Cursor = 'Hand'
+  $b.BorderThickness = '1'
+  $b.BorderBrush = (Brush '#1FFFFFFF')
+  $b.Background = (Brush '#0F1115')
+  $b.Foreground = $(if ($model) { Brush '#E5E7EB' } else { Brush '#5B626D' })
+  $b.Template = (New-FlatTemplate)
+  $b.HorizontalContentAlignment = 'Left'
+  $b.ToolTip = $(if ($model) { '换这个渠道里的别的模型' } else { '从可用模型清单里挑一个' })
+  $b.Tag = $index
+  $dock = New-Object System.Windows.Controls.DockPanel
+  $arrow = New-Object System.Windows.Controls.TextBlock
+  $arrow.Text = [string][char]0x25BE
+  $arrow.FontSize = 10
+  $arrow.Foreground = (Brush '#8A9099')
+  $arrow.VerticalAlignment = 'Center'
+  [System.Windows.Controls.DockPanel]::SetDock($arrow, 'Right')
+  $dock.Children.Add($arrow) | Out-Null
+  $tb = New-Object System.Windows.Controls.TextBlock
+  $tb.Text = $(if ($model) { $model } else { '（未选模型）' })
+  $tb.FontFamily = 'Cascadia Mono, Consolas'
+  $tb.FontSize = 11.5
+  $tb.VerticalAlignment = 'Center'
+  $tb.TextTrimming = 'CharacterEllipsis'
+  $dock.Children.Add($tb) | Out-Null
+  $b.Content = $dock
+  $b.Add_Click({
+    param($s, $e)
+    Sync-ModelTableFromUi
+    $idx = [int]$s.Tag
+    Show-ModelPickMenu $s $idx
+  })
+  return $b
+}
+
+# 表格里那个小图标按钮（上移 / 删除）
+function New-ModelRowIcon([string]$glyph, [string]$tip, [bool]$enabled = $true) {
+  $b = New-Object System.Windows.Controls.Button
+  $b.Content = $glyph
+  $b.FontFamily = 'Segoe MDL2 Assets'
+  $b.FontSize = 11
+  $b.Width = 22
+  $b.Height = 22
+  $b.Padding = '0'
+  $b.Margin = '3,0,0,0'
+  $b.Cursor = 'Hand'
+  $b.BorderThickness = '0'
+  $b.Background = [System.Windows.Media.Brushes]::Transparent
+  $b.Foreground = $(if ($enabled) { Brush '#8A9099' } else { Brush '#3A3F48' })
+  $b.Template = (New-FlatTemplate)
+  $b.ToolTip = $tip
+  $b.IsEnabled = $enabled
+  return $b
+}
+
+function Draw-ModelTable {
+  $CfgModelRows.Children.Clear()
+  $script:mdCells = @()
+  for ($i = 0; $i -lt $script:mdRows.Count; $i++) {
+    $row = $script:mdRows[$i]
+    $grid = New-Object System.Windows.Controls.Grid
+    $grid.Margin = '0,0,0,6'
+
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition
+    $c0.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition
+    $c1.Width = [System.Windows.GridLength]::new(132, [System.Windows.GridUnitType]::Pixel)
+    $c2 = New-Object System.Windows.Controls.ColumnDefinition
+    $c2.Width = [System.Windows.GridLength]::new(58, [System.Windows.GridUnitType]::Pixel)
+    $grid.ColumnDefinitions.Add($c0)
+    $grid.ColumnDefinitions.Add($c1)
+    $grid.ColumnDefinitions.Add($c2)
+
+    $pick = New-ModelPickerCell ([string]$row.model) $i
+    [System.Windows.Controls.Grid]::SetColumn($pick, 0)
+    $grid.Children.Add($pick) | Out-Null
+
+    $box = New-Object System.Windows.Controls.TextBox
+    $box.Height = 28
+    $box.Background = (Brush '#0F1115')
+    $box.Foreground = (Brush '#F9FAFB')
+    $box.BorderBrush = (Brush '#1FFFFFFF')
+    $box.BorderThickness = 1
+    $box.Padding = '8,0'
+    $box.VerticalContentAlignment = 'Center'
+    $box.FontSize = 11.5
+    $box.FontFamily = 'Cascadia Mono, Consolas'
+    $box.CaretBrush = (Brush '#8AB4FF')
+    $box.Margin = '8,0,0,0'
+    $box.Text = [string]$row.k
+    $box.ToolTip = '这个模型的上下文窗口，单位 k：留空按模型名推断，推断不出按 200k'
+    [System.Windows.Controls.Grid]::SetColumn($box, 1)
+    $grid.Children.Add($box) | Out-Null
+
+    $acts = New-Object System.Windows.Controls.StackPanel
+    $acts.Orientation = 'Horizontal'
+    $acts.HorizontalAlignment = 'Right'
+    $acts.VerticalAlignment = 'Center'
+    $up = New-ModelRowIcon ([string][char]0xE74A) '上移一行' ($i -gt 0)
+    $up.Tag = $i
+    $up.Add_Click({
+      param($s, $e)
+      Sync-ModelTableFromUi
+      $idx = [int]$s.Tag
+      if ($idx -le 0 -or $idx -ge $script:mdRows.Count) { return }
+      $tmp = $script:mdRows[$idx - 1]
+      $script:mdRows[$idx - 1] = $script:mdRows[$idx]
+      $script:mdRows[$idx] = $tmp
+      Draw-ModelTable
+    })
+    $acts.Children.Add($up) | Out-Null
+    # 删行：至少留一行，否者表格空着看不出该怎么加回来
+    $del = New-ModelRowIcon ([string][char]0xE711) '从清单里去掉这个模型' ($script:mdRows.Count -gt 1)
+    $del.Tag = $i
+    $del.Add_Click({
+      param($s, $e)
+      Sync-ModelTableFromUi
+      $idx = [int]$s.Tag
+      if ($idx -lt 0 -or $idx -ge $script:mdRows.Count) { return }
+      $rest = @()
+      for ($j = 0; $j -lt $script:mdRows.Count; $j++) { if ($j -ne $idx) { $rest += $script:mdRows[$j] } }
+      if ($rest.Count -eq 0) { $rest = @([pscustomobject]@{ model = ''; k = '' }) }
+      $script:mdRows = $rest
+      Draw-ModelTable
+    })
+    $acts.Children.Add($del) | Out-Null
+    [System.Windows.Controls.Grid]::SetColumn($acts, 2)
+    $grid.Children.Add($acts) | Out-Null
+
+    $CfgModelRows.Children.Add($grid) | Out-Null
+    $script:mdCells += [pscustomobject]@{ model = [string]$row.model; box = $box }
+  }
 }
 
 # 把表单里正在编辑的那一行的三个输入框回写进列表（输入框留空＝不动该项，与 host 的语义一致）
@@ -6686,39 +6900,34 @@ function Apply-FormToProvider {
     $key = $CfgKey.Text.Trim()
     if ($key) { $p.apiKey = $key; $p.hasKey = $true; $p.newKey = $key }
     $p.model = $CfgModel.Text.Trim()
-    $ctxText = $CfgContextWindow.Text.Trim()
-    if ($ctxText) {
-      $ctxValue = 0L
-      if (-not [long]::TryParse($ctxText, [ref]$ctxValue) -or $ctxValue -le 0 -or $ctxValue -gt 100000000) {
-        $CfgError.Text = '上下文窗口上限必须是 1 到 100,000,000 之间的整数。'
-        return
-      }
-      $p | Add-Member -NotePropertyName contextWindow -NotePropertyValue $ctxValue -Force
-    } else {
-      $p.PSObject.Properties.Remove('contextWindow')
-    }
-    # 按模型分别填的那几格：有值就写进 modelContextWindows，全空就把字段删掉
+    # 模型表是这家模型列表与窗口的唯一真相：行序＝列表序，窗口写进 modelContextWindows。
+    # 留空的窗口就是不写（留给后端按名字推断），不再是「沿用某家统一上限」——
+    # 一家一个上限那种填法看不见每个模型各自多少，反而容易把 128k 的模型算成 950k。
+    Sync-ModelTableFromUi
     $overrides = @{}
-    foreach ($row in @($script:ctxRowBoxes)) {
+    $models = @()
+    foreach ($row in @($script:mdRows)) {
       if (-not $row) { continue }
-      $text = ([string]$row.box.Text).Trim()
-      if (-not $text) { continue }
-      $v = 0L
-      if (-not [long]::TryParse($text, [ref]$v) -or $v -le 0 -or $v -gt 100000000) {
-        $CfgError.Text = "模型 $($row.model) 的上下文上限必须是 1 到 100,000,000 之间的整数。"
+      $m = ([string]$row.model).Trim()
+      if (-not $m) { continue }
+      if ($models -notcontains $m) { $models += $m }
+      $tokens = Parse-CtxK ([string]$row.k)
+      if ($tokens -lt 0) {
+        $CfgError.Text = "模型 $m 的上下文窗口填得不对：写 k 数，例如 200 或 262.144（留空＝按名字推断）。"
         return
       }
-      $overrides[[string]$row.model] = $v
+      if ($tokens -gt 0) { $overrides[$m] = $tokens }
     }
+    # 默认模型必须留在这家的列表里：对话框菜单靠它在当前项上打勾
+    if ($p.model -and ($models -notcontains [string]$p.model)) { $models = @([string]$p.model) + $models }
+    Set-ProviderModels $p $models
     if ($overrides.Count -gt 0) {
       $p | Add-Member -NotePropertyName modelContextWindows -NotePropertyValue $overrides -Force
     } else {
       $p.PSObject.Properties.Remove('modelContextWindows')
     }
-    # 模型名框里那个必须留在这家的列表里：对话框菜单靠它在当前项上打勾
-    $models = @(Get-ProviderModels $p)
-    if ($p.model -and ($models -notcontains [string]$p.model)) { $models = @([string]$p.model) + $models }
-    Set-ProviderModels $p $models
+    # 老的「一家一个上限」字段清掉：新界面不再写它，留着只会在推断之外多插一层
+    $p.PSObject.Properties.Remove('contextWindow')
     return
   }
 }
@@ -6746,117 +6955,214 @@ function Set-ProviderModels($p, $list) {
   $p | Add-Member -NotePropertyName models -NotePropertyValue $clean -Force
 }
 
-# 勾上 / 取消勾一个模型。当前「模型名」框里那个不许取消：那家就没模型可用了，
-# 对话框菜单上「打勾的那一行」也会找不到自己。
-function Set-ModelChip([string]$m, [bool]$on) {
-  $p = Get-Provider $script:editingProvider
-  if (-not $p) { return }
-  $list = @(Get-ProviderModels $p)
-  if ($on) {
-    if ($list -notcontains $m) { $list += $m }
-  } else {
-    if ($m -eq $CfgModel.Text.Trim()) { return }
-    $list = @($list | Where-Object { $_ -ne $m })
-  }
-  Set-ProviderModels $p $list
-}
-
-# 模型 chips：打勾＝随保存写进这家；点一下顺带把它设成这家的默认模型。
-# 画料 = 这家已存的列表 ∪ 最近一次拉取的结果 ∪ 模型名框里的那个，
-# 所以不点「拉取」也能看到、能取消勾选之前存过的模型。
-function Draw-ModelChips([string]$hint) {
-  $ModelChips.Children.Clear()
-  $p = Get-Provider $script:editingProvider
-  $sel = @(Get-ProviderModels $p)
-  $cur = $CfgModel.Text.Trim()
-  if ($cur -and ($sel -notcontains $cur)) { $sel += $cur }
-  $items = @()
-  foreach ($m in @($sel) + @($script:modelChipAll)) {
-    $m = ([string]$m).Trim()
-    if ($m -and ($items -notcontains $m)) { $items += $m }
-  }
-  if ($items.Count -eq 0) {
-    $ModelChips.Visibility = 'Collapsed'
-    if (-not $hint) { $hint = '点「拉取」从端点列出可用模型；勾上的模型会保存到这家，所有对话都能选。' }
-    $ModelHint.Foreground = (Brush '#7C838E')
-    $ModelHint.Text = $hint
+# 「可用模型」那一行的提示文字：拉到没拉到、拉了几个、什么时候拉的
+function Draw-ModelHint {
+  if ($script:fetching) {
+    $ModelHint.Foreground = (Brush '#8AB4FF')
+    $ModelHint.Text = '正在向端点要模型清单…'
     return
   }
-  $ModelChips.Visibility = 'Visible'
-  # 全选 / 清空：端点常列出几十个模型，一个个点太累；清空只留下当前默认模型（那家不能一个模型都没有）
-  $allBtn = New-Object System.Windows.Controls.Button
-  $allBtn.Content = '全选'
-  $allBtn.FontSize = 10.5
-  $allBtn.Padding = '8,3,8,3'
-  $allBtn.Margin = '0,0,6,6'
-  $allBtn.Cursor = 'Hand'
-  $allBtn.BorderThickness = '0'
-  $allBtn.Template = (New-FlatTemplate)
-  $allBtn.Background = (Brush '#14161B')
-  $allBtn.Foreground = (Brush '#8AB4FF')
-  $allBtn.ToolTip = '把这个端点列出的模型全部勾上（保存后对话框菜单里都能选）'
-  $allBtn.Add_Click({
-    $pp = Get-Provider $script:editingProvider
-    if ($pp) { Set-ProviderModels $pp @($script:modelChipAll) }
-    Draw-ModelChips ''
-  })
-  $ModelChips.Children.Add($allBtn) | Out-Null
+  $n = @($script:modelChipAll).Count
+  if ($n -gt 0) {
+    $ModelHint.Foreground = (Brush '#4ADE80')
+    $at = $(if ($script:fetchAt) { '（' + $script:fetchAt + '）' } else { '' })
+    $ModelHint.Text = "已获取 $n 个模型$at。下面表格从这份清单里挑。"
+  } else {
+    $ModelHint.Foreground = (Brush '#7C838E')
+    $ModelHint.Text = '点「重新获取」从端点列一遍；下面的表格可以手填模型名，不拉也能用。'
+  }
+}
 
-  $noneBtn = New-Object System.Windows.Controls.Button
-  $noneBtn.Content = '清空'
-  $noneBtn.FontSize = 10.5
-  $noneBtn.Padding = '8,3,8,3'
-  $noneBtn.Margin = '0,0,6,6'
-  $noneBtn.Cursor = 'Hand'
-  $noneBtn.BorderThickness = '0'
-  $noneBtn.Template = (New-FlatTemplate)
-  $noneBtn.Background = (Brush '#14161B')
-  $noneBtn.Foreground = (Brush '#7C838E')
-  $noneBtn.ToolTip = '只留下当前默认模型（这一家的模型列表不能是空的）'
-  $noneBtn.Add_Click({
-    $pp = Get-Provider $script:editingProvider
-    if ($pp) { Set-ProviderModels $pp @($CfgModel.Text.Trim()) }
-    Draw-ModelChips ''
+# 表格这一家还没拉过清单时，顺手要一次（回包后按 'models' 事件重画候选，不打断用户）
+function Request-Models {
+  Send-Host @{ cmd = 'list-models' }
+}
+
+# 候选清单：点某一行里的「请求模型」就弹一个小窗，从这家能用的模型里挑一个
+# ——不再用系统 ComboBox 的弹层（白底、字体也不对，跟这套深色界面不像一家人）
+function Show-ModelPickMenu([object]$anchor, [int]$rowIndex) {
+  if ($script:modelPopup) { $script:modelPopup.IsOpen = $false }
+  $cands = @(Get-ModelCandidates)
+  $box = New-Object System.Windows.Controls.Border
+  $box.Background = (Brush '#1B1F27')
+  $box.BorderBrush = (Brush '#33FFFFFF')
+  $box.BorderThickness = '1'
+  $box.CornerRadius = '8'
+  $box.Padding = '4'
+  $box.MinWidth = 320
+  $box.MaxWidth = 520
+  $col = New-Object System.Windows.Controls.StackPanel
+
+  $tip = New-Object System.Windows.Controls.TextBlock
+  $tip.Text = $(if ($cands.Count -gt 0) { "这家能用的模型（$($cands.Count)）" } else { '还没有候选模型' })
+  $tip.FontSize = 10
+  $tip.FontFamily = 'Segoe UI'
+  $tip.Foreground = (Brush '#5B626D')
+  $tip.Margin = '8,4,8,3'
+  $col.Children.Add($tip) | Out-Null
+
+  if ($cands.Count -gt 0) {
+    $scroll = New-Object System.Windows.Controls.ScrollViewer
+    $scroll.MaxHeight = 300
+    $scroll.VerticalScrollBarVisibility = 'Auto'
+    $scroll.HorizontalScrollBarVisibility = 'Disabled'
+    $rows = New-Object System.Windows.Controls.StackPanel
+    $cur = ''
+    if ($rowIndex -ge 0 -and $rowIndex -lt $script:mdRows.Count) { $cur = [string]$script:mdRows[$rowIndex].model }
+    foreach ($m in $cands) {
+      $on = ([string]$m -eq $cur)
+      $row = New-MenuRow ([string]$m) $(if ($on) { '✓' } else { '' })
+      $row.FontSize = 11.5
+      $row.FontFamily = 'Cascadia Mono, Consolas'
+      if ($on) { $row.Foreground = (Brush '#8AB4FF') }
+      $row.Tag = "$rowIndex|$m"
+      $row.Add_Click({
+        param($s, $e)
+        if ($script:modelPopup) { $script:modelPopup.IsOpen = $false }
+        $parts = ([string]$s.Tag).Split([char]124, 2)
+        $idx = [int]$parts[0]
+        $name = [string]$parts[1]
+        Sync-ModelTableFromUi
+        if ($idx -lt 0 -or $idx -ge $script:mdRows.Count) { return }
+        # 同一个模型不许在表里出现两次：已经有一行了，就把这行清成别的（这里直接拒绝并提示）
+        for ($j = 0; $j -lt $script:mdRows.Count; $j++) {
+          if ($j -ne $idx -and [string]$script:mdRows[$j].model -eq $name) {
+            $CfgError.Text = "「$name」已经在表里了，不用再加一行。"
+            return
+          }
+        }
+        $script:mdRows[$idx].model = $name
+        # 从清单里挑的模型，顺带把它记成这家的模型列表（保存时才会真正落盘）
+        $p2 = Get-Provider $script:editingProvider
+        if ($p2) {
+          $list = @(Get-ProviderModels $p2)
+          if ($list -notcontains $name) { $list += $name }
+          Set-ProviderModels $p2 $list
+        }
+        # 这行的窗口还空着：如果别处填过同名模型，带过来，省得再填一遍
+        if (-not ([string]$script:mdRows[$idx].k).Trim()) {
+          foreach ($other in @($script:providers)) {
+            $ov = $other.modelContextWindows
+            if ($ov) {
+              $v = $ov.($name)
+              if ($null -ne $v -and [long]$v -gt 0) { $script:mdRows[$idx].k = Format-CtxK ([long]$v); break }
+            }
+          }
+        }
+        Draw-ModelTable
+      })
+      $rows.Children.Add($row) | Out-Null
+    }
+    $scroll.Content = $rows
+    $col.Children.Add($scroll) | Out-Null
+  }
+
+  $sep = New-Object System.Windows.Controls.Border
+  $sep.Height = '1'
+  $sep.Margin = '6,4,6,4'
+  $sep.Background = (Brush '#1FFFFFFF')
+  $col.Children.Add($sep) | Out-Null
+
+  $fetch = New-MenuRow '⟳  重新获取模型清单' ''
+  $fetch.Foreground = (Brush '#8AB4FF')
+  $fetch.FontFamily = 'Segoe UI'
+  $fetch.Add_Click({
+    if ($script:modelPopup) { $script:modelPopup.IsOpen = $false }
+    $script:fetching = $true
+    Draw-ModelHint
+    Request-Models
   })
-  $ModelChips.Children.Add($noneBtn) | Out-Null
-  foreach ($m in $items) {
-    $on = ($sel -contains $m)
-    $btn = New-Object System.Windows.Controls.Button
-    $btn.Content = $(if ($on) { [string][char]0x2713 + ' ' + $m } else { $m })
-    $btn.FontSize = 10.5
-    $btn.FontFamily = 'Cascadia Mono, Consolas'
-    $btn.Padding = '8,3,8,3'
-    $btn.Margin = '0,0,6,6'
-    $btn.Cursor = 'Hand'
-    $btn.BorderThickness = '1'
-    $btn.BorderBrush = $(if ($on) { Brush '#4D8AB4FF' } else { Brush '#1FFFFFFF' })
-    $btn.Template = (New-FlatTemplate)
-    $btn.Background = $(if ($on) { Brush '#1E2836' } else { Brush '#1A1D24' })
-    $btn.Foreground = $(if ($on) { Brush '#8AB4FF' } else { Brush '#CFD3D6' })
-    $btn.ToolTip = $(if ($on) { '已保存到这家（点一下取消；当前默认模型不能取消）' } else { '点一下：保存到这家，并设为它的默认模型' })
-    $btn.Tag = [string]$m
-    $btn.Add_Click({
+  $col.Children.Add($fetch) | Out-Null
+
+  $box.Child = $col
+  $pop = New-Object System.Windows.Controls.Primitives.Popup
+  $pop.PlacementTarget = $anchor
+  $pop.Placement = [System.Windows.Controls.Primitives.PlacementMode]::Bottom
+  $pop.VerticalOffset = 4
+  $pop.StaysOpen = $false
+  $pop.AllowsTransparency = $true
+  $pop.Child = $box
+  $script:modelPopup = $pop
+  $pop.IsOpen = $true
+
+  # 没有任何候选：多半是这家从没拉过，替用户拉一次
+  if ($cands.Count -eq 0) {
+    $script:fetching = $true
+    Draw-ModelHint
+    Request-Models
+  }
+}
+
+# 「默认模型」右边那个 ▾ 的菜单：从这家候选里挑一个填进上面的输入框（保存才落盘）
+function Show-DefaultModelMenu([object]$anchor) {
+  if ($script:modelPopup) { $script:modelPopup.IsOpen = $false }
+  $cands = @(Get-ModelCandidates)
+  $box = New-Object System.Windows.Controls.Border
+  $box.Background = (Brush '#1B1F27')
+  $box.BorderBrush = (Brush '#33FFFFFF')
+  $box.BorderThickness = '1'
+  $box.CornerRadius = '8'
+  $box.Padding = '4'
+  $box.MinWidth = 320
+  $box.MaxWidth = 520
+  $col = New-Object System.Windows.Controls.StackPanel
+
+  $tip = New-Object System.Windows.Controls.TextBlock
+  $tip.Text = "这家能用的模型（$($cands.Count)）"
+  $tip.FontSize = 10
+  $tip.FontFamily = 'Segoe UI'
+  $tip.Foreground = (Brush '#5B626D')
+  $tip.Margin = '8,4,8,3'
+  $col.Children.Add($tip) | Out-Null
+
+  $rows = New-Object System.Windows.Controls.StackPanel
+  foreach ($m in $cands) {
+    $on = ([string]$m -eq ([string]$CfgModel.Text).Trim())
+    $row = New-MenuRow ([string]$m) $(if ($on) { '✓' } else { '' })
+    if ($on) { $row.Foreground = (Brush '#8AB4FF') }
+    $row.Tag = [string]$m
+    $row.Add_Click({
       param($s, $e)
-      $name = [string]$s.Tag
-      $p2 = Get-Provider $script:editingProvider
-      if (-not $p2) { return }
-      if (@(Get-ProviderModels $p2) -contains $name) {
-        # 已勾选：再点一次取消；当前默认模型的那一项不做变化（取消它这家就没模型了）
-        if ($CfgModel.Text.Trim() -ne $name) { Set-ModelChip $name $false }
-      } else {
-        # 未勾选：勾上，顺带设为这家的默认模型（用户点它就是想把这家切到这个模型）
-        Set-ModelChip $name $true
-        $CfgModel.Text = $name
-      }
-      Draw-ModelChips ''
+      if ($script:modelPopup) { $script:modelPopup.IsOpen = $false }
+      $CfgModel.Text = [string]$s.Tag
+      $CfgModel.CaretIndex = $CfgModel.Text.Length
+      $CfgError.Text = ''
     })
-    $ModelChips.Children.Add($btn) | Out-Null
+    $rows.Children.Add($row) | Out-Null
   }
-  $ModelHint.Foreground = (Brush '#7C838E')
-  if (-not $hint) {
-    $hint = "共 $($items.Count) 个候选，已勾 $($sel.Count) 个：勾上的会随保存写进这家，所有对话框底部的模型菜单都能选。"
+  $scroll = New-Object System.Windows.Controls.ScrollViewer
+  $scroll.MaxHeight = 300
+  $scroll.VerticalScrollBarVisibility = 'Auto'
+  $scroll.HorizontalScrollBarVisibility = 'Disabled'
+  $scroll.Content = $rows
+  $col.Children.Add($scroll) | Out-Null
+
+  $box.Child = $col
+  $pop = New-Object System.Windows.Controls.Primitives.Popup
+  $pop.PlacementTarget = $anchor
+  $pop.Placement = [System.Windows.Controls.Primitives.PlacementMode]::Bottom
+  $pop.VerticalOffset = 4
+  $pop.StaysOpen = $false
+  $pop.AllowsTransparency = $true
+  $pop.Child = $box
+  $script:modelPopup = $pop
+  $pop.IsOpen = $true
+}
+
+# 「添加模型」：先自己拉一次清单（没拉过时），再在表格末尾加一个空行让用户挑
+function Add-ModelRow {
+  Sync-ModelTableFromUi
+  # 表里全是空的占位行时，把那个空行当成本次要填的行，别再多一行
+  $blank = (-not ([string]$script:mdRows[$script:mdRows.Count - 1].model).Trim())
+  if (-not $blank) {
+    $script:mdRows = @($script:mdRows) + @([pscustomobject]@{ model = ''; k = '' })
   }
-  $ModelHint.Text = $hint
+  Draw-ModelTable
+  $last = $CfgModelRows.Children.Count - 1
+  if ($last -ge 0) {
+    try { $CfgModelRows.Children[$last].Children[0].Focus() | Out-Null } catch { }
+    Show-ModelPickMenu $CfgModelRows.Children[$last].Children[0] ($script:mdRows.Count - 1)
+  }
 }
 
 # 选中某一行：先把当前编辑内容存回去，再换成这一行的值
@@ -6865,20 +7171,20 @@ function Select-Provider([string]$id) {
   $p = Get-Provider $id
   if (-not $p) { return }
   $script:editingProvider = $p.id
-  # 换了行就换画料：chips 只显示这家存过的模型，别把上一家刚拉到的串过来
+  # 换了行就换画料：候选清单只留这家的，别把上一家刚拉到的串过来
   $script:modelChipAll = @()
   $CfgName.Text = [string]$p.name
   $CfgUrl.Text = [string]$p.baseURL
   $CfgKey.Text = ''
   $CfgModel.Text = [string]$p.model
-  $CfgContextWindow.Text = if ($p.contextWindow) { [string]$p.contextWindow } else { '' }
-  Draw-ContextRows
   if ($p.hasKey) {
     $CfgKeyHint.Text = "已设置（$($p.apiKeyMasked)）；留空表示保持不变。"
   } else {
     $CfgKeyHint.Text = '这一家没填 Key。端点不校验鉴权的话可以留空（请求时不带 Key）。'
   }
-  Draw-ModelChips ''
+  Set-ModelTableFromProvider $p
+  Draw-ModelTable
+  Draw-ModelHint
   Draw-ProviderList
 }
 
@@ -6965,7 +7271,6 @@ function Sync-SettingsForm {
     $CfgUrl.Text = [string]$keep.baseURL
     $CfgKey.Text = ''
     $CfgModel.Text = [string]$keep.model
-    $CfgContextWindow.Text = if ($keep.contextWindow) { [string]$keep.contextWindow } else { '' }
     if ($keep.hasKey -and $keep.apiKeyMasked) { $CfgKeyHint.Text = "已设置（$($keep.apiKeyMasked)）；留空表示保持不变。" }
     else { $CfgKeyHint.Text = '这一家没填 Key。端点不校验鉴权的话可以留空（请求时不带 Key）。' }
   } else {
@@ -6973,7 +7278,6 @@ function Sync-SettingsForm {
     $CfgUrl.Text = $(if ($script:cfgBaseURL) { $script:cfgBaseURL } else { '' })
     $CfgKey.Text = ''
     $CfgModel.Text = $script:modelName
-    $CfgContextWindow.Text = ''
     # 判「有没有 Key」看掩码而不是 hasKey：没有 Key 时别显示「已设置（）」这种空门牌号
     if ($script:cfgKeyMasked) { $CfgKeyHint.Text = "已设置（$($script:cfgKeyMasked)）；留空表示保持不变。" }
     else { $CfgKeyHint.Text = '还没有设置 Key。端点不校验鉴权的话可以留空。' }
@@ -6981,17 +7285,12 @@ function Sync-SettingsForm {
   $CfgVerify.Text = $script:verifyCmd
   $CfgLogsDir.Text = $script:logsDir
   $CfgVision.IsChecked = [bool]$script:visionOn
-  # 换了一份列表（打开设置 / 后台刷了 config）就得重挑画料：chips 回到这家的已存模型
+  # 换了一份列表（打开设置 / 后台刷了 config）就得重挑画料：候选回到这家的已存模型
   $script:modelChipAll = @()
-  if ($script:editingProvider) { Draw-ModelChips '' }
-  else {
-    $ModelChips.Children.Clear()
-    $ModelChips.Visibility = 'Collapsed'
-    $ModelHint.Foreground = (Brush '#7C838E')
-    $ModelHint.Text = '点「拉取」从端点列出可用模型；勾上的模型会保存到这家，所有对话都能选。'
-  }
+  Set-ModelTableFromProvider $keep
+  Draw-ModelTable
+  Draw-ModelHint
   $CfgError.Text = ''
-  Draw-ContextRows
   Draw-ProviderList
 }
 
@@ -7039,6 +7338,13 @@ function Save-Settings {
     $models = @(Get-ProviderModels $p)
     if ($item.model -and ($models -notcontains [string]$item.model)) { $models = @([string]$item.model) + $models }
     if ($models.Count) { $item.models = $models }
+    # 模型表里填的窗口整份带上（模型名 → token）；空表就不带，host 按「没传」沿用旧值
+    $ov = $p.modelContextWindows
+    if ($ov -and $ov.Count -gt 0) {
+      $clean = @{}
+      foreach ($k in $ov.Keys) { $v = [long]$ov[$k]; if ($v -gt 0) { $clean[[string]$k] = $v } }
+      if ($clean.Count -gt 0) { $item.modelContextWindows = $clean }
+    }
     $list += $item
   }
   $cur = Get-Provider $script:activeProvider
@@ -7673,18 +7979,19 @@ function Handle-Event-Core([string]$line) {
       }
       # 菜单开着就重画：用户可能正盯着它等模型出来
       if ($script:modelPopup -and $script:modelPopup.IsOpen) { Update-ModelRows '' }
-      if ($items.Count -eq 0) {
-        if ($null -eq $e.byProvider) {
-          $ModelChips.Children.Clear()
-          $ModelChips.Visibility = 'Collapsed'
+      if ($null -eq $e.byProvider) {
+        # 单家拉取（「重新获取」/ 表格里点模型）：拿到的只是候选，行里的勾选状态仍以这家
+        # 已存的 models 为准，点「保存」时才写进 config.json
+        $script:fetching = $false
+        $script:fetchAt = (Get-Date).ToString('HH:mm')
+        if ($items.Count -eq 0) {
           $ModelHint.Foreground = (Brush '#F87171')
           $ModelHint.Text = '端点没返回任何模型（检查地址要不要带 /v1）'
+        } else {
+          $script:modelChipAll = @($items)
+          Draw-ModelHint
+          if ($SettingsOverlay.Visibility -eq 'Visible') { Draw-ModelTable }
         }
-      } elseif ($null -eq $e.byProvider) {
-        # 单家拉取（设置面板里点的「拉取」）：拿到的只是候选，勾选状态仍以这家 models 为准，
-        # 点「保存」时才写进 config.json —— 不能拉一下就把整份列表存了，那样用户取消都没用
-        $script:modelChipAll = @($items)
-        Draw-ModelChips ''
       }
       # list-models all（底部菜单补全空列表）的回包是各家合集，不能灌进当前这家的候选里
     }
@@ -7761,7 +8068,8 @@ function Handle-Event-Core([string]$line) {
       if ($SettingsOverlay.Visibility -eq 'Visible') {
         if ($script:editingProvider -and $script:editingProvider -eq [string]$e.providerId) {
           $CfgModel.Text = $script:modelName
-          Draw-ModelChips ''
+          Draw-ModelTable
+          Draw-ModelHint
         }
         Draw-ProviderList
       }
@@ -8029,13 +8337,11 @@ $CfgResetLogs.Add_Click({
   $CfgLogsDir.Focus() | Out-Null
 })
 
-# 拉取模型：用对话框里当前填的地址和 Key（Key 留空就让 host 用已保存的那个）
+# 「重新获取」：用对话框里当前填的地址和 Key（Key 留空就让 host 用已保存的那个）
 $CfgFetch.Add_Click({
   & $script:boot '拉取模型: 点击'
-  # 保留已存的 chips（拉取只是多给候选），只把提示换成"拉取中"
-  $ModelHint.Foreground = (Brush '#7C838E')
-  $ModelHint.Text = '拉取中…'
   $script:fetching = $true
+  Draw-ModelHint
   $msg = @{ cmd = 'list-models'; baseURL = $CfgUrl.Text.Trim(); apiKey = $CfgKey.Text.Trim() }
   # 带上 providerId：host 才知道这份结果属于哪一家（表单里改过端点也认得出来）
   if ($script:editingProvider) { $msg.providerId = [string]$script:editingProvider }
@@ -8043,27 +8349,19 @@ $CfgFetch.Add_Click({
 })
 $CfgCancel.Add_Click({ Close-Settings })
 $CfgSave.Add_Click({ Save-Settings })
-# 「按模型分别填」：展开/收起那一组输入框。名字也变一下，让人知道点它会收起
-$CfgCtxFromChips.Add_Click({
-  $script:ctxRowsOpen = -not $script:ctxRowsOpen
-  $CfgCtxFromChips.Content = $(if ($script:ctxRowsOpen) { '收起按模型填' } else { '按模型分别填' })
-  if ($script:ctxRowsOpen) {
-    # 展开前先把当前行回写进列表，否则刚勾上的模型名还没进 models，这一组会少行
-    Apply-FormToProvider
-    Draw-ContextRows
-    if (@($script:ctxRowBoxes).Count -eq 0) {
-      $script:ctxRowsOpen = $false
-      $CfgCtxFromChips.Content = '按模型分别填'
-      $CfgContextHint.Text = '这家还没勾模型：先用「拉取」勾几个模型，或在上面的模型名框里填一个，再按模型分别填上限。'
-    } else {
-      $CfgContextHint.Text = '每行填那个模型自己的窗口（token）；留空＝沿用上面的默认上限。'
-    }
-  } else {
-    $CfgCtxRows.Visibility = 'Collapsed'
-    $CfgContextHint.Text = '按供应商保存。模型上限不由兼容 API 标准统一提供，请按模型实际规格填写。'
+# 「＋ 添加模型」：末尾加一行并立刻弹出候选清单，选完这行就有了模型名
+$CfgAddModel.Add_Click({ $CfgError.Text = ''; Add-ModelRow })
+# 「默认模型」右边那个 ▾：从候选清单里挑一个当默认（填进上面的输入框，保存才落盘）
+$CfgModelPick.Add_Click({
+  $cands = @(Get-ModelCandidates)
+  if ($cands.Count -eq 0) {
+    $CfgError.Text = '还没有候选模型：先点「重新获取」从端点拉一份清单。'
+    return
   }
+  Show-DefaultModelMenu $CfgModelPick
 })
-foreach ($box in @($CfgUrl, $CfgKey, $CfgModel, $CfgContextWindow, $CfgVerify)) {
+foreach ($box in @($CfgUrl, $CfgKey, $CfgModel, $CfgVerify)) {
+  if (-not $box) { continue }
   $box.Add_PreviewKeyDown({
     param($s, $e)
     if ($e.Key -eq [System.Windows.Input.Key]::Return) { $e.Handled = $true; Save-Settings }

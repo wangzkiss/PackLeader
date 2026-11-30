@@ -1132,6 +1132,15 @@ $window.Dispatcher.add_UnhandledException({
 $Transcript = $window.FindName('Transcript')
 # 回放旧历史时要往「临时面板」里画（画完一次性插到顶部），平时就是 Transcript
 $script:renderHost = $Transcript
+# 回放时每一轮一个容器块；滚远了的轮整块摘掉换成一行占位（Trim-TurnBlocks）
+$script:turnBlocks = New-Object System.Collections.ArrayList
+$script:curTurnBlock = $null
+$script:trimming = $false
+# 切会话缓存：切走时把这一屏的控件树和渲染状态整份留下来，切回来原样挂回去
+# （控件只是从面板上取下，不销毁），省掉一次 host 往返和几百个控件的重建。
+# 按会话 id 存好几份：来回切的时候单槽会被「刚切走的那个」覆盖掉，永远命中不了。
+$script:viewCache = @{}
+$script:viewCacheIds = New-Object System.Collections.ArrayList
 # 历史回放：单条正文超过 6000 字先只画前面一段，点「展开」再画剩下的。
 # 历史思考与工具详情按需填充；首屏只渲染最近一轮，长正文也分段展开。
 $script:replayFoldChars = 6000
@@ -4230,6 +4239,8 @@ function Render-ReplayEvent($ev) {
   # 真的还在跑的那一轮由回放收尾处补的活卡（Live=$true）负责显示，两者不会混。
   # 提问那一条不建卡：轮卡得排在你的消息下面，不能抢在它之前。
   if ($ev.kind -eq 'user/message') {
+    # 一轮一个容器块：这一轮的控件都落在块里，滚远了才能整块摘掉
+    New-ReplayTurnBlock
     # 一轮从用户消息开始：上一轮的过程卡和工具块在这里收掉，回放也是一轮一张
     Close-TurnProc
     Reset-ToolGroup
@@ -4920,7 +4931,10 @@ function Draw-QuestionIndex {
 }
 
 $QuestionIndexCanvas.Add_SizeChanged({ Draw-QuestionIndex })
-$Scroller.Add_ScrollChanged({ Update-QuestionIndexBar })
+$Scroller.Add_ScrollChanged({
+  Update-QuestionIndexBar
+  try { Trim-TurnBlocks } catch { Log ("trim 异常: " + ($_ | Out-String)) }
+})
 
 function Send-HistoryRequest([string]$mode, [int]$cursor = 0, [int]$target = 0, [int]$tailEvents = 0) {
   if ($script:historyLoading) { return }
@@ -4936,6 +4950,77 @@ function Send-HistoryRequest([string]$mode, [int]$cursor = 0, [int]$target = 0, 
 # 打开历史会话时的「轮摘要」骨架：每轮一行，点一行跳到那一轮。
 # 为什么先画它：正文逐条建控件约 16ms/条，几百毫秒里界面是空的（实测 40 条 664ms）；
 # 骨架只有几行，几毫秒就能出来，用户点下去立刻能看到「这个会话聊了哪几轮」。
+# 回放：每遇到一条用户消息就开一个新块，这一轮的控件全落在块里。
+# 只有分块了，滚远的那几轮才能整块摘掉（Trim-TurnBlocks）。
+function New-ReplayTurnBlock {
+  $job = $script:replayRenderJob
+  if (-not $job) { return }
+  $blk = New-Object System.Windows.Controls.StackPanel
+  $blk.Tag = @{ from = [int]$script:renderEventIndex }
+  $job.panel.Children.Add($blk) | Out-Null
+  $script:curTurnBlock = $blk
+  $script:renderHost = $blk
+  $script:turnBlocks.Add($blk) | Out-Null
+}
+
+# 往上翻多了以后 Transcript 里会堆到几千个控件（每次 before 再加几十条事件），
+# 滚动与布局每次都要把整棵树重算一遍，越滚越钝。这里把「整个落在视口上方」的轮
+# 整块摘掉，换一行「▸ 第 N 轮（点开）」占位，视口位置按摘掉的高度补回去，画面不动。
+function Trim-TurnBlocks {
+  $blocks = $script:turnBlocks
+  if (-not $blocks -or $blocks.Count -le 12) { return }
+  if ($script:trimming) { return }
+  $limitOffset = [double]$Scroller.VerticalOffset
+  if ($limitOffset -le 0) { return }
+  $removedH = 0.0
+  $removed = 0
+  while ($blocks.Count -gt 12) {
+    $b = $blocks[0]
+    if (-not $b.Parent) { $blocks.RemoveAt(0); continue }
+    $pos = -1.0
+    $h = 0.0
+    try {
+      $pos = $b.TranslatePoint([System.Windows.Point]::new(0, 0), $Transcript).Y
+      $h = [double]$b.ActualHeight
+    } catch { break }
+    if ($h -le 0 -or $pos -lt 0) { break }
+    # 块的底边还在视口里：留着，别把用户看得见的东西摘掉
+    if (($pos + $h) -gt $limitOffset) { break }
+    $parent = $b.Parent
+    $idx = $parent.Children.IndexOf($b)
+    $from = 0
+    if ($b.Tag) { $from = [int]$b.Tag.from }
+    $turnNo = 0
+    foreach ($r in @($script:historyOutline)) {
+      if ([int]$r.from -eq $from) { $turnNo = [int]$r.turn; break }
+    }
+    $label = $(if ($turnNo -gt 0) { "▸ 第 $turnNo 轮（点开）" } else { '▸ 更早的内容（点开）' })
+    $row = New-Text $label 11 '#5B626D' 'Normal' 'Segoe UI' 6
+    $row.Cursor = 'Hand'
+    $row.Tag = $from
+    $row.Add_MouseLeftButtonUp({ param($s, $e) Jump-ToQuestion ([int]$s.Tag) })
+    try { $parent.Children.Insert($idx, $row) } catch { $parent.Children.Add($row) | Out-Null }
+    $parent.Children.Remove($b) | Out-Null
+    $removedH += $h
+    $removed++
+    $blocks.RemoveAt(0)
+  }
+  if ($removed -le 0) { return }
+  # 被摘掉的块里的用户消息已经不在视觉树上了：BringIntoView 不了，清掉映射
+  foreach ($k in @($script:userElements.Keys)) {
+    $el = $script:userElements[$k]
+    if (-not $el -or -not $el.Parent) { $script:userElements.Remove($k) }
+  }
+  # 占位行本身占一点高度：净减少量 = 摘掉的高度 - 占位行高度
+  $delta = $removedH - ($removed * 20.0)
+  if ($delta -gt 0) {
+    $script:trimming = $true
+    try { $Scroller.ScrollToVerticalOffset([math]::Max(0.0, $limitOffset - $delta)) } catch { } finally { $script:trimming = $false }
+  }
+  # 摘下多少条轮块记一笔：真机上滚动卡不卡就看它有没有在起作用
+  Log ("trim: 摘下 $removed 个轮块，" + [math]::Round($removedH) + "px")
+}
+
 function Add-HistorySkeleton {
   $rows = @($script:historyOutline)
   if ($rows.Count -le 0) { return }
@@ -4971,6 +5056,7 @@ function Start-HistoryRender($e) {
     # 这里再删一次会让骨架闪一下（用户看到的是「又白了一下」）
     if ($mode -eq 'around') { Clear-Transcript }
     $script:historyLoading = $true
+    $script:curTurnBlock = $null
     $script:replayHasUser = $false
     $script:replayEnd = $null
     $script:userElements = @{}
@@ -5007,7 +5093,8 @@ function Continue-ReplayRender {
   $job = $script:replayRenderJob
   if (-not $job) { return }
   $prevHost = $script:renderHost
-  $script:renderHost = $job.panel
+  # 上一批可能停在某一轮的块里：接着往那个块里画，别把这一轮的内容塞回整批的容器
+  if ($script:curTurnBlock -and $script:curTurnBlock.Parent) { $script:renderHost = $script:curTurnBlock } else { $script:renderHost = $job.panel }
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
   # 批量模式：一整批事件只建控件，头行（轮头 / 步骤卡头 / 工具组头）先只登记
   # 到名册里，整批画完统算一次。每个事件都重算这三处文案的话，纯 PowerShell
@@ -5094,6 +5181,7 @@ function Continue-ReplayRender {
     $script:historyT0 = $null
   }
   Update-ReplayMore
+  try { Trim-TurnBlocks } catch { Log ("trim 异常: " + ($_ | Out-String)) }
   if ($script:pendingNotice -and $script:pendingNotice.Count -gt 0) {
     foreach ($n in $script:pendingNotice) { Add-SystemLine ([string]$n[0]) ([string]$n[1]) }
     $script:pendingNotice.Clear()
@@ -5157,7 +5245,8 @@ function Update-ReplayMore {
 # ScrollViewer 的偏移量是按顶部算的，不补一下画面会往下跳一屏。
 function Load-OlderHistory {
   if ($script:historyBefore -le 0 -or $script:historyLoading) { return }
-  Send-HistoryRequest 'before' $script:historyBefore
+  # 一次只要 12 条：40 条一批要 200ms 上下，连着几批就是一路卡；12 条约 60ms，滚起来跟手
+  Send-HistoryRequest 'before' $script:historyBefore 0 12
 }
 
 function Jump-ToQuestion([int]$eventIndex) {
@@ -5169,11 +5258,123 @@ function Jump-ToQuestion([int]$eventIndex) {
   Send-HistoryRequest 'around' 0 $eventIndex
 }
 
+# ---------------------------------------------------------------- 切会话缓存
+# 切走的会话：把它这一屏的控件树和全部渲染状态整份存下来。控件对象从面板上摘下后
+# 仍被这个数组引用着，不销毁、事件绑定也不丢；切回来时原样挂回，省掉一次 host 往返
+# 和几百个控件的重建（切会话真正贵的就是这里）。
+# 只在「画完了、没有分片在跑」时才存：正在往上补历史的画面存下来是半成品。
+function Save-TranscriptView([string]$id, [string]$runningId) {
+  if (-not $id) { return }
+  if ($script:historyLoading -or $script:replayRenderJob) { return }
+  if ($runningId -and $runningId -eq $id) { return }
+  $kids = @($Transcript.Children)
+  if ($kids.Count -eq 0) { return }
+  $entry = @{
+    id = $id
+    turns = @($script:historyOutline).Count
+    kids = $kids
+    state = @{
+      scrollOffset = [double]$Scroller.VerticalOffset
+      replayEvents = $script:replayEvents
+      replayAt = [int]$script:replayAt
+      replayHasUser = [bool]$script:replayHasUser
+      replayEnd = $script:replayEnd
+      moreRow = $script:moreRow
+      historyBefore = [int]$script:historyBefore
+      historyTailFill = [bool]$script:historyTailFill
+      userElements = $script:userElements
+      turnBlocks = $script:turnBlocks
+      curTurnBlock = $script:curTurnBlock
+      todoCard = $script:todoCard
+      bottomPill = $script:bottomPill
+      liveCalls = $script:liveCalls
+      currentAssistant = $script:currentAssistant
+      pendingText = $script:pendingText
+      reasonNode = $script:reasonNode
+      toolRows = $script:toolRows
+      toolGroup = $script:toolGroup
+      turnProc = $script:turnProc
+      stepBox = $script:stepBox
+      stepNode = $script:stepNode
+      assistantBox = $script:assistantBox
+      copyLog = $script:copyLog
+      copyBoxOf = $script:copyBoxOf
+      memoryCards = $script:memoryCards
+      verifyRows = $script:verifyRows
+    }
+  }
+  $script:viewCache[$id] = $entry
+  # 只留最近 4 份：来回切通常就两三个会话，每份都是整棵控件树，堆多了白占内存
+  if ($script:viewCacheIds.Contains($id)) { [void]$script:viewCacheIds.Remove($id) }
+  [void]$script:viewCacheIds.Add($id)
+  while ($script:viewCacheIds.Count -gt 4) {
+    $oldId = [string]$script:viewCacheIds[0]
+    $script:viewCacheIds.RemoveAt(0)
+    [void]$script:viewCache.Remove($oldId)
+  }
+  Log ("view-cache: 存下 " + $id + " 控件=" + $kids.Count + " 轮=" + $entry.turns + " 共=" + $script:viewCache.Count)
+}
+
+# 命中：控件树和状态一起挂回去，返回 $true；不命中（换过会话、期间这一屏又长过）返回 $false
+function Restore-TranscriptView([string]$id, [int]$turns) {
+  if (-not $script:viewCache.ContainsKey($id)) { return $false }
+  $c = $script:viewCache[$id]
+  # 切走期间这个会话又长了（后台跑过、索引变了）：旧画面作废，走常规重画
+  if ([int]$c.turns -ne $turns) { return $false }
+  $st = $c.state
+  # Clear-Transcript 会就地清空 turnBlocks / pendingText / copyLog——它们和缓存里是同一个
+  # 实例，先换成新的空实例让清屏去清新那份，缓存的那份才保得住。
+  $script:turnBlocks = New-Object System.Collections.ArrayList
+  $script:pendingText = New-Object System.Text.StringBuilder
+  $script:copyLog = New-Object System.Collections.ArrayList
+  Clear-Transcript
+  foreach ($el in @($c.kids)) { $Transcript.Children.Add($el) | Out-Null }
+  $script:replayEvents = $st.replayEvents
+  $script:replayAt = [int]$st.replayAt
+  $script:replayHasUser = [bool]$st.replayHasUser
+  $script:replayEnd = $st.replayEnd
+  $script:moreRow = $st.moreRow
+  $script:historyBefore = [int]$st.historyBefore
+  $script:historyTailFill = [bool]$st.historyTailFill
+  $script:historySkeletonShown = $true
+  $script:userElements = $st.userElements
+  $script:turnBlocks = $st.turnBlocks
+  $script:curTurnBlock = $st.curTurnBlock
+  $script:todoCard = $st.todoCard
+  $script:bottomPill = $st.bottomPill
+  $script:liveCalls = $st.liveCalls
+  $script:currentAssistant = $st.currentAssistant
+  $script:pendingText = $st.pendingText
+  $script:reasonNode = $st.reasonNode
+  $script:toolRows = $st.toolRows
+  $script:toolGroup = $st.toolGroup
+  $script:turnProc = $st.turnProc
+  $script:stepBox = $st.stepBox
+  $script:stepNode = $st.stepNode
+  $script:assistantBox = $st.assistantBox
+  $script:copyLog = $st.copyLog
+  $script:copyBoxOf = $st.copyBoxOf
+  $script:memoryCards = $st.memoryCards
+  $script:verifyRows = $st.verifyRows
+  $script:renderEventIndex = -1
+  $script:renderHost = $Transcript
+  if ($script:curTurnBlock) { $script:renderHost = $script:curTurnBlock }
+  # 滚动位置也还原：切回来停在原来看到的地方，不跳回顶部也不硬拽到底
+  try {
+    $Scroller.UpdateLayout()
+    $Scroller.ScrollToVerticalOffset([double]$st.scrollOffset)
+  } catch { }
+  Log ("view-cache: 命中 " + $id + " 控件=" + @($c.kids).Count)
+  return $true
+}
+
 function Clear-Transcript {
   $script:replayRenderJob = $null
   $script:historyLoading = $false
   $script:historySkeletonShown = $false
   $script:userElements = @{}
+  $script:turnBlocks.Clear() | Out-Null
+  $script:curTurnBlock = $null
   $Transcript.Children.Clear()
   $script:todoCard = $null
   # 底部胶囊挂在聊天区最后，连同在跑的调用一起清掉（下一件工具开始会重新建）
@@ -7721,6 +7922,9 @@ function Handle-Event-Core([string]$line) {
       $prevSession = $script:sessionId
       $script:sessionId = [string]$e.session
       $switched = ($script:sessionId -ne $prevSession)
+      # 切走前先把这一屏存下来：此刻控件树、historyBefore、outline 都还是旧会话的。
+      # 旧会话还在后台跑时不存：它还会长，存下来的就是半截画面。
+      if ($switched -and $prevSession) { Save-TranscriptView $prevSession ([string]$e.runningSession) }
       $mine = ([string]$e.runningSession -ne '') -and ([string]$e.runningSession -eq $script:sessionId)
       Set-Busy $mine
       $script:historyCount = [int]$e.historyCount
@@ -7749,8 +7953,15 @@ function Handle-Event-Core([string]$line) {
       # 轮区间：打开历史会话时先画成「轮摘要」骨架，正文在后台补，
       # 用户点下去的那一帧就有东西看（以前要等 40 条事件画完，实测 664ms）
       $script:historyOutline = @($e.outline)
+      # 切回来时若这一屏还留着（切走时存的那份，且期间没长过），直接挂回去：
+      # 不请求 history-slice、不重建控件——切会话的开销就只剩换标题这类零碎活。
+      $canRestore = $(
+        $switched -and (-not $mine) -and
+        $script:viewCache.ContainsKey($script:sessionId) -and
+        ([int]$script:viewCache[$script:sessionId].turns -eq @($script:historyOutline).Count)
+      )
       # 切了会话就必须重画（界面上还是上一个会话的内容）；同一个会话且不忙也重画
-      if ($switched -or -not $mine) {
+      if (($switched -or -not $mine) -and -not $canRestore) {
         Clear-Transcript
         # 首屏只读最后几轮，往上滚动或点击右侧提问索引时再按需加载。
         $script:replayEvents = @()
@@ -7785,6 +7996,42 @@ function Handle-Event-Core([string]$line) {
       $script:pendingCards = New-Object System.Collections.ArrayList
       if ($mine -and $e.pendingApproval) { [void]$script:pendingCards.Add(@('approval', $e.pendingApproval)) }
       if ($mine -and $e.pendingQuestion) { [void]$script:pendingCards.Add(@('question', $e.pendingQuestion)) }
+      if ($canRestore) {
+        if (Restore-TranscriptView $script:sessionId @($script:historyOutline).Count) {
+          # 画面挂回来了，提示行和挂着的审批/提问卡照样要补在末尾
+          # （不补就只能干看着「运行中」，没法往下推）
+          # 提示行只补「这一条是新的」那种：缓存的就是画完的那一屏，
+          # 「上一轮没跑完」是持久状态，早就在画面里了，每切回一次补一遍就成了三行重复。
+          # 审批/提问卡仍要补（它们要能点）。
+          if ($script:pendingNotice.Count -gt 0) {
+            foreach ($n in $script:pendingNotice) {
+              $txt = [string]$n[0]
+              if ($txt -like '*没有跑完*') { continue }
+              Add-SystemLine $txt ([string]$n[1])
+            }
+            $script:pendingNotice.Clear()
+          }
+          if ($script:pendingCards.Count -gt 0) {
+            foreach ($pc in $script:pendingCards) {
+              if ([string]$pc[0] -eq 'approval') { Add-ApprovalCard $pc[1] } else { Add-QuestionCard $pc[1] }
+            }
+            $script:pendingCards.Clear()
+          }
+        } else {
+          # 兜底：缓存刚失效（轮数对不上），照老路清屏重画
+          Clear-Transcript
+          $script:replayEvents = @()
+          $script:replayAt = 0
+          $script:replayHasUser = $false
+          $script:replayEnd = $null
+          $script:moreRow = $null
+          if (@($script:historyOutline).Count -gt 0) {
+            Add-HistorySkeleton
+            $script:historySkeletonShown = $true
+          }
+          Send-HistoryRequest 'tail' 0 0 8
+        }
+      }
       Send-Host @{ cmd = 'list-sessions' }
     }
     'history-slice' {

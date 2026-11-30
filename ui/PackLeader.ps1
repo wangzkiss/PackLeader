@@ -4207,6 +4207,8 @@ $script:historyRequestId = 0
 $script:historyCount = 0
 $script:historyQuestions = @()
 $script:historyBefore = 0
+$script:historyOutline = @()
+$script:historySkeletonShown = $false
 $script:pendingJump = -1
 $script:renderEventIndex = -1
 $script:userElements = @{}
@@ -4920,24 +4922,63 @@ function Draw-QuestionIndex {
 $QuestionIndexCanvas.Add_SizeChanged({ Draw-QuestionIndex })
 $Scroller.Add_ScrollChanged({ Update-QuestionIndexBar })
 
-function Send-HistoryRequest([string]$mode, [int]$cursor = 0, [int]$target = 0) {
+function Send-HistoryRequest([string]$mode, [int]$cursor = 0, [int]$target = 0, [int]$tailEvents = 0) {
   if ($script:historyLoading) { return }
   $script:historyLoading = $true
   $script:historyRequestId++
   $script:historyT0 = [System.Diagnostics.Stopwatch]::StartNew()
   $script:historyFetched = 0
-  Send-Host @{ cmd = 'history-slice'; session = $script:sessionId; requestId = $script:historyRequestId; mode = $mode; cursor = $cursor; target = $target }
+  $body = @{ cmd = 'history-slice'; session = $script:sessionId; requestId = $script:historyRequestId; mode = $mode; cursor = $cursor; target = $target }
+  if ($tailEvents -gt 0) { $body.tailEvents = $tailEvents }
+  Send-Host $body
+}
+
+# 打开历史会话时的「轮摘要」骨架：每轮一行，点一行跳到那一轮。
+# 为什么先画它：正文逐条建控件约 16ms/条，几百毫秒里界面是空的（实测 40 条 664ms）；
+# 骨架只有几行，几毫秒就能出来，用户点下去立刻能看到「这个会话聊了哪几轮」。
+function Add-HistorySkeleton {
+  $rows = @($script:historyOutline)
+  if ($rows.Count -le 0) { return }
+  # 只画最后 8 轮：一百轮的老会话全画出来又是 200ms 的控件构造，和初衷相反
+  $limit = 8
+  $skip = [math]::Max(0, $rows.Count - $limit)
+  if ($skip -gt 0) {
+    $first = $rows[$skip]
+    $b = New-Text ("▸ 更早的 $skip 轮（点这里展开）") 11.5 '#7C8496' 'Normal' 'Segoe UI' 5
+    $b.Cursor = 'Hand'
+    $b.Tag = [int]$first.from
+    $b.Add_MouseLeftButtonUp({ param($s, $e) Jump-ToQuestion ([int]$s.Tag) })
+    $Transcript.Children.Add($b) | Out-Null
+  }
+  for ($i = $skip; $i -lt $rows.Count; $i++) {
+    $r = $rows[$i]
+    $label = [string]$r.label
+    if (-not $label) { $label = '（无正文）' }
+    $line = New-Text ("轮 $([int]$r.turn)  ·  工具 $([int]$r.tools) 次  ·  $label") 11.5 '#7C8496' 'Normal' 'Segoe UI' 4
+    $line.Cursor = 'Hand'
+    $line.Tag = [int]$r.from
+    $line.Add_MouseLeftButtonUp({ param($s, $e) Jump-ToQuestion ([int]$s.Tag) })
+    $Transcript.Children.Add($line) | Out-Null
+  }
+  $sep = New-Text '— 以下为最近对话 —' 10 '#4B5158' 'Normal' 'Segoe UI' 8
+  $Transcript.Children.Add($sep) | Out-Null
 }
 
 function Start-HistoryRender($e) {
   $mode = [string]$e.mode
   if ($mode -eq 'around' -or $mode -eq 'tail') {
-    Clear-Transcript
+    # tail 不清屏：ready 一回包就已经清过、并把轮摘要骨架画好了，
+    # 这里再删一次会让骨架闪一下（用户看到的是「又白了一下」）
+    if ($mode -eq 'around') { Clear-Transcript }
     $script:historyLoading = $true
     $script:replayHasUser = $false
     $script:replayEnd = $null
     $script:userElements = @{}
     $script:historyBefore = [int]$e.from
+    if ($mode -eq 'tail' -and -not $script:historySkeletonShown) {
+      Add-HistorySkeleton
+      $script:historySkeletonShown = $true
+    }
     $Scroller.ScrollToTop()
   }
   $from = [int]$e.from
@@ -5131,6 +5172,7 @@ function Jump-ToQuestion([int]$eventIndex) {
 function Clear-Transcript {
   $script:replayRenderJob = $null
   $script:historyLoading = $false
+  $script:historySkeletonShown = $false
   $script:userElements = @{}
   $Transcript.Children.Clear()
   $script:todoCard = $null
@@ -7704,6 +7746,9 @@ function Handle-Event-Core([string]$line) {
       # 配过端点但没填 Key 的不再弹：有的端点（本地推理服务、免鉴权网关）本来就不需要 Key。
       if (-not $script:hasKey -and @($script:cfgProviders).Count -eq 0) { Open-Settings }
 
+      # 轮区间：打开历史会话时先画成「轮摘要」骨架，正文在后台补，
+      # 用户点下去的那一帧就有东西看（以前要等 40 条事件画完，实测 664ms）
+      $script:historyOutline = @($e.outline)
       # 切了会话就必须重画（界面上还是上一个会话的内容）；同一个会话且不忙也重画
       if ($switched -or -not $mine) {
         Clear-Transcript
@@ -7713,7 +7758,15 @@ function Handle-Event-Core([string]$line) {
         $script:replayHasUser = $false
         $script:replayEnd = $null
         $script:moreRow = $null
-        Send-HistoryRequest 'tail'
+        # 骨架在这里就画：ready 一回包界面立刻有「聊了哪几轮」，
+        # 正文（最近 8 条，约 16ms/条）在后台补。
+        if (@($script:historyOutline).Count -gt 0) {
+          Add-HistorySkeleton
+          $script:historySkeletonShown = $true
+        }
+        # 首屏只取最后 8 条：WPF 逐控件构造约 16ms/条。
+        # 更多内容靠「↑ 显示更早的对话」和左侧提问索引按需拉。
+        Send-HistoryRequest 'tail' 0 0 8
       }
       # 提示行等历史画完再出（画的过程中 Transcript 还在往里加），先挂起来
       $script:pendingNotice = New-Object System.Collections.ArrayList

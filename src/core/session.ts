@@ -8,7 +8,7 @@
  * 审计库只是投影，随时可由这些 jsonl 重建（见 core/audit.ts rebuild）。
  */
 
-import { appendFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { EventInput, SessionEvent } from './events.ts'
@@ -36,9 +36,134 @@ function assertSessionId(id: string): void {
   if (!/^s-[a-z0-9]+-[a-z0-9]+$/.test(id)) throw new Error(`非法会话 id：${id}`)
 }
 
-/** list() 的摘要缓存：key 是会话 id，带上 session.jsonl 与 meta.json 的 mtime/size，
- *  变了才重读。切会话后界面每次都会要一次会话列表，不缓存的话每个会话文件
- *  都要整份读+解析一遍，光为了拿标题 / 轮数 / 时间。 */
+/** 一轮的事件区间：给界面按轮懒渲染用（先画一行轮摘要，滚到跟前再补细节） */
+export interface SessionTurnRange {
+  turn: number
+  /** 含 turn/start，到下一个 turn/start 为止（最后一个到文件尾） */
+  from: number
+  to: number
+  /** 这一轮的第一句人话：用户消息，没有就取助手正文，用于摘要行 */
+  label: string
+  /** 这一轮里的工具调用次数 */
+  tools: number
+  at: number
+}
+
+/**
+ * 会话索引：sessions/<id>/index.json。
+ *
+ * 为什么要有它：list() 只要标题 / 轮数 / 时间，却得把每个会话的 jsonl 整份读进来解析
+ * （181 个会话冷启动实测 168ms，用户点开会话列表就在干等）。索引在写入时顺手维护，
+ * 列表页只读这一份小文件。
+ *
+ * size / mtimeMs / metaSig 是 jsonl 与 meta.json 的指纹：对不上说明索引过期
+ * （手工改过日志、旧版本写的会话），回退到全量解析并重建，绝不拿过期数据糊弄界面。
+ */
+export interface SessionIndex {
+  v: 1
+  size: number
+  mtimeMs: number
+  metaSig: string
+  title: string
+  group: string
+  cwd?: string
+  updatedAt: number
+  turns: number
+  visible: boolean
+  /** 每个 user/message 在 events 里的下标（左侧提问索引用它） */
+  questions: number[]
+  /** 每轮的事件区间，供界面按轮懒渲染 */
+  outline: SessionTurnRange[]
+  /** 最后一条助手正文的开头，骨架屏和列表预览用，不必读全文 */
+  lastText: string
+  /** 首条用户消息原文（自动标题从它来，改标题时不必重读 jsonl） */
+  firstUser: string
+  /** 每个事件的 JSON 字节长度：history-slice 按字节切时不用逐条 stringify */
+  byteLens: number[]
+}
+
+/** 摘要行里的一句话：压空白 + 截断 */
+function squash(s: string, n: number): string {
+  const t = s.replace(/\s+/g, ' ').trim()
+  return t.length > n ? `${t.slice(0, n)}…` : t
+}
+
+/** 自动标题：首条用户消息压成一行，超长截断 */
+function autoTitle(firstUser: string): string {
+  const t = firstUser.replace(/\s+/g, ' ').trim()
+  if (!t) return '新对话'
+  return t.length > 48 ? `${t.slice(0, 48)}…` : t
+}
+
+const INDEX_FILE = 'index.json'
+
+/** 由事件数组重算索引（不含指纹部分，调用方补） */
+function buildIndexParts(
+  events: SessionEvent[],
+  meta: SessionMeta,
+): Omit<SessionIndex, 'v' | 'size' | 'mtimeMs' | 'metaSig'> {
+  const questions: number[] = []
+  const outline: SessionTurnRange[] = []
+  const byteLens: number[] = []
+  let cur: SessionTurnRange | null = null
+  let lastText = ''
+  let firstUser = ''
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i]!
+    byteLens.push(Buffer.byteLength(JSON.stringify(e), 'utf8'))
+    if (e.kind === 'user/message') {
+      questions.push(i)
+      if (!firstUser) firstUser = e.text
+    }
+    if (e.kind === 'turn/start') {
+      if (cur) {
+        cur.to = i
+        outline.push(cur)
+      }
+      cur = { turn: e.turn, from: i, to: events.length, label: '', tools: 0, at: e.at }
+    }
+    if (cur) {
+      if (e.kind === 'user/message' && !cur.label) cur.label = squash(e.text, 60)
+      else if (e.kind === 'assistant/message' && !cur.label && e.text.trim()) cur.label = squash(e.text, 60)
+      if (e.kind === 'tool/call') cur.tools++
+    }
+    if (e.kind === 'assistant/message' && e.text.trim()) lastText = squash(e.text, 80)
+  }
+  if (cur) outline.push(cur)
+  const last = events.length ? events[events.length - 1]! : null
+  const custom = (meta.title ?? '').trim()
+  return {
+    title: custom || autoTitle(firstUser),
+    group: (meta.group ?? '').trim(),
+    ...(meta.cwd ? { cwd: meta.cwd } : {}),
+    updatedAt: last ? last.at : 0,
+    turns: outline.length,
+    // 只有 session/start 的空会话不进列表（删掉当前会话后 host 会立刻新建一个空会话接着用）
+    visible: events.some((e) => e.kind === 'user/message') || Boolean(custom) || Boolean((meta.group ?? '').trim()),
+    questions,
+    outline,
+    lastText,
+    firstUser,
+    byteLens,
+  }
+}
+
+async function readIndexFile(dir: string): Promise<SessionIndex | null> {
+  try {
+    const v = JSON.parse(await readFile(join(dir, INDEX_FILE), 'utf8')) as SessionIndex
+    return v && v.v === 1 && Array.isArray(v.byteLens) ? v : null
+  } catch {
+    return null
+  }
+}
+
+/** 写索引：先写临时文件再改名，半个索引文件比没有还糟 */
+async function writeIndexFile(dir: string, idx: SessionIndex): Promise<void> {
+  const p = join(dir, INDEX_FILE)
+  await writeFile(`${p}.tmp`, JSON.stringify(idx), 'utf8')
+  await rename(`${p}.tmp`, p)
+}
+
 const summaryCache = new Map<
   string,
   {
@@ -85,6 +210,10 @@ export class Session {
   events: SessionEvent[]
   meta: SessionMeta
   private seq: number
+  /** 索引缓存：append 时增量维护、节流落盘；open/create 后建一次 */
+  private idx: SessionIndex | null = null
+  private idxTimer: ReturnType<typeof setTimeout> | null = null
+  private idxDirty = false
 
   private constructor(id: string, dir: string, events: SessionEvent[], meta: SessionMeta) {
     this.id = id
@@ -107,6 +236,7 @@ export class Session {
     // 工作目录另存一份到 meta.json：切会话时只读这个小文件就能恢复工具根，
     // 不必为了拿一个路径把整份 session.jsonl 解析一遍
     await writeFile(join(dir, 'meta.json'), `${JSON.stringify(session.meta, null, 2)}\n`, 'utf8')
+    await session.saveIndex()
     return session
   }
 
@@ -123,7 +253,10 @@ export class Session {
         // 崩溃留下的半行：忽略，不阻断恢复
       }
     }
-    return new Session(id, dir, events, await readMeta(dir))
+    const s = new Session(id, dir, events, await readMeta(dir))
+    // 打开时顺手建一次索引：下次 list() 只读 index.json，不用再把整份 jsonl 解析一遍
+    await s.saveIndex()
+    return s
   }
 
   /** 最近一个会话（按 session.jsonl 的 mtime） */
@@ -164,6 +297,24 @@ export class Session {
         if (hit && sameJsonl && sameMeta) {
           if (hit.visible) {
             out.push({ id, title: hit.title, group: hit.group, updatedAt: hit.updatedAt, turns: hit.turns })
+          }
+          continue
+        }
+        // 进程内没缓存：先看落盘的 index.json（跨进程、冷启动也快）
+        const metaSig = meta ? `${meta.size}:${meta.mtimeMs}` : 'none'
+        const idx = await readIndexFile(dir)
+        if (idx && idx.size === jsonl.size && idx.mtimeMs === jsonl.mtimeMs && idx.metaSig === metaSig) {
+          summaryCache.set(id, {
+            jsonl,
+            meta,
+            title: idx.title,
+            group: idx.group,
+            updatedAt: idx.updatedAt,
+            turns: idx.turns,
+            visible: idx.visible,
+          })
+          if (idx.visible) {
+            out.push({ id, title: idx.title, group: idx.group, updatedAt: idx.updatedAt, turns: idx.turns })
           }
           continue
         }
@@ -234,15 +385,124 @@ export class Session {
     }
     await mkdir(dir, { recursive: true })
     await writeFile(join(dir, 'meta.json'), `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+    // 索引里的标题 / 分组跟着改：否则列表页要等下一次全量解析才看得到新名字
+    const idx = await readIndexFile(dir)
+    if (idx) {
+      const custom = (next.title ?? '').trim()
+      idx.title = custom || autoTitle(idx.firstUser ?? '')
+      idx.group = (next.group ?? '').trim()
+      if (next.cwd) idx.cwd = next.cwd
+      else delete idx.cwd
+      idx.visible = idx.questions.length > 0 || Boolean(custom) || Boolean(idx.group)
+      const mst = await statOrNull(join(dir, 'meta.json'))
+      idx.metaSig = mst ? `${mst.size}:${mst.mtimeMs}` : 'none'
+      try {
+        await writeIndexFile(dir, idx)
+      } catch {
+        /* 写不进去就等下次 list 重建 */
+      }
+    }
     return next
   }
 
-  async append(payload: EventInput): Promise<SessionEvent> {    const event = { seq: this.seq + 1, at: Date.now(), ...payload } as SessionEvent
+  async append(payload: EventInput): Promise<SessionEvent> {
+    const event = { seq: this.seq + 1, at: Date.now(), ...payload } as SessionEvent
     this.seq = event.seq
     this.events.push(event)
     await mkdir(dirname(this.file), { recursive: true })
-    await appendFile(this.file, `${JSON.stringify(event)}\n`, 'utf8')
+    const body = JSON.stringify(event)
+    await appendFile(this.file, `${body}\n`, 'utf8')
+    this.touchIndex(event, Buffer.byteLength(body, 'utf8'))
     return event
+  }
+
+  /**
+   * append 之后增量维护索引：只改这一条事件影响到的几个字段。
+   * 流式输出时 append 很密集（每个增量一个事件），每次都重算全表会把写日得拖成 O(n²)。
+   */
+  private touchIndex(event: SessionEvent, bytes: number): void {
+    if (!this.idx) {
+      // 首次 append（新建会话）：先按「这条事件之前」的事件建索引，再把这条并进去。
+      // 拿 this.events 全量建的话这条会被算两次（byteLens 多一条，history-slice 按字节切就错位）。
+      this.idx = { v: 1, size: 0, mtimeMs: 0, metaSig: '', ...buildIndexParts(this.events.slice(0, -1), this.meta) }
+    }
+    const idx = this.idx
+    idx.byteLens.push(bytes)
+    idx.updatedAt = event.at
+    const custom = (this.meta.title ?? '').trim()
+    if (event.kind === 'user/message') {
+      idx.questions.push(this.events.length - 1)
+      if (!idx.firstUser) idx.firstUser = event.text
+    }
+    if (event.kind === 'turn/start') {
+      const prev = idx.outline[idx.outline.length - 1]
+      if (prev && prev.to === this.events.length - 1) prev.to = this.events.length
+      idx.outline.push({ turn: event.turn, from: this.events.length - 1, to: this.events.length, label: '', tools: 0, at: event.at })
+      idx.turns = idx.outline.length
+    }
+    const cur = idx.outline[idx.outline.length - 1]
+    if (cur) {
+      if (event.kind === 'user/message' && !cur.label) cur.label = squash(event.text, 60)
+      else if (event.kind === 'assistant/message' && !cur.label && event.text.trim()) cur.label = squash(event.text, 60)
+      if (event.kind === 'tool/call') cur.tools++
+    }
+    if (event.kind === 'assistant/message' && event.text.trim()) idx.lastText = squash(event.text, 80)
+    idx.title = custom || autoTitle(idx.firstUser)
+    idx.visible = idx.questions.length > 0 || Boolean(custom) || Boolean(idx.group)
+    this.idxDirty = true
+    this.scheduleIndexSave()
+  }
+
+  /** 索引落盘节流：流式输出时每条事件写一次 index.json 是白费 IO，攒 800ms 写一次 */
+  private scheduleIndexSave(): void {
+    if (this.idxTimer) return
+    this.idxTimer = setTimeout(() => {
+      this.idxTimer = null
+      void this.saveIndex()
+    }, 800)
+    this.idxTimer.unref?.()
+  }
+
+  /** 把节流中的索引立刻落盘（进程退出、切会话前调） */
+  async flushIndex(): Promise<void> {
+    if (this.idxTimer) {
+      clearTimeout(this.idxTimer)
+      this.idxTimer = null
+    }
+    if (this.idxDirty) await this.saveIndex()
+  }
+
+  /** 轮区间：界面先画轮摘要行，滚到跟前再展开细节 */
+  outline(): SessionTurnRange[] {
+    if (this.idx) return this.idx.outline
+    return buildIndexParts(this.events, this.meta).outline
+  }
+
+  /** 每个事件的 JSON 字节数（不含换行）：history-slice 按字节切时不用逐条 stringify */
+  eventBytes(): number[] {
+    if (this.idx) return this.idx.byteLens
+    return this.events.map((e) => Buffer.byteLength(JSON.stringify(e), 'utf8'))
+  }
+
+  private async saveIndex(): Promise<void> {
+    const st = await statOrNull(this.file)
+    if (!st) return
+    const mst = await statOrNull(join(this.dir, 'meta.json'))
+    const parts = this.idx ?? buildIndexParts(this.events, this.meta)
+    const next: SessionIndex = {
+      ...parts,
+      v: 1,
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      metaSig: mst ? `${mst.size}:${mst.mtimeMs}` : 'none',
+    }
+    this.idx = next
+    this.idxDirty = false
+    try {
+      await writeIndexFile(this.dir, next)
+    } catch {
+      // 索引写不进去不影响主流程：下次 list() 会回退到全量解析并重建
+    }
   }
 
   get lastSeq(): number {

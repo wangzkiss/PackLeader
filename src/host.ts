@@ -619,6 +619,8 @@ async function main(): Promise<void> {
     contextWindow: contextWindowFor(sessionUsage().latestModel),
     historyCount: session.events.length,
     questions: questionPositions(),
+    // 轮区间：界面先画轮摘要行，滚到跟前再展开细节（不把上千条事件一次建完）
+    outline: session.outline(),
     // 工具调用日志目录：界面上「设置」里直接显示出来，方便按日志改
     logsDir: audit.logsDir,
     // 有轮次在跑时把归属会话报出来：可能不是当前会话（切走了它还在跑）
@@ -1329,6 +1331,8 @@ async function main(): Promise<void> {
         // 切会话不中断正在跑的那一轮：它在原会话里继续跑（事件带它自己的 session），
         // 切回来还能接着看、接着停。要停就切回去点停止。
         try {
+          // 切走之前把旧会话的节流索引落盘，不然下次列表页要重新解析一遍
+          await session.flushIndex().catch(() => {})
           session = await Session.open(opts.dataDir, String(cmd.id ?? ''))
           // 切到它自己的工作目录：不同会话可以待在不同项目里
           await adoptSessionRoot(session)
@@ -1400,8 +1404,9 @@ async function main(): Promise<void> {
         const maxBytes = Math.max(16 * 1024, Math.min(4 * 1024 * 1024, Number(cmd.maxBytes ?? 512 * 1024)))
         let bytes = 0
         let cut = to
+        const bytesPer = session.eventBytes()
         for (let i = from; i < to; i++) {
-          bytes += JSON.stringify(session.events[i]).length + 1
+          bytes += (bytesPer[i] ?? 0) + 1
           if (bytes > maxBytes && i > from) {
             cut = i
             break
@@ -1433,6 +1438,7 @@ async function main(): Promise<void> {
   controller?.abort()
   await current
   approver.rejectAll()
+  await session.flushIndex().catch(() => {})
   perf.summary({ uptime_ms: Date.now() - bootT0 })
   await perf.close()
   clearInterval(lagTimer)

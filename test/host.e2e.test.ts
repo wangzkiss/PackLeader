@@ -220,6 +220,16 @@ test('host: ready sends a question index and history-slice returns only the requ
     assert.equal(around.jumpTo, 1)
     assert.deepEqual((around.events as Array<{ kind: string }>).map((event) => event.kind), ['user/message', 'assistant/message'])
 
+    host.send({ cmd: 'history-slice', session: savedSession.id, requestId: 21, mode: 'active', target: 4 })
+    const active = await host.next('history-slice')
+    assert.equal(active.mode, 'active')
+    assert.equal(active.from, 3, 'active replay must start at the turn boundary, not an orphan step')
+    assert.deepEqual((active.events as Array<{ kind: string }>).map((event) => event.kind), [
+      'turn/start',
+      'user/message',
+      'assistant/message',
+    ])
+
     host.send({ cmd: 'history-slice', session: savedSession.id, requestId: 3, mode: 'before', cursor: 3 })
     const before = await host.next('history-slice')
     // before 也按事件数切段（这里退到会话开头），不再一次给一整轮

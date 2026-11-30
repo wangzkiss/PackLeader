@@ -1384,12 +1384,12 @@ async function main(): Promise<void> {
           const question = questions.find((index) => index >= from)
           const next = question === undefined ? undefined : questions.find((index) => index > question)
           to = next === undefined ? session.events.length : turnStart(next)
-        } else if (mode === 'around') {
+        } else if (mode === 'around' || mode === 'active') {
           const question = questionBefore(target + 1)
           from = turnStart(question)
           const next = questions.find((index) => index > question)
           to = next === undefined ? session.events.length : turnStart(next)
-          jumpTo = question
+          if (mode === 'around') jumpTo = question
         } else {
           // 首屏：取最后一段事件，而不是最后一整轮。
           // 一轮长任务可能有几百个事件（实测一个 3 轮的会话里最后一轮就有 240 个），

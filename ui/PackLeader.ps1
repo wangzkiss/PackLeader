@@ -625,7 +625,7 @@ $xaml = @'
       <!-- 会话内容 + 提问缩略索引。索引独立于历史控件，未加载的提问也能直接跳转。 -->
       <Grid Grid.Row="0">
         <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="30"/>
+          <ColumnDefinition x:Name="QIndexColumn" Width="30"/>
           <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
         <!-- 提问索引在左边（Kite 样式：一列短横线，悬停变长变亮、点击跳转） -->
@@ -1149,8 +1149,11 @@ $script:historyT0 = $null
 $script:historyFetched = 0
 # 尾巴自动补段（tail 被字节切开时，后续 after 段画完要继续贴底）
 $script:historyTailFill = $false
+$script:activeReplayFill = $false
 $Scroller = $window.FindName('Scroller')
 $QuestionIndexCanvas = $window.FindName('QuestionIndexCanvas')
+$script:qIndexHost = $window.FindName('QIndexHost')
+$script:qIndexColumn = $window.FindName('QIndexColumn')
 $rootGrid = $window.FindName('RootGrid')
 # 只响应用户在顶部继续向上滚；不能用 ScrollChanged 自动加载，因为插入历史后
 # 恢复偏移、布局变化也会触发它，导致 before 一批接一批把整段历史全部铺开。
@@ -4038,6 +4041,8 @@ function New-SessionRow($it) {
     param($s, $e)
     # 刚拖完的那一下松手不算「点开这个会话」
     if ($s.Tag.dragging) { $s.Tag.dragging = $false; return }
+    # 当前会话的控件树已经在屏幕上；重复点击不应再次 load-session 并触发整段历史回放。
+    if ([string]$s.Tag.id -eq [string]$script:sessionId) { return }
     Send-Host @{ cmd = 'load-session'; id = [string]$s.Tag.id }
   })
   $row.Add_MouseEnter({
@@ -4095,6 +4100,19 @@ function Toggle-SessionGroup($t) {
 }
 
 function Set-Sessions($items) {
+  $items = @($items)
+  # Session.list 会隐藏完全空白的会话；当前新建的空会话仍要在左栏可见，
+  # 否则「新对话」已切过去，却没有对应的会话行可供确认/切回。
+  $activeId = [string]$script:sessionId
+  if ($activeId -and @($items | Where-Object { [string]$_.id -eq $activeId }).Count -eq 0) {
+    $items += [pscustomobject]@{
+      id = $activeId
+      title = $(if ($TitleText.Text) { [string]$TitleText.Text } else { '新对话' })
+      group = ''
+      updatedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      turns = 0
+    }
+  }
   # 记一份标题：左栏宽度上限按「最长的那个标题能不能完整显示」来定
   $script:sideTitles = @()
   if ($items) { $script:sideTitles = @($items | ForEach-Object { [string]$_.title }) }
@@ -4215,6 +4233,8 @@ $script:historyLoading = $false
 $script:historyRequestId = 0
 $script:historyCount = 0
 $script:historyQuestions = @()
+# 提问索引列当前是否显示（只有一个提问时藏掉，见 Sync-QuestionIndexVisibility）
+$script:qIndexShown = $true
 $script:historyBefore = 0
 $script:historyOutline = @()
 $script:historySkeletonShown = $false
@@ -4395,9 +4415,49 @@ function Initialize-StripTicks {
   }
 }
 
+# 索引列的显隐：只有一个提问（或没有提问）时整列藏掉，把宽度还给正文。
+# 一条提问的索引没有任何「跳转/定位」意义，留着只是一道空白加一根孤零零的短横。
+function Sync-QuestionIndexVisibility {
+  $n = @($script:historyQuestions).Count
+  $show = ($n -gt 1)
+  if ($script:qIndexColumn) {
+    $want = $(if ($show) { [System.Windows.GridLength]::new(30) } else { [System.Windows.GridLength]::new(0) })
+    if ($script:qIndexColumn.Width.Value -ne $want.Value -or $script:qIndexColumn.Width.GridUnitType -ne $want.GridUnitType) {
+      $script:qIndexColumn.Width = $want
+    }
+  }
+  if ($script:qIndexHost) {
+    $vis = $(if ($show) { 'Visible' } else { 'Collapsed' })
+    if ([string]$script:qIndexHost.Visibility -ne $vis) {
+      $script:qIndexHost.Visibility = $vis
+      # 由藏变显：同一帧里紧接着就要读 Canvas.ActualHeight 算几何，
+      # Collapsed 期间它一直是 0，不强制排一次版会算出空刻度（等下一条提问才补上）。
+      if ($show) { try { $script:qIndexHost.UpdateLayout() } catch { } }
+    }
+  }
+  $script:qIndexShown = $show
+  return $show
+}
+
 # 建立/调整这一列刻度。canvas 高度变了才重建，平时只更新几何参数。
 function Update-StripGeometry {
   Initialize-StripTicks
+  # 只有一个提问：这一列整个不显示（宽度也收掉），连刻度都不用建
+  if (-not (Sync-QuestionIndexVisibility)) {
+    $QuestionIndexCanvas.Children.Clear()
+    $script:tsViewBar = $null
+    $script:tsNewBar = $null
+    $script:tsStrips = @()
+    $script:tsTier = @()
+    $script:tsN = 0
+    $script:tsStep = 0.0
+    $script:tsTop0 = 0.0
+    $script:tsLitLo = 0
+    $script:tsLitHi = -1
+    $script:qiStep = 0.0
+    $script:qiTop0 = 0.0
+    return
+  }
   $h = [double]$QuestionIndexCanvas.ActualHeight
   $w = [double]$QuestionIndexCanvas.ActualWidth
   if ($w -le 0) { $w = 28.0 }
@@ -4885,6 +4945,13 @@ function Draw-QuestionIndex {
   }
   Update-StripGeometry
   $h = $QuestionIndexCanvas.ActualHeight
+  # 这一列整个收起（0 或 1 个提问）→ 直接收工：
+  # 只剩一条提问时索引没有任何定位意义，留着只是一道空白加一根孤零零的短横。
+  if (-not $script:qIndexShown) {
+    $script:qiStep = 0.0
+    $script:qiTop0 = 0.0
+    return
+  }
   # 新对话没有提问 → 一根索引都不画（刻度已经在 Update-StripGeometry 里清空了）
   if ($h -le 0 -or $script:historyCount -le 0) {
     if ($script:tsNewBar) { $script:tsNewBar.Visibility = 'Collapsed' }
@@ -5051,11 +5118,12 @@ function Add-HistorySkeleton {
 
 function Start-HistoryRender($e) {
   $mode = [string]$e.mode
-  if ($mode -eq 'around' -or $mode -eq 'tail') {
+  if ($mode -eq 'around' -or $mode -eq 'active' -or $mode -eq 'tail') {
     # tail 不清屏：ready 一回包就已经清过、并把轮摘要骨架画好了，
     # 这里再删一次会让骨架闪一下（用户看到的是「又白了一下」）
-    if ($mode -eq 'around') { Clear-Transcript }
+    if ($mode -eq 'around' -or $mode -eq 'active') { Clear-Transcript }
     $script:historyLoading = $true
+    if ($mode -eq 'active') { $script:activeReplayFill = $true }
     $script:curTurnBlock = $null
     $script:replayHasUser = $false
     $script:replayEnd = $null
@@ -5083,7 +5151,7 @@ function Start-HistoryRender($e) {
     $script:replayRenderJob = @{ events = $events; from = $from; next = 0; panel = $panel; mode = $mode; jumpTo = $e.jumpTo; truncated = [bool]$e.truncated; nextFrom = [int]$e.nextFrom }
   }
   if ($mode -eq 'tail') { $script:historyTailFill = $true }
-  elseif ($mode -eq 'around') { $script:historyTailFill = $false }
+  elseif ($mode -eq 'around' -or $mode -eq 'active') { $script:historyTailFill = $false }
   $script:historyFetched += $events.Count
   $script:replayEvents = $events
   $script:replayAt = $from
@@ -5129,8 +5197,30 @@ function Continue-ReplayRender {
     return
   }
 
-  Close-TurnProc
-  Close-ToolGroup
+  $liveReplay = ($job.mode -eq 'active' -or ($job.mode -eq 'after' -and $script:activeReplayFill))
+  if (-not $liveReplay) {
+    Close-TurnProc
+    Close-ToolGroup
+  } else {
+    # This slice belongs to a live turn. Reopen its final card after replay so
+    # subsequent host events continue updating the same controls.
+    $tp = $script:turnProc
+    if ($tp) {
+      $tp.Live = $true
+      $tp.Done = $false
+      $tp.Closed = $false
+      $tp.Replay = $false
+      if ($tp.At0 -gt 0) { $tp.T0 = [DateTime]::Now.AddMilliseconds(-([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - [double]$tp.At0)) }
+      Update-TurnProc $tp
+      $last = $tp.LastStep
+      if ($last) {
+        $last.Done = $false
+        $last.Historical = $false
+        Update-StepHead $last
+      }
+    }
+    Close-ToolGroup
+  }
   # 批量模式收尾：把这一批里推迟的头行统一刷一遍（各函数仍是幂等的）
   $script:replayBatch = $false
   foreach ($t in @($script:batchTurns)) { Update-TurnProc $t }
@@ -5162,7 +5252,7 @@ function Continue-ReplayRender {
     $script:historyBefore = [int]$job.from
     if ($null -ne $job.jumpTo -and $script:userElements.ContainsKey([int]$job.jumpTo)) {
       $script:userElements[[int]$job.jumpTo].BringIntoView()
-    } elseif ($job.mode -eq 'tail' -or ($job.mode -eq 'after' -and $script:historyTailFill)) {
+    } elseif ($job.mode -eq 'tail' -or $liveReplay -or ($job.mode -eq 'after' -and $script:historyTailFill)) {
       # 分片期间不强制布局；整批完成后只定位一次，避免每 12ms ScrollToEnd 触发重排。
       $Scroller.ScrollToEnd()
     }
@@ -5174,6 +5264,7 @@ function Continue-ReplayRender {
     else { Send-HistoryRequest 'after' ([int]$job.nextFrom) }
     return
   }
+  $script:activeReplayFill = $false
   $script:historyTailFill = $false
   $script:historyLoading = $false
   if ($script:historyT0) {
@@ -5371,6 +5462,7 @@ function Restore-TranscriptView([string]$id, [int]$turns) {
 function Clear-Transcript {
   $script:replayRenderJob = $null
   $script:historyLoading = $false
+  $script:activeReplayFill = $false
   $script:historySkeletonShown = $false
   $script:userElements = @{}
   $script:turnBlocks.Clear() | Out-Null
@@ -7977,7 +8069,14 @@ function Handle-Event-Core([string]$line) {
         }
         # 首屏只取最后 8 条：WPF 逐控件构造约 16ms/条。
         # 更多内容靠「↑ 显示更早的对话」和左侧提问索引按需拉。
-        Send-HistoryRequest 'tail' 0 0 8
+        if ($mine -and @($script:historyQuestions).Count -gt 0) {
+          # 运行中的轮可能远长于 tail 窗口；从本轮最后一条用户消息定位，
+          # 确保重建时包含轮头，避免把孤立 step/tool 卡接在空态或旧内容后面。
+          $activeQuestion = [int]$script:historyQuestions[-1].eventIndex
+          Send-HistoryRequest 'active' 0 $activeQuestion
+        } else {
+          Send-HistoryRequest 'tail' 0 0 8
+        }
       }
       # 提示行等历史画完再出（画的过程中 Transcript 还在往里加），先挂起来
       $script:pendingNotice = New-Object System.Collections.ArrayList
@@ -8072,7 +8171,9 @@ function Handle-Event-Core([string]$line) {
       if ($script:reasonNode -and $script:reasonNode.PendingEnd -and -not $script:reasonNode.Done) {
         Finish-Reasoning $script:reasonNode
       }
-      if (-not $script:reasonNode) {
+      # Finish-Reasoning 通常会清空当前引用；额外检查 Done，避免收尾路径留下的
+      # 已完成节点吞掉下一段 reasoning（Step-ReasonTyping 会因 pumpTarget.Done 清队列）。
+      if (-not $script:reasonNode -or $script:reasonNode.Done) {
         Get-TurnProc | Out-Null
         # 思考不再断开工具组：整轮共用一块，块的位置由 Add-ToolLine 挪回末尾
         $rn = Add-ReasoningBlock

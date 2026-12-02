@@ -5000,8 +5000,80 @@ function Draw-QuestionIndex {
 $QuestionIndexCanvas.Add_SizeChanged({ Draw-QuestionIndex })
 $Scroller.Add_ScrollChanged({
   Update-QuestionIndexBar
+  if ($script:scrollTraceOn) { Trace-Scroll }
   try { Trim-TurnBlocks } catch { Log ("trim 异常: " + ($_ | Out-String)) }
 })
+
+# 视口锚定 / 贴底的状态（下面几处滚动逻辑共用）
+$script:stickBottom = $false   # 打开会话 / 尾部回放期间：新内容在下方长出来，视口钉在底部
+$script:anchoring = $false     # 正在按「顶部新增高度」补位：这期间的 ScrollChanged 不是用户滚的
+$script:trimAt = 0.0           # 上一次 trim 之后视口所在的 offset（不到半屏不再进来）
+
+# ---------------------------------------------------------------- 滚动轨迹埋点（诊断用）
+# 「滚动条上下跳」是几十毫秒里的几十上百像素，肉眼只能看出「跳了一下」，看不出是哪一步。
+# 开着 PL_SCROLL_TRACE=1 时，每个布局帧记一条 (offset, extent, viewport)，滚动停下 400ms
+# 后按「一次滚动」落盘一行（带最大单帧位移、方向反转次数），改前改后拿同一条命令对比即可。
+# 平时只是一个 $false 判断，零开销。
+$script:scrollTraceOn = ($env:PL_SCROLL_TRACE -eq '1')
+$script:scrollTr = $null
+$script:scrollTrT0 = 0L
+$script:scrollTrLast = 0L
+$script:scrollTrIdle = 0
+$script:scrollTrFile = ''
+
+function Trace-Scroll {
+  if (-not $script:scrollTraceOn -or -not $Scroller) { return }
+  try {
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    if ($null -eq $script:scrollTr) {
+      $script:scrollTr = New-Object System.Collections.ArrayList
+      $script:scrollTrT0 = $now
+      $script:scrollTrLast = 0L
+      $script:scrollTrIdle = 0
+      $script:scrollTrFile = Join-Path (Get-LogsDir) ('scroll-trace-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.txt')
+      Log ('scroll-trace: ' + $script:scrollTrFile)
+    }
+    # 8ms 节流：一个帧最多一条，别让它自己成为卡顿源
+    if (($now - [long]$script:scrollTrLast) -lt 8) { return }
+    $script:scrollTrLast = $now
+    $script:scrollTrIdle = 0
+    [void]$script:scrollTr.Add(('{0}|{1:0}|{2:0}|{3:0}' -f ($now - $script:scrollTrT0), $Scroller.VerticalOffset, $Scroller.ExtentHeight, $Scroller.ViewportHeight))
+  } catch { }
+}
+
+function Step-ScrollTrace {
+  if (-not $script:scrollTraceOn -or $null -eq $script:scrollTr) { return }
+  if ($script:scrollTr.Count -le 0) { return }
+  $script:scrollTrIdle = [int]$script:scrollTrIdle + 1
+  if ($script:scrollTrIdle -lt 8) { return }
+  try {
+    $rows = @($script:scrollTr)
+    $script:scrollTr.Clear()
+    $script:scrollTrIdle = 0
+    $prevOff = -1.0
+    $prevSign = 0
+    $maxJump = 0.0
+    $rev = 0
+    $first = $rows[0] -split '\|'
+    $last = $rows[$rows.Count - 1] -split '\|'
+    foreach ($r in $rows) {
+      $c = $r -split '\|'
+      $off = [double]$c[1]
+      if ($prevOff -ge 0) {
+        $d = $off - $prevOff
+        if ([math]::Abs($d) -gt $maxJump) { $maxJump = [math]::Abs($d) }
+        $sign = [math]::Sign($d)
+        if ($sign -ne 0 -and $prevSign -ne 0 -and $sign -ne $prevSign) { $rev++ }
+        if ($sign -ne 0) { $prevSign = $sign }
+      }
+      $prevOff = $off
+    }
+    $line = ('{0} frames={1} offMaxJump={2:0} reversals={3} off={4}..{5} ext={6}..{7} vp={8}' -f (Get-Date -Format 'HH:mm:ss.fff'), $rows.Count, $maxJump, $rev, $first[1], $last[1], $first[2], $last[2], $first[3])
+    # 逐帧样本一并写下（最多 400 帧）：只看汇总说不清是「一下跳过去」还是「来回弹了几次」
+    $trace = (@($rows | Select-Object -First 400) -join ';')
+    [System.IO.File]::AppendAllText($script:scrollTrFile, ($line + ' | ' + $trace) + "`r`n", (New-Object System.Text.UTF8Encoding $false))
+  } catch { }
+}
 
 function Send-HistoryRequest([string]$mode, [int]$cursor = 0, [int]$target = 0, [int]$tailEvents = 0) {
   if ($script:historyLoading) { return }
@@ -5036,10 +5108,14 @@ function New-ReplayTurnBlock {
 function Trim-TurnBlocks {
   $blocks = $script:turnBlocks
   if (-not $blocks -or $blocks.Count -le 12) { return }
-  if ($script:trimming) { return }
+  if ($script:trimming -or $script:anchoring) { return }
   $limitOffset = [double]$Scroller.VerticalOffset
   if ($limitOffset -le 0) { return }
+  # 每个布局帧都进来一趟（翻译坐标 + 增删控件）没必要，还和滚动手感打架：
+  # 视口挪动不到半屏时，摘下去的块本来就还在视口上方。
+  if (($limitOffset - [double]$script:trimAt) -lt 480) { return }
   $removedH = 0.0
+  $addedH = 0.0
   $removed = 0
   while ($blocks.Count -gt 12) {
     $b = $blocks[0]
@@ -5066,9 +5142,16 @@ function Trim-TurnBlocks {
     $row.Cursor = 'Hand'
     $row.Tag = $from
     $row.Add_MouseLeftButtonUp({ param($s, $e) Jump-ToQuestion ([int]$s.Tag) })
+    # 占位行到底占多高要量出来，不能按 20px 估：估偏了，每摘一块滚动条就挪几像素（看着就是拖抖）
+    $rowH = 20.0
+    try {
+      $row.Measure([System.Windows.Size]::new([math]::Max(60.0, [double]$Transcript.ActualWidth), [double]::PositiveInfinity))
+      $rowH = [math]::Max(12.0, [double]$row.DesiredSize.Height)
+    } catch { }
     try { $parent.Children.Insert($idx, $row) } catch { $parent.Children.Add($row) | Out-Null }
     $parent.Children.Remove($b) | Out-Null
     $removedH += $h
+    $addedH += $rowH
     $removed++
     $blocks.RemoveAt(0)
   }
@@ -5078,12 +5161,14 @@ function Trim-TurnBlocks {
     $el = $script:userElements[$k]
     if (-not $el -or -not $el.Parent) { $script:userElements.Remove($k) }
   }
-  # 占位行本身占一点高度：净减少量 = 摘掉的高度 - 占位行高度
-  $delta = $removedH - ($removed * 20.0)
+  # 占位行本身占一点高度：净减少量 = 摘掉的高度 - 占位行实际高度
+  $delta = $removedH - $addedH
   if ($delta -gt 0) {
     $script:trimming = $true
     try { $Scroller.ScrollToVerticalOffset([math]::Max(0.0, $limitOffset - $delta)) } catch { } finally { $script:trimming = $false }
   }
+  # 下次从「补位后」的 offset 重新算门槛，否则刚补完又被当成又滑了半屏
+  $script:trimAt = [math]::Max(0.0, $limitOffset - $delta)
   # 摘下多少条轮块记一笔：真机上滚动卡不卡就看它有没有在起作用
   Log ("trim: 摘下 $removed 个轮块，" + [math]::Round($removedH) + "px")
 }
@@ -5133,7 +5218,12 @@ function Start-HistoryRender($e) {
       Add-HistorySkeleton
       $script:historySkeletonShown = $true
     }
-    $Scroller.ScrollToTop()
+    # 别先滚到顶：骨架就那么几行，滚到顶和滚到底看到的是同一屏；但正文一长出来 offset 还停在 0，
+    # 等整批画完再 ScrollToEnd，滚动条就是从顶一下跳到底。改成从这一刻起就贴底，
+    # 长出来的内容只在下方延伸，视口（和滚动条）不动。
+    $script:stickBottom = $true
+    $script:trimAt = 0.0
+    $Scroller.ScrollToEnd()
   }
   $from = [int]$e.from
   $events = @($e.events)
@@ -5231,6 +5321,7 @@ function Continue-ReplayRender {
   $script:batchGroups.Clear() | Out-Null
   $script:currentAssistant = $null
   $script:replayRenderJob = $null
+  $script:stickBottom = $false
   if ($job.mode -eq 'before') {
     # 整批只强制布局一次。以前每个渲染切片都 UpdateLayout，会把 240 个事件放大成
     # 多次完整测量/排列，并产生数百毫秒的 UI stall。
@@ -5313,7 +5404,14 @@ function Update-ReplayMore {
     }
     $script:moreRow.Content = '↑ 显示更早的对话'
     if ($Transcript.Children.IndexOf($script:moreRow) -lt 0) {
+      # 这一行是插在最顶上的：视口不在顶时必须把它自己的高度（Height 26 + 下边距 10）补回去，
+      # 否则每批加载完补好位，这一行插进来又把内容推下去 36px——就是那一下「又跳了」。
       $Transcript.Children.Insert(0, $script:moreRow) | Out-Null
+      $off0 = [double]$Scroller.VerticalOffset
+      if ($off0 -gt 0.5) {
+        $script:anchoring = $true
+        try { $Scroller.ScrollToVerticalOffset($off0 + 36.0) } catch { } finally { $script:anchoring = $false }
+      }
     }
     return
   }
@@ -5336,6 +5434,8 @@ function Update-ReplayMore {
 # ScrollViewer 的偏移量是按顶部算的，不补一下画面会往下跳一屏。
 function Load-OlderHistory {
   if ($script:historyBefore -le 0 -or $script:historyLoading) { return }
+  # 用户自己要往上翻，就别再贴底了
+  $script:stickBottom = $false
   # 一次只要 12 条：40 条一批要 200ms 上下，连着几批就是一路卡；12 条约 60ms，滚起来跟手
   Send-HistoryRequest 'before' $script:historyBefore 0 12
 }
@@ -8866,6 +8966,8 @@ $timer.Add_Tick({
     if (-not $script:tickSeen) { $script:tickSeen = $true; Log 'Tick 首次触发' }
     # 主线程心跳：量这一次心跳和上一次隔了多久，断档了就记一笔
     Step-PerfWatch
+    # 滚动轨迹（PL_SCROLL_TRACE=1 才干活）：滚停 400ms 落一行，用来量「跳了多少」
+    Step-ScrollTrace
     # 启动器（PackLeader.exe）没了就自己退出：覆盖安装时它会被安装器关掉，
     # 不跟着退就会留下孤儿窗口，看起来像"装了两个"。
     $script:tickCount++

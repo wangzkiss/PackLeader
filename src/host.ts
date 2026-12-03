@@ -1412,6 +1412,16 @@ async function main(): Promise<void> {
             break
           }
         }
+        // 这一片起始位置属于哪一轮：界面回放只把 turn/start 当轮边界，分片若从一轮
+        // 中间开始（往上翻历史时几乎总是这样），它要接着下面那张已经画好的轮卡继续，
+        // 而不是另起一张「已完成 0:03 · 2 次工具调用」的假轮卡。
+        const turnAt = (index: number): number => {
+          for (let i = Math.min(index, session.events.length - 1); i >= 0; i--) {
+            const t = (session.events[i] as unknown as { turn?: unknown }).turn
+            if (typeof t === 'number') return t
+          }
+          return 0
+        }
         send({
           type: 'history-slice',
           session: session.id,
@@ -1421,6 +1431,7 @@ async function main(): Promise<void> {
           to: cut,
           truncated: cut < to,
           nextFrom: cut,
+          turn: turnAt(from),
           jumpTo,
           events: session.events.slice(from, cut),
         })

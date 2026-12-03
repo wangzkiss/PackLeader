@@ -342,7 +342,10 @@ trap {
     $dump = "时间: $([DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss.fff'))`r`n错误: " + ($_ | Out-String) + "`r`n堆栈: " + $_.ScriptStackTrace + "`r`n位置: " + $_.InvocationInfo.PositionMessage + "`r`n----`r`n"
     [System.IO.File]::AppendAllText((Join-Path $dir 'packleader-crash.log'), $dump, $enc)
   } catch { }
-  throw
+  # 必须把原来的错误对象抛回去（throw $_），不能只写一个 throw：
+  # 裸 throw 在 trap 里会抛出一个新的「ScriptHalted」，控制台上只剩这三个词，
+  # 真正的原因（哪一行、缺哪个属性）全被吃掉，只能去翻 crash.log。
+  throw $_
 }
 
 # 直接起 powershell ui/PackLeader.ps1（绕过启动器）时也要单实例：已经有窗口就把
@@ -1756,6 +1759,13 @@ $script:turnProc = $null
 # 当前这一「步」：同一张步骤卡里的思考 / 工具 / 结论三块（下一步再开新卡）
 $script:stepBox = $null
 $script:stepNode = $null
+# 回放里的轮号与「续写目标」：
+#   轮边界只看 turn/start（插话的 user/message 会落在一轮中间，拿它收盘会把一轮切成几张）。
+#   往上翻历史是按事件数分片的，一片常常只盖住一轮中间的一小段，所以分片要从哪张轮卡
+#   接着往下画，得靠 host 在 history-slice 里给的 turn 号和这里记下的 joinNode。
+$script:replayTurnNo = 0
+$script:replayStartTurn = 0
+$script:joinNode = $null
 
 # 过程元素往哪挂：
 #   有当前步骤卡 → 按 kind 挂这一步的「思考区 / 工具区 / 结论区」（三段顺序固定，
@@ -1999,6 +2009,9 @@ function New-TurnProc {
     Dot = $dot; Verb = $verb; Clock = $clock; LiveHint = $live
     Thought = $null; LastStep = $null
     Open = $true; Done = $false; Tools = 0; Steps = 0; Replay = $false
+    # 回放用：这一轮属于第几轮；InsertAt >= 0 表示这张卡正在「往前面补更早的步骤」，
+    # 新步骤插在这个下标上（见 New-StepBlock / Start-TurnJoin）
+    Turn = 0; InsertAt = -1
     StepNodes = (New-Object System.Collections.ArrayList)
     # Closed：这一轮是否已经收过尾（收尾动作只跑一次；不复用 Done，
     # 因为回放的步骤卡建出来就带 Done，用 Done 当早退条件会把收尾整段跳过）
@@ -2012,6 +2025,9 @@ function New-TurnProc {
   # 点轮头收/放：拿 Tag 传节点（PS 5.1 的事件里直接引用 $node 会拿到 null）
   $head.Tag = $node
   $head.Add_Click({ param($s, $e) Toggle-TurnProc $s.Tag })
+  # 控件上挂回节点：向上翻历史时要按卡片反查「这是第几轮」
+  $box | Add-Member -NotePropertyName NodeRef -NotePropertyValue $node -Force
+  if ($script:renderEventIndex -ge 0) { $node.Turn = [int]$script:replayTurnNo }
   $script:turnProc = $node
   $script:stepBox = $null
   Update-TurnProc $node
@@ -2068,6 +2084,74 @@ function Set-TurnHistorical($t) {
   Update-TurnProc $t
 }
 
+# 续写一张已经画好的轮卡（往上翻历史时最常见）：
+# 这一片的事件接在它正文的「前面」，所以把卡重新打开、置上插入游标，
+# 后面 New-StepBlock 新建的步骤会一张张插到最前面去。
+function Start-TurnJoin($t) {
+  if (-not $t) { return }
+  $t.InsertAt = 0
+  $t.Done = $false
+  $t.Closed = $false
+  $t.Live = $false
+  $t.Replay = $true
+  if ($t.Open) {
+    $t.Open = $false
+    if ($t.Body) { $t.Body.Visibility = 'Collapsed' }
+  }
+  $script:turnProc = $t
+  # 换了一轮 / 换了一片：上一步的思考条、工具组都不能沿用
+  $script:stepNode = $null
+  $script:stepBox = $null
+  $script:reasonNode = $null
+  $script:toolGroup = $null
+  Update-TurnProc $t
+}
+
+# 分片结束时给「还在连载」的轮卡定格：只补统计、编号和时钟。
+# 不搬结论、不合并步骤——结论在真正收盘的那一片里早就搬到 Final 了，
+# 每片都搬一次会把更早那一步的正文也拽进 Final。
+function Finish-TurnSoft($t) {
+  if (-not $t) { return }
+  $t.InsertAt = -1
+  if ($t.Ms -le 0 -and $t.At0 -gt 0 -and $t.AtLast -ge $t.At0) { $t.Ms = [int]($t.AtLast - $t.At0) }
+  $no = 0
+  if ($t.Body) {
+    foreach ($c in @($t.Body.Children)) {
+      if ($c.PSObject.Properties['NodeRef'] -and $c.NodeRef) {
+        $no++
+        if ($c.NodeRef.No) { $c.NodeRef.No.Text = ('第 ' + $no + ' 步') }
+      }
+    }
+  }
+  # 步数按实际卡数算：host 的 step 编号含收尾步，跟卡数对不上
+  if ($no -gt 0) { $t.Steps = $no }
+  $t.Done = $true
+  $t.Closed = $true
+  Update-TurnProc $t
+  $script:turnProc = $null
+  $script:stepNode = $null
+  $script:stepBox = $null
+}
+
+# 聊天区里最上面的那张轮卡（往上翻历史时的「续写目标」）。
+# 只往 StackPanel 里递归三层：Transcript → 每片的 panel → 每轮的块 → 轮卡。
+function Find-FirstTurnNode {
+  $scan = {
+    param($panel, $depth)
+    if (-not $panel -or [int]$depth -gt 3) { return $null }
+    foreach ($c in @($panel.Children)) {
+      # 轮卡本身也是 StackPanel：先认卡片，再往里递归
+      if ($c.PSObject.Properties['NodeRef'] -and $c.NodeRef -and $c.NodeRef.SumLeft) { return $c.NodeRef }
+      if ($c -is [System.Windows.Controls.StackPanel]) {
+        $hit = & $scan $c ([int]$depth + 1)
+        if ($hit) { return $hit }
+      }
+    }
+    return $null
+  }
+  return (& $scan $Transcript 0)
+}
+
 # 开新的一步：一张可折叠的步骤卡。
 #   卡头     ▸ 第 3 步 · 结论摘要……        2 次调用 · 思考 4s   ← 收起时就一行
 #   卡身     [这段思考] → [这几次调用] → [这一步给出的结论]
@@ -2103,7 +2187,16 @@ function New-StepBlock {
   $card.Margin = '0,0,0,6'
   $card.HorizontalAlignment = 'Stretch'
   $card.Tag = 'step'
-  $tp.Body.Children.Add($card) | Out-Null
+  # 往上翻历史时，这一片画的是这张轮卡里「更早」的那些步：插到最前面、按时间顺序往后挪，
+  # 不能 Add 到末尾（否则倒序），也不能另起一张轮卡（那样一轮就被切成了好几张）。
+  if ($tp.InsertAt -ge 0) {
+    $at = [int]$tp.InsertAt
+    if ($at -gt $tp.Body.Children.Count) { $at = $tp.Body.Children.Count }
+    $tp.Body.Children.Insert($at, $card) | Out-Null
+    $tp.InsertAt = $at + 1
+  } else {
+    $tp.Body.Children.Add($card) | Out-Null
+  }
 
   $sp = New-Object System.Windows.Controls.StackPanel
   $sp.Tag = 'stepstack'
@@ -4244,34 +4337,62 @@ $script:userElements = @{}
 
 # 画一个历史事件。初次切换会话时会分多个 UI 时间片调用，避免一口气创建几百个控件卡住窗口。
 function Render-ReplayEvent($ev) {
+  # 事件自带的轮号：turn/start / step/start / tool/call 上都有，回放靠它判断
+  # 「这一片是不是同一轮的后半段」——分片是按事件数切的，一轮常常横跨好几片。
+  if ($null -ne $ev.turn) { $script:replayTurnNo = [int]$ev.turn }
   # 回放的卡没有墙钟耗时：拿事件自带的时间戳记下这一轮的头尾
   $at = [double]$ev.at
   $cur = $script:turnProc
   if ($cur -and -not $cur.Done -and $at -gt 0) {
-    # 时间戳也要喂给已经定局的历史轮：它的耗时和轮头时钟都按首尾事件算
-    $cur.AtLast = $at
-    if ($cur.At0 -le 0) { $cur.At0 = $at }
+    if ($cur.InsertAt -ge 0) {
+      # 往轮卡前面补更早的步骤：时钟的起点跟着往前挪，终点不动
+      if ($cur.At0 -le 0 -or $at -lt $cur.At0) { $cur.At0 = $at }
+      if ($at -gt $cur.AtLast) { $cur.AtLast = $at }
+    } else {
+      # 时间戳也要喂给已经定局的历史轮：它的耗时和轮头时钟都按首尾事件算
+      $cur.AtLast = $at
+      if ($cur.At0 -le 0) { $cur.At0 = $at }
+    }
     Update-TurnProc $cur
   }
   # 回放里的一轮 = turn/start 之后、turn/end 之前的那一段，已经从库里读回来了，
   # 所以它当场就是「已完成」：历史轮的轮卡和步骤卡都只报已完成 / 最终结论，
   # 不再出现「思考中…」「正在做…」这种进行中的说法。
   # 真的还在跑的那一轮由回放收尾处补的活卡（Live=$true）负责显示，两者不会混。
-  # 提问那一条不建卡：轮卡得排在你的消息下面，不能抢在它之前。
-  if ($ev.kind -eq 'user/message') {
-    # 一轮一个容器块：这一轮的控件都落在块里，滚远了才能整块摘掉
-    New-ReplayTurnBlock
-    # 一轮从用户消息开始：上一轮的过程卡和工具块在这里收掉，回放也是一轮一张
-    Close-TurnProc
+  if ($ev.kind -eq 'turn/start') {
+    # 轮边界只认 turn/start。user/message 不能当边界：插话（轮中途发的一句话）也会落一条
+    # user/message，按它收盘会把同一轮切成好几张「已完成 0:03 · 2 次工具调用」的假轮卡。
+    $prev = $script:turnProc
+    if ($prev -and -not $prev.Closed) { Close-TurnProc }
     Reset-ToolGroup
     # 执行方案卡一轮一张：回放时上一轮的卡不能接着被下一轮的清单改写
     $script:todoCard = $null
+    # 一轮一个容器块：这一轮的控件都落在块里，滚远了才能整块摘掉
+    New-ReplayTurnBlock
+    # 向上翻历史时，这一片可能落在「已经画在下面的那一轮」中间：接着用它那张卡继续画，
+    # 不要再开一张——否则一轮就被切成一串轮卡（每张还只报这一小段的工具数和步数）。
+    if ($script:joinNode -and [int]$script:joinNode.Turn -gt 0 -and [int]$ev.turn -eq [int]$script:joinNode.Turn) {
+      Start-TurnJoin $script:joinNode
+    } else {
+      $node = New-TurnProc
+      $node.Turn = [int]$ev.turn
+      Set-TurnHistorical $node
+    }
+  }
+  elseif ($ev.kind -eq 'turn/end') {
+    Close-TurnProc
+    Close-ToolGroup
+  }
+  elseif ($ev.kind -eq 'user/message') {
+    # 用户消息只画气泡，不收轮（插话会出现在一轮中间）
+    if (-not $script:curTurnBlock -or -not $script:curTurnBlock.Parent) { New-ReplayTurnBlock }
     Add-UserMessage ([string]$ev.text) $ev.files
     $script:replayHasUser = $true
   }
   elseif ($ev.kind -eq 'assistant/message') {
     # 历史里没有 step/start 事件：每条 assistant/message 就是一步的产出，在这里开一张新的步骤卡。
-    # 轮卡在这一刻才建（排在提问下面），建出来先按「历史轮」标一遍再往里画，
+    # 轮卡在 turn/start 那一刻就建好了（排在提问下面）；老会话没有 turn/start 的，
+    # 这里 Get-TurnProc 兜底建一张，并先按「历史轮」标一遍再往里画，
     # 这样轮头从第一帧起就是「已完成」，不会先闪一下「思考中…」。
     Set-TurnHistorical (Get-TurnProc)
     New-StepBlock | Out-Null
@@ -5173,6 +5294,18 @@ function Trim-TurnBlocks {
   Log ("trim: 摘下 $removed 个轮块，" + [math]::Round($removedH) + "px")
 }
 
+# 骨架行（「轮 1 · 工具 128 次 …」）只是首屏占位：真正的历史一补上来就该撤掉。
+# 不撤的话，往上翻历史时新片插在它上面，它会卡在中间，看着像一条假的「最近对话」分界。
+$script:skeletonEls = New-Object System.Collections.ArrayList
+function Drop-HistorySkeleton {
+  if (-not $script:skeletonEls -or $script:skeletonEls.Count -le 0) { return }
+  foreach ($el in @($script:skeletonEls)) {
+    if ($el -and $el.Parent) { $el.Parent.Children.Remove($el) | Out-Null }
+  }
+  $script:skeletonEls.Clear() | Out-Null
+  $script:historySkeletonShown = $false
+}
+
 function Add-HistorySkeleton {
   $rows = @($script:historyOutline)
   if ($rows.Count -le 0) { return }
@@ -5186,6 +5319,7 @@ function Add-HistorySkeleton {
     $b.Tag = [int]$first.from
     $b.Add_MouseLeftButtonUp({ param($s, $e) Jump-ToQuestion ([int]$s.Tag) })
     $Transcript.Children.Add($b) | Out-Null
+    [void]$script:skeletonEls.Add($b)
   }
   for ($i = $skip; $i -lt $rows.Count; $i++) {
     $r = $rows[$i]
@@ -5196,9 +5330,11 @@ function Add-HistorySkeleton {
     $line.Tag = [int]$r.from
     $line.Add_MouseLeftButtonUp({ param($s, $e) Jump-ToQuestion ([int]$s.Tag) })
     $Transcript.Children.Add($line) | Out-Null
+    [void]$script:skeletonEls.Add($line)
   }
   $sep = New-Text '— 以下为最近对话 —' 10 '#4B5158' 'Normal' 'Segoe UI' 8
   $Transcript.Children.Add($sep) | Out-Null
+  [void]$script:skeletonEls.Add($sep)
 }
 
 function Start-HistoryRender($e) {
@@ -5228,6 +5364,22 @@ function Start-HistoryRender($e) {
   $from = [int]$e.from
   $events = @($e.events)
   if ($events.Count -eq 0) { $script:historyLoading = $false; return }
+  # 这一片从哪一轮开始（host 算好给的）：回放只把 turn/start 当轮边界，
+  # 分片却按事件数切，所以「这一片是某轮的后半段」只能靠这个轮号判断。
+  $script:replayStartTurn = [int]$e.turn
+  $script:replayTurnNo = [int]$e.turn
+  if ($mode -eq 'before') {
+    # 往上翻：这一片接在已经画好的内容前面。若它起点就在下面那张轮卡的那一轮里，
+    # 就接着那张卡继续画（Start-TurnJoin），不要另起一张「已完成」的假轮卡。
+    $script:curTurnBlock = $null
+    $script:joinNode = Find-FirstTurnNode
+    if ($script:joinNode -and [int]$script:joinNode.Turn -gt 0 -and [int]$e.turn -eq [int]$script:joinNode.Turn) {
+      Start-TurnJoin $script:joinNode
+    }
+    Drop-HistorySkeleton
+  } else {
+    $script:joinNode = $null
+  }
   $panel = New-Object System.Windows.Controls.StackPanel
   if ($mode -eq 'before') {
     $insertAt = 0
@@ -5289,7 +5441,16 @@ function Continue-ReplayRender {
 
   $liveReplay = ($job.mode -eq 'active' -or ($job.mode -eq 'after' -and $script:activeReplayFill))
   if (-not $liveReplay) {
-    Close-TurnProc
+    if ($job.truncated -and $job.mode -ne 'before') {
+      # 这一片被字节上限截断了：同一轮还有一半在下一片里，轮卡先别收盘，
+      # 下一片接着往同一张卡里画（收盘会把一轮切成两张「已完成」卡）
+    } elseif ($job.mode -eq 'before') {
+      # 往上翻历史的分片天然停在一轮中间：只把轮头统计定格，卡留着，
+      # 下一片（更早的事件）接着往里插，看起来始终是同一轮
+      Finish-TurnSoft $script:turnProc
+    } else {
+      Close-TurnProc
+    }
     Close-ToolGroup
   } else {
     # This slice belongs to a live turn. Reopen its final card after replay so
@@ -5580,6 +5741,10 @@ function Clear-Transcript {
   $script:turnProc = $null
   $script:stepBox = $null
   $script:stepNode = $null
+  $script:joinNode = $null
+  $script:replayTurnNo = 0
+  $script:replayStartTurn = 0
+  $script:skeletonEls.Clear() | Out-Null
   $script:assistantBox = $null
   $script:copyLog.Clear() | Out-Null
   $script:copyBoxOf = @{}
@@ -7333,7 +7498,15 @@ function Apply-FormToProvider {
     $url = $CfgUrl.Text.Trim()
     if ($url) { $p.baseURL = $url }
     $key = $CfgKey.Text.Trim()
-    if ($key) { $p.apiKey = $key; $p.hasKey = $true; $p.newKey = $key }
+    if ($key) {
+      # host 发来的供应商只有门牌号（apiKeyMasked / hasKey），压根没有 apiKey、newKey 这两个
+      # 属性——明文 Key 从不回传。所以这里不能写 $p.apiKey = $key：PowerShell 会抛
+      # 「The property 'apiKey' cannot be found on this object」，异常穿过 dispatcher 打到
+      # 脚本 trap，整个窗口跟着退掉（crash.log 里一天五条都是这一行）。
+      # 明文只记在 newKey 上，保存时由 Save-Settings 发给 host；列表这层只需要知道有没有 Key。
+      $p | Add-Member -NotePropertyName newKey -NotePropertyValue $key -Force
+      $p | Add-Member -NotePropertyName hasKey -NotePropertyValue $true -Force
+    }
     $p.model = $CfgModel.Text.Trim()
     # 模型表是这家模型列表与窗口的唯一真相：行序＝列表序，窗口写进 modelContextWindows。
     # 留空的窗口就是不写（留给后端按名字推断），不再是「沿用某家统一上限」——
@@ -8637,6 +8810,9 @@ function New-TrayMenuType {
   if ('PL.TrayMenu' -as [type]) { return }
   # 坑：Add-Type 编译时不会自动带上 WinForms/Drawing，只写 using 的话报
   # 「命名空间 System.Windows 中不存在 Forms」——必须显式 -ReferencedAssemblies
+  # -WarningAction：PL.TrayMenu 自己的成员只有一个构造函数，方法全继承自 ContextMenuStrip，
+  # Add-Type 于是告警「所生成的类型未定义公共方法或属性」。这是预期的形状（菜单行为本来就
+  # 在基类里），但每次启动都往控制台吐一句「警告: …」，看着像出了错，这里静音。
   Add-Type -ReferencedAssemblies 'System.Windows.Forms', 'System.Drawing', 'System' -TypeDefinition @'
 using System;
 using System.Drawing;
@@ -8673,7 +8849,7 @@ namespace PL {
     }
   }
 }
-'@
+'@ -WarningAction SilentlyContinue
 }
 
 # 托盘图标：优先用 ico 里那帧 32px（任务栏托盘要的是 16，系统会自己缩）；

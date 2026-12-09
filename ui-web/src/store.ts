@@ -1,0 +1,596 @@
+import type {
+  Approval,
+  HostEvent,
+  LiveTurn,
+  MemoryItem,
+  Mode,
+  Provider,
+  Question,
+  RawEvent,
+  SessionItem,
+  SessionTurn,
+  TodoItem,
+  ToolImage,
+  ToolRow,
+  Usage,
+  VerifyItem,
+} from './types'
+
+export interface SettingsForm {
+  baseURL: string
+  apiKey: string
+  model: string
+}
+
+export interface Toast {
+  id: number
+  kind: 'info' | 'error'
+  text: string
+}
+
+export interface PendingFile {
+  path: string
+  name: string
+}
+
+export interface DialogState {
+  kind: 'rename' | 'group' | 'delete'
+  session: SessionItem
+  value: string
+}
+
+export interface State {
+  connected: boolean
+  sessionId: string
+  title: string
+  cwd: string
+  mode: Mode
+  model: string
+  providers: Provider[]
+  activeProvider: string
+  hasKey: boolean
+  apiKeyMasked: string
+  usage: Usage
+  contextWindow: number | null
+  historyCount: number
+  running: boolean
+  runningSession: string | null
+  runningStep: number
+  sessions: SessionItem[]
+  sessionsLoaded: boolean
+  turns: SessionTurn[]
+  live: LiveTurn | null
+  approval: Approval | null
+  question: Question | null
+  /** 展开过的轮 → 该轮事件正文（history-turn 返回后才会有） */
+  detail: Record<number, RawEvent[]>
+  openTurns: number[]
+  toasts: Toast[]
+  lastSeq: number
+  /** 每次 +1 触发界面重新拉 history-index（切会话、一轮结束、resync） */
+  historyNonce: number
+  /** 后台会话跑完时 +1，触发刷新会话列表 */
+  bgEndedNonce: number
+  resyncAt: number
+  models: string[]
+  /** 最近一次拉取结果属于哪家（'all' = 全部） */
+  modelsOwner: string
+  verify: string
+  vision: boolean
+  logsDir: string
+  settingsOpen: boolean
+  settings: SettingsForm
+  /** 下一条消息要带的附件（路径由壳给，界面只显示文件名） */
+  pendingFiles: PendingFile[]
+  dialog: DialogState | null
+}
+
+const emptyUsage: Usage = {
+  calls: 0,
+  prompt: 0,
+  completion: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  latestPrompt: 0,
+  latestCacheRead: 0,
+  latestModel: '',
+}
+
+export const initialState = (): State => ({
+  connected: false,
+  sessionId: '',
+  title: '新对话',
+  cwd: '',
+  mode: 'guarded',
+  model: '',
+  providers: [],
+  activeProvider: '',
+  hasKey: false,
+  apiKeyMasked: '',
+  usage: emptyUsage,
+  contextWindow: null,
+  historyCount: 0,
+  running: false,
+  runningSession: null,
+  runningStep: 0,
+  sessions: [],
+  sessionsLoaded: false,
+  turns: [],
+  live: null,
+  approval: null,
+  question: null,
+  detail: {},
+  openTurns: [],
+  toasts: [],
+  lastSeq: 0,
+  historyNonce: 0,
+  bgEndedNonce: 0,
+  resyncAt: 0,
+  models: [],
+  modelsOwner: '',
+  verify: '',
+  vision: true,
+  logsDir: '',
+  settingsOpen: false,
+  settings: { baseURL: '', apiKey: '', model: '' },
+  pendingFiles: [],
+  dialog: null,
+})
+
+export type Action =
+  | { type: 'event'; e: HostEvent }
+  | { type: 'reset-for-session' }
+  | { type: 'toggle-settings'; open: boolean }
+  | { type: 'settings-field'; field: keyof SettingsForm; value: string }
+  | { type: 'drop-toast'; id: number }
+  | { type: 'toggle-turn'; turn: number }
+  | { type: 'clear-approval' }
+  | { type: 'clear-question' }
+  | { type: 'add-files'; paths: string[] }
+  | { type: 'remove-file'; path: string }
+  | { type: 'clear-files' }
+  | { type: 'open-dialog'; kind: DialogState['kind']; session: SessionItem }
+  | { type: 'dialog-value'; value: string }
+  | { type: 'close-dialog' }
+  | { type: 'resync-sent' }
+
+let toastId = 0
+const toast = (s: State, kind: Toast['kind'], text: string): State => ({
+  ...s,
+  toasts: [...s.toasts.slice(-4), { id: ++toastId, kind, text }],
+})
+
+const toolOf = (s: LiveTurn | null): ToolRow[] => s?.tools ?? []
+
+const liveBase = (turn: number): LiveTurn => ({
+  turn,
+  userText: '',
+  files: [],
+  text: '',
+  reasoning: '',
+  tools: [],
+  verifies: [],
+  memories: [],
+  todo: [],
+  status: 'running',
+  ms: 0,
+  step: 1,
+  startedAt: Date.now(),
+})
+
+const ensureLive = (s: State): LiveTurn | null => {
+  if (s.live) return s.live
+  if (!s.running) return null
+  const turn = s.turns.length ? s.turns[s.turns.length - 1]!.turn + 1 : 1
+  return { ...liveBase(turn), step: Math.max(1, s.runningStep || 1) }
+}
+
+const TURN_TYPES = new Set([
+  'turn-start', 'step', 'text', 'reasoning', 'assistant-end', 'tool-start', 'tool-end',
+  'verify-start', 'verify-end',
+  'approval', 'question', 'usage', 'context-usage', 'turn-end', 'memory-saved', 'memory-undone',
+])
+
+const applyEvent = (s: State, e: HostEvent): State => {
+  let next: State = s
+  if (typeof e.seq === 'number' && e.seq > 0) {
+    if (s.lastSeq > 0 && e.seq !== s.lastSeq + 1) {
+      next = { ...next, resyncAt: Date.now() }
+    }
+    next = { ...next, lastSeq: e.seq }
+  }
+
+  // 后台会话（切走了它还在跑）的事件不画进当前聊天区，只在结束时提示一句并清掉运行态
+  if (e.session && s.sessionId && e.session !== s.sessionId && TURN_TYPES.has(e.type)) {
+    if (e.type === 'turn-end') {
+      next = toast(
+        { ...next, runningSession: null, runningStep: 0, bgEndedNonce: next.bgEndedNonce + 1 },
+        'info',
+        '后台会话跑完了',
+      )
+    } else if (e.type === 'turn-start') {
+      next = { ...next, runningSession: String(e.session), runningStep: 1 }
+    } else if (e.type === 'step') {
+      next = { ...next, runningStep: Number(e.step ?? next.runningStep) }
+    }
+    return next
+  }
+
+  switch (e.type) {
+    case 'ready': {
+      const sessionId = String(e.session ?? '')
+      const changed = sessionId !== s.sessionId
+      const mode = (String(e.mode ?? s.mode) as Mode) ?? s.mode
+      const providers = (Array.isArray(e.providers) ? e.providers : s.providers) as Provider[]
+      const baseURL = String(e.baseURL ?? '')
+      const isRunningHere = Boolean(e.runningSession) && String(e.runningSession) === sessionId
+      const rt = e.runningTurn as { turn?: number; userText?: string; files?: LiveTurn['files']; startedAt?: number } | null | undefined
+      let live: LiveTurn | null = changed ? null : s.live
+      if (isRunningHere && !live) {
+        const base = liveBase(typeof rt?.turn === 'number' ? rt.turn : 1)
+        base.userText = String(rt?.userText ?? '')
+        base.files = Array.isArray(rt?.files) ? rt!.files : []
+        base.startedAt = typeof rt?.startedAt === 'number' && rt.startedAt > 0 ? rt.startedAt : Date.now()
+        base.step = Math.max(1, Number(e.runningStep ?? 1))
+        live = base
+      }
+      return {
+        ...next,
+        connected: true,
+        sessionId,
+        title: String(e.title ?? '新对话'),
+        cwd: String(e.cwd ?? ''),
+        mode,
+        model: String(e.model ?? ''),
+        providers,
+        activeProvider: String(e.activeProvider ?? ''),
+        hasKey: Boolean(e.hasKey),
+        apiKeyMasked: String(e.apiKeyMasked ?? ''),
+        usage: (e.usage as Usage) ?? emptyUsage,
+        verify: String(e.verify ?? ''),
+        vision: e.vision === undefined ? true : Boolean(e.vision),
+        logsDir: String(e.logsDir ?? ''),
+        contextWindow: e.contextWindow === null || e.contextWindow === undefined ? null : Number(e.contextWindow),
+        historyCount: Number(e.historyCount ?? 0),
+        running: isRunningHere,
+        runningSession: e.runningSession ? String(e.runningSession) : null,
+        runningStep: Number(e.runningStep ?? 0),
+        approval: (e.pendingApproval as Approval) ?? (changed ? null : s.approval),
+        question: (e.pendingQuestion as Question) ?? (changed ? null : s.question),
+        turns: changed ? [] : s.turns,
+        live,
+        detail: changed ? {} : s.detail,
+        openTurns: changed ? [] : s.openTurns,
+        historyNonce: s.historyNonce + 1,
+        settings: { baseURL, apiKey: '', model: String(e.model ?? '') },
+      }
+    }
+    case 'sessions': {
+      const items = (Array.isArray(e.items) ? e.items : []) as SessionItem[]
+      const mine = items.find((x) => x.id === s.sessionId)
+      return {
+        ...next,
+        sessions: items,
+        sessionsLoaded: true,
+        title: mine ? mine.title || '新对话' : s.title,
+      }
+    }
+    case 'history-index': {
+      if (e.session && s.sessionId && e.session !== s.sessionId) return next
+      const rawTurns = (Array.isArray(e.turns) ? e.turns : []) as SessionTurn[]
+      const live = s.live
+      const settled = live && live.status !== 'running' && rawTurns.some((t) => t.turn === live.turn)
+      // 正在跑的这一轮由 LiveTurnCard 渲染，避免和读模型里刚写入的 running 轮重复画两张卡
+      const turns =
+        live && live.status === 'running'
+          ? rawTurns.filter((t) => !(t.turn === live.turn && t.status === 'running'))
+          : rawTurns
+      return {
+        ...next,
+        turns,
+        live: settled ? null : live,
+        historyCount: Number(e.historyCount ?? s.historyCount),
+      }
+    }
+    case 'history-turn': {
+      if (e.session && s.sessionId && e.session !== s.sessionId) return next
+      const turn = Number(e.turn ?? 0)
+      const raw = (Array.isArray(e.events) ? e.events : []) as unknown[]
+      const events: RawEvent[] = []
+      for (const r of raw) {
+        try {
+          events.push(typeof r === 'string' ? (JSON.parse(r) as RawEvent) : (r as RawEvent))
+        } catch {
+          /* 半行/坏行跳过 */
+        }
+      }
+      return { ...next, detail: { ...s.detail, [turn]: events } }
+    }
+    case 'turn-start': {
+      const turn = typeof e.turn === 'number' ? e.turn : s.turns.length + 1
+      const live = liveBase(turn)
+      live.userText = String(e.text ?? '')
+      live.files = Array.isArray(e.files) ? (e.files as LiveTurn['files']) : []
+      return { ...next, live, running: true, runningSession: s.sessionId, approval: null, question: null }
+    }
+    case 'step': {
+      const live = ensureLive(s)
+      if (!live) return next
+      return { ...next, live: { ...live, step: Number(e.step ?? live.step) }, runningStep: Number(e.step ?? 0) }
+    }
+    case 'text': {
+      const live = ensureLive(s)
+      if (!live) return next
+      return { ...next, live: { ...live, text: live.text + String(e.delta ?? '') } }
+    }
+    case 'reasoning': {
+      const live = ensureLive(s)
+      if (!live) return next
+      return { ...next, live: { ...live, reasoning: live.reasoning + String(e.delta ?? '') } }
+    }
+    case 'assistant-end': {
+      const live = ensureLive(s)
+      if (!live) return next
+      const text = String(e.text ?? '')
+      return { ...next, live: { ...live, text: text || live.text } }
+    }
+    case 'tool-start': {
+      const live = ensureLive(s)
+      if (!live) return next
+      const row: ToolRow = {
+        id: String(e.id ?? ''),
+        name: String(e.name ?? ''),
+        summary: String(e.summary ?? ''),
+        status: 'run',
+        args: e.args,
+        step: live.step,
+      }
+      return { ...next, live: { ...live, tools: [...toolOf(live), row] } }
+    }
+    case 'tool-end': {
+      const live = ensureLive(s)
+      if (!live) return next
+      const id = String(e.id ?? '')
+      const ok = Boolean(e.ok)
+      const images = Array.isArray(e.images) ? (e.images as ToolImage[]) : undefined
+      const rows = toolOf(live).map((t) =>
+        t.id === id
+          ? {
+              ...t,
+              status: ok ? ('ok' as const) : ('fail' as const),
+              ok,
+              ms: Number(e.ms ?? 0),
+              preview: String(e.preview ?? ''),
+              ...(images?.length ? { images } : {}),
+            }
+          : t,
+      )
+      const data = e.data as { items?: TodoItem[] } | undefined
+      const todo = String(e.name ?? '') === 'todo_write' && Array.isArray(data?.items) ? data!.items! : live.todo
+      return { ...next, live: { ...live, tools: rows, todo } }
+    }
+    case 'verify-start': {
+      const live = ensureLive(s)
+      if (!live) return next
+      const item: VerifyItem = {
+        round: Number(e.round ?? live.verifies.length + 1),
+        label: String(e.label ?? ''),
+        status: 'running',
+      }
+      return { ...next, live: { ...live, verifies: [...live.verifies, item] } }
+    }
+    case 'verify-end': {
+      const live = ensureLive(s)
+      if (!live) return next
+      const round = Number(e.round ?? 0)
+      const label = String(e.label ?? '')
+      const ok = Boolean(e.ok)
+      const matched = live.verifies.some((v) => v.round === round && v.status === 'running')
+      const verifies: VerifyItem[] = matched
+        ? live.verifies.map((v) =>
+            v.round === round && v.status === 'running'
+              ? {
+                  ...v,
+                  label: label || v.label,
+                  status: ok ? 'ok' : 'fail',
+                  ms: Number(e.ms ?? 0),
+                  exitCode: typeof e.exitCode === 'number' ? e.exitCode : undefined,
+                  output: String(e.output ?? ''),
+                }
+              : v,
+          )
+        : [
+            ...live.verifies,
+            {
+              round,
+              label,
+              status: ok ? 'ok' : 'fail',
+              ms: Number(e.ms ?? 0),
+              exitCode: typeof e.exitCode === 'number' ? e.exitCode : undefined,
+              output: String(e.output ?? ''),
+            },
+          ]
+      return { ...next, live: { ...live, verifies } }
+    }
+    case 'turn-end': {
+      if (!s.live) return { ...next, running: false, runningSession: null, runningStep: 0, historyNonce: s.historyNonce + 1 }
+      const status = String(e.reason ?? 'done') as LiveTurn['status']
+      return {
+        ...next,
+        live: { ...s.live, status, ms: Number(e.ms ?? 0), text: s.live.text || String(e.text ?? '') },
+        running: false,
+        runningSession: null,
+        runningStep: 0,
+        historyNonce: s.historyNonce + 1,
+      }
+    }
+    case 'approval':
+      return { ...next, approval: { reqId: String(e.reqId ?? ''), tool: String(e.tool ?? ''), reason: String(e.reason ?? ''), detail: String(e.detail ?? '') } }
+    case 'question':
+      return {
+        ...next,
+        question: { reqId: String(e.reqId ?? ''), question: String(e.question ?? ''), options: (e.options as string[]) ?? [] },
+      }
+    case 'usage':
+      return {
+        ...next,
+        usage: {
+          calls: Number(e.calls ?? s.usage.calls),
+          prompt: Number(e.prompt ?? s.usage.prompt),
+          completion: Number(e.completion ?? s.usage.completion),
+          cacheRead: Number(e.cacheRead ?? s.usage.cacheRead),
+          cacheWrite: Number(e.cacheWrite ?? s.usage.cacheWrite),
+          latestPrompt: Number(e.latestPrompt ?? s.usage.latestPrompt),
+          latestCacheRead: Number(e.latestCacheRead ?? s.usage.latestCacheRead),
+          latestModel: String(e.latestModel ?? s.usage.latestModel),
+        },
+        contextWindow: e.contextWindow === undefined ? s.contextWindow : e.contextWindow === null ? null : Number(e.contextWindow),
+      }
+    case 'context-usage':
+      return {
+        ...next,
+        usage: {
+          ...s.usage,
+          latestPrompt: Number(e.prompt ?? s.usage.latestPrompt),
+          latestCacheRead: Number(e.cacheRead ?? s.usage.latestCacheRead),
+          latestModel: String(e.model ?? s.usage.latestModel),
+        },
+        contextWindow: e.contextWindow === undefined || e.contextWindow === null ? s.contextWindow : Number(e.contextWindow),
+      }
+    case 'memory-saved': {
+      const live = ensureLive(s)
+      if (!live) return next
+      const items = (Array.isArray(e.items) ? e.items : []) as MemoryItem[]
+      if (!items.length) return next
+      return { ...next, live: { ...live, memories: [...live.memories, ...items] } }
+    }
+    case 'memory-undone': {
+      if (!s.live) return next
+      const ids = new Set((Array.isArray(e.ids) ? e.ids : []).map(String))
+      return { ...next, live: { ...s.live, memories: s.live.memories.filter((m) => !ids.has(m.id)) } }
+    }
+    case 'index':
+      return { ...next, historyCount: Number(e.historyCount ?? s.historyCount) }
+    case 'mode':
+      return { ...next, mode: String(e.mode ?? s.mode) as Mode }
+    case 'model':
+      return {
+        ...next,
+        model: String(e.model ?? s.model),
+        activeProvider: e.providerId ? String(e.providerId) : s.activeProvider,
+        contextWindow: e.contextWindow === undefined ? s.contextWindow : e.contextWindow === null ? null : Number(e.contextWindow),
+      }
+    case 'models': {
+      const baseProviders = (Array.isArray(e.providers) ? e.providers : s.providers) as Provider[]
+      const byProvider = e.byProvider as Array<{ id?: string; error?: string; items?: string[] }> | undefined
+      const owner = String(e.providerId ?? (Array.isArray(byProvider) ? 'all' : '__new__'))
+      let providers = baseProviders
+      if (Array.isArray(byProvider)) {
+        providers = baseProviders.map((p) => {
+          const row = byProvider.find((r) => r.id === p.id)
+          return row && !row.error && Array.isArray(row.items) && row.items.length ? { ...p, models: row.items } : p
+        })
+      } else if (owner && owner !== 'all' && owner !== '__new__' && Array.isArray(e.items)) {
+        providers = baseProviders.map((p) => (p.id === owner ? { ...p, models: e.items as string[] } : p))
+      }
+      return {
+        ...next,
+        models: (Array.isArray(e.items) ? e.items : s.models) as string[],
+        modelsOwner: owner || s.modelsOwner,
+        providers,
+        activeProvider: String(e.activeProvider ?? s.activeProvider),
+      }
+    }
+    case 'cwd':
+      return { ...next, cwd: String(e.cwd ?? s.cwd) }
+    case 'config-loaded':
+      return {
+        ...next,
+        model: String(e.model ?? s.model),
+        providers: (Array.isArray(e.providers) ? e.providers : s.providers) as Provider[],
+        activeProvider: String(e.activeProvider ?? s.activeProvider),
+        hasKey: e.hasKey === undefined ? s.hasKey : Boolean(e.hasKey),
+        apiKeyMasked: e.apiKeyMasked === undefined ? s.apiKeyMasked : String(e.apiKeyMasked),
+        contextWindow: e.contextWindow === undefined ? s.contextWindow : e.contextWindow === null ? null : Number(e.contextWindow),
+        verify: e.verify === undefined ? s.verify : String(e.verify),
+        vision: e.vision === undefined ? s.vision : Boolean(e.vision),
+        logsDir: e.logsDir === undefined ? s.logsDir : String(e.logsDir),
+        settings: { baseURL: String(e.baseURL ?? s.settings.baseURL), apiKey: '', model: String(e.model ?? s.model) },
+      }
+    case 'config':
+      return toast(
+        {
+          ...next,
+          model: String(e.model ?? s.model),
+          providers: (e.providers as Provider[]) ?? s.providers,
+          activeProvider: String(e.activeProvider ?? s.activeProvider),
+          hasKey: e.hasKey === undefined ? s.hasKey : Boolean(e.hasKey),
+          apiKeyMasked: e.apiKeyMasked === undefined ? s.apiKeyMasked : String(e.apiKeyMasked),
+          contextWindow: e.contextWindow === undefined ? s.contextWindow : (e.contextWindow as number | null),
+          verify: e.verify === undefined ? s.verify : String(e.verify),
+          vision: e.vision === undefined ? s.vision : Boolean(e.vision),
+          logsDir: e.logsDir === undefined ? s.logsDir : String(e.logsDir),
+        },
+        'info',
+        e.saved ? '设置已保存' : '设置已生效',
+      )
+    case 'notice':
+      return toast(next, 'info', String(e.text ?? ''))
+    case 'error':
+      return toast(next, 'error', String(e.message ?? '出错了'))
+    default:
+      return next
+  }
+}
+
+export function reducer(s: State, a: Action): State {
+  switch (a.type) {
+    case 'event':
+      return applyEvent(s, a.e)
+    case 'reset-for-session':
+      return { ...s, turns: [], live: null, detail: {}, openTurns: [], approval: null, question: null, running: false }
+    case 'toggle-settings':
+      return { ...s, settingsOpen: a.open }
+    case 'settings-field':
+      return { ...s, settings: { ...s.settings, [a.field]: a.value } }
+    case 'drop-toast':
+      return { ...s, toasts: s.toasts.filter((t) => t.id !== a.id) }
+    case 'clear-approval':
+      return { ...s, approval: null }
+    case 'clear-question':
+      return { ...s, question: null }
+    case 'add-files': {
+      const seen = new Set(s.pendingFiles.map((f) => f.path))
+      const added = a.paths
+        .filter((p) => p && !seen.has(p))
+        .map((p) => ({ path: p, name: p.split(/[\\/]/).pop() || p }))
+      return { ...s, pendingFiles: [...s.pendingFiles, ...added] }
+    }
+    case 'remove-file':
+      return { ...s, pendingFiles: s.pendingFiles.filter((f) => f.path !== a.path) }
+    case 'clear-files':
+      return { ...s, pendingFiles: [] }
+    case 'open-dialog':
+      return {
+        ...s,
+        dialog: {
+          kind: a.kind,
+          session: a.session,
+          value: a.kind === 'group' ? a.session.group : a.kind === 'rename' ? a.session.title : '',
+        },
+      }
+    case 'dialog-value':
+      return s.dialog ? { ...s, dialog: { ...s.dialog, value: a.value } } : s
+    case 'close-dialog':
+      return { ...s, dialog: null }
+    case 'toggle-turn':
+      return {
+        ...s,
+        openTurns: s.openTurns.includes(a.turn) ? s.openTurns.filter((t) => t !== a.turn) : [...s.openTurns, a.turn],
+      }
+    case 'resync-sent':
+      return { ...s, resyncAt: 0 }
+    default:
+      return s
+  }
+}

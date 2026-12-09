@@ -209,6 +209,8 @@ export class Session {
   readonly file: string
   events: SessionEvent[]
   meta: SessionMeta
+  /** 事件落盘后的旁路（UI 读模型用）：只做投影，不改会话语义 */
+  onAppend?: (event: SessionEvent) => void
   private seq: number
   /** 索引缓存：append 时增量维护、节流落盘；open/create 后建一次 */
   private idx: SessionIndex | null = null
@@ -413,6 +415,7 @@ export class Session {
     const body = JSON.stringify(event)
     await appendFile(this.file, `${body}\n`, 'utf8')
     this.touchIndex(event, Buffer.byteLength(body, 'utf8'))
+    this.onAppend?.(event)
     return event
   }
 

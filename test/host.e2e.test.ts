@@ -619,3 +619,83 @@ test('host: 免鉴权的端点（不填 API Key）也能保存并用，请求不
     await llm.close()
   }
 })
+
+test('host: 读模型 history-index / history-turn / resync 与多供应商增删改切', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pl-rm-ws-'))
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-rm-data-'))
+  const llm = await startFakeLlm([{ text: '收到，已经处理完毕。' }])
+  const host = new HostProc(
+    ['--cwd', root, '--data-dir', dataDir, '--mode', 'read-only'],
+    { PL_API_KEY: '', DEEPSEEK_API_KEY: '', OPENAI_API_KEY: '' },
+  )
+  try {
+    const ready = await host.next('ready')
+    assert.ok(typeof ready.seq === 'number' && ready.seq >= 1, '出站事件带单调 seq')
+
+    // 1. 新增供应商（顺带设置 vision=false 与 verify）
+    host.send({
+      cmd: 'provider-add',
+      name: '测试网关',
+      baseURL: llm.url,
+      apiKey: '',
+      model: 'demo-m1',
+      vision: false,
+      verify: 'npm test',
+    })
+    const added = await host.next('config')
+    assert.equal(added.saved, true)
+    assert.equal(added.vision, false)
+    assert.equal(added.verify, 'npm test')
+    const p1Id = String(added.activeProvider)
+    assert.ok(p1Id)
+
+    // 2. 再加一家供应商，然后切回第一家，再删掉第二家
+    host.send({ cmd: 'provider-add', name: '第二家', baseURL: 'http://127.0.0.1:9/v1', apiKey: 'sk-two', model: 'm2' })
+    const added2 = await host.next('config')
+    const p2Id = String(added2.activeProvider)
+    assert.notEqual(p2Id, p1Id)
+
+    host.send({ cmd: 'provider-use', id: p1Id })
+    const switched = await host.next('config')
+    assert.equal(switched.activeProvider, p1Id)
+
+    host.send({ cmd: 'config-active', id: p1Id, name: '改名网关', model: 'demo-m2', vision: true })
+    const edited = await host.next('config')
+    assert.equal(edited.model, 'demo-m2')
+    assert.equal(edited.vision, true)
+
+    host.send({ cmd: 'provider-remove', id: p2Id })
+    const removed = await host.next('config')
+    assert.equal((removed.providers as unknown[]).length, 1)
+
+    // 3. 跑一轮并用 history-index / history-turn 从读模型取摘要与正文
+    host.send({ cmd: 'task', text: '测试读模型' })
+    const turnStart = await host.next('turn-start')
+    assert.equal(turnStart.turn, 1)
+    await host.next('turn-end')
+
+    const sid = String(ready.session)
+    host.send({ cmd: 'history-index', session: sid, requestId: 1 })
+    const idx = await host.next('history-index')
+    const turns = idx.turns as Array<{ turn: number; userText: string; finalText: string; status: string }>
+    assert.equal(turns.length, 1)
+    assert.equal(turns[0]!.userText, '测试读模型')
+    assert.equal(turns[0]!.finalText, '收到，已经处理完毕。')
+    assert.equal(turns[0]!.status, 'done')
+
+    host.send({ cmd: 'history-turn', session: sid, turn: 1, requestId: 2 })
+    const detail = await host.next('history-turn')
+    assert.ok(Array.isArray(detail.events) && (detail.events as unknown[]).length >= 3)
+
+    // 4. resync 返回完整 ready + resync ok，且所有已收事件的 seq 严格单调递增
+    host.send({ cmd: 'resync' })
+    await host.next('resync')
+    const seqs = host.seen.map((e) => Number(e.seq))
+    for (let i = 1; i < seqs.length; i++) {
+      assert.equal(seqs[i], seqs[i - 1]! + 1, '事件 seq 必须连续递增')
+    }
+  } finally {
+    await host.close()
+    await llm.close()
+  }
+})

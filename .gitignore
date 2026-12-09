@@ -5,9 +5,14 @@ node_modules/
 .pl-data/
 coverage/
 
-# 构建产物：用 scripts/build-dist.ps1 生成，不进版本库
+# 构建产物：用 scripts/build-dist.ps1 / build-desk.ps1 生成，不进版本库
 dist/
 build/packleader.ico
+build/out/
+build/webview2/
+build/webview2.nupkg
+ui-web/node_modules/
+ui-web/dist/
 
 # 本地调试/验证的临时产物（假模型、截图、UIA 断言脚本、界面脚本备份）
 .tmp/

@@ -4,7 +4,7 @@ import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { dayStamp, newRunId, parsePerfLine, PerfLog, perfDir, logsDir, prunePerfDir } from '../src/core/perf.ts'
-import { adviceOf, analyze, renderPerfReport } from '../src/core/perfreport.ts'
+import { adviceOf, analyze, loadPerfRecords, renderPerfReport } from '../src/core/perfreport.ts'
 import { loadSettings, saveSettings } from '../src/core/settings.ts'
 
 const tmp = (): Promise<string> => mkdtemp(join(tmpdir(), 'pl-perf-'))
@@ -225,4 +225,24 @@ test('perfreport: 报告里打印启动、卡顿、一轮、建议几块', () =>
   assert.match(text, /卡顿 1 次/)
   assert.match(text, /一轮 1 次，首字 1\.20s/)
   assert.match(text, /^建议$/m)
+})
+
+test('perfreport: 支持 WebView2 新壳的 desk 日志与启动分段', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pl-perf-desk-'))
+  const today = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+  const lines = [
+    JSON.stringify({ v: 1, src: 'desk', run: 'r-desk', ts: 1000, mono: 0, type: 'start', name: 'desk' }),
+    JSON.stringify({ v: 1, src: 'desk', run: 'r-desk', ts: 1210, mono: 210, type: 'span', name: 'webview-init', dur_ms: 210 }),
+    JSON.stringify({ v: 1, src: 'desk', run: 'r-desk', ts: 1380, mono: 380, type: 'span', name: 'web-ready', dur_ms: 380 }),
+  ]
+  await writeFile(join(dir, `desk-${today}.jsonl`), `${lines.join('\n')}\n`, 'utf8')
+  const recs = await loadPerfRecords(dir, { days: 2 })
+  const views = analyze(recs)
+  assert.equal(views.length, 1)
+  assert.equal(views[0]!.startup.webviewInit, 210)
+  assert.equal(views[0]!.startup.webReady, 380)
+  assert.equal(views[0]!.startup.toWindow, 380)
+  const report = renderPerfReport(views, { dir }).join('\n')
+  assert.match(report, /WebView2 210ms/)
+  assert.match(report, /前端就绪 380ms/)
 })

@@ -41,7 +41,7 @@ import { CliRenderer, bold, cyan, dim, gray, green, red, yellow } from './tui/re
 
 const VERSION = '0.1.0'
 const BOOL_FLAGS = new Set([
-  'yes', 'deny', 'json', 'continue', 'no-color', 'force', 'cost', 'help', 'version', 'show-reasoning', 'repl', 'tray',
+  'yes', 'deny', 'json', 'continue', 'no-color', 'force', 'cost', 'help', 'version', 'show-reasoning', 'repl', 'tray', 'ps', 'dev',
 ])
 
 interface Parsed {
@@ -178,6 +178,7 @@ ${bold('用法')}
   pl doctor                  自检（node / shell / 数据目录 / 端点 / 模型）
   pl gui                     打开桌面窗口（里面可以填端点/Key；关窗收进托盘，右键托盘退出）
   pl gui --tray              只进托盘，不弹窗口（开机自启用它）
+  pl gui --ps                强制用旧 PowerShell 界面（新壳出问题时）
   pl perf [--runs N]         启动 / 卡顿 / 慢工具的性能报告（默认看最近 3 次启动）
 
 ${bold('选项')}
@@ -210,9 +211,44 @@ ${dim('配置文件：<数据目录>/config.json（界面里填的端点/Key 存
 `)
 }
 
-/** 桌面窗口：起一个 WPF 进程（PowerShell 自带，不引入 Electron），它再拉起 src/host.ts */
+/** 桌面窗口：默认用 WebView2 + React 新壳，--ps 或新壳未构建时回退旧 WPF/PowerShell 界面 */
 async function cmdGui(cfg: Config, flags: Record<string, string | boolean>): Promise<void> {
   const repoRoot = join(import.meta.dirname, '..')
+
+  // 一次启动 = 一个 run：run / t0 从这里往下传（启动器 exe 已经给过就沿用它的，
+  // 这样「双击 → 窗口出现」是一条完整时间轴，而不是两边各算各的）
+  if (!process.env.PL_PERF_RUN) process.env.PL_PERF_RUN = newRunId()
+  if (!process.env.PL_PERF_T0) process.env.PL_PERF_T0 = String(Date.now())
+
+  // 新壳：WebView2 + React（build/out/PackLeaderDesk.exe 或安装目录下的 desk/）。
+  // 老 PowerShell 界面保留：--ps 强制用，或新壳没构建时自动回退。
+  const deskCandidates = [
+    join(repoRoot, 'desk', 'PackLeaderDesk.exe'),
+    join(repoRoot, 'build', 'out', 'PackLeaderDesk.exe'),
+  ]
+  const desk = flags.ps === true ? undefined : deskCandidates.find((p) => existsSync(p))
+  if (desk) {
+    const args = ['--root', repoRoot, '--cwd', cfg.root, '--data-dir', cfg.dataDir]
+    if (typeof flags.resume === 'string') args.push('--resume', flags.resume)
+    if (flags.tray) args.push('--tray')
+    if (flags.dev) args.push('--dev')
+    const child = spawn(desk, args, {
+      env: {
+        ...process.env,
+        PL_NODE: process.execPath,
+        PL_PERF: cfg.perf,
+        PL_PERF_RUN: process.env.PL_PERF_RUN ?? '',
+        PL_PERF_T0: process.env.PL_PERF_T0 ?? '',
+        PL_LOGS: cfg.logsDir,
+      },
+      stdio: 'inherit',
+      windowsHide: false,
+    })
+    process.stdout.write(`${dim('已打开窗口（WebView2）；旧界面用 pl gui --ps。')}\n`)
+    await new Promise<void>((r) => child.on('close', () => r()))
+    return
+  }
+
   const ps1 = join(repoRoot, 'ui', 'PackLeader.ps1')
   if (!existsSync(ps1)) {
     process.stderr.write(`${red('找不到界面脚本')}：${ps1}\n`)
@@ -228,10 +264,6 @@ async function cmdGui(cfg: Config, flags: Record<string, string | boolean>): Pro
     return
   }
 
-  // 一次启动 = 一个 run：run / t0 从这里往下传（启动器 exe 已经给过就沿用它的，
-  // 这样「双击 → 窗口出现」是一条完整时间轴，而不是两边各算各的）
-  if (!process.env.PL_PERF_RUN) process.env.PL_PERF_RUN = newRunId()
-  if (!process.env.PL_PERF_T0) process.env.PL_PERF_T0 = String(Date.now())
   const perf = new PerfLog('node', { mode: cfg.perf })
 
   // PowerShell 5.1 只把「带 BOM 的 UTF-8」当 UTF-8，否则中文全变乱码并破坏引号。

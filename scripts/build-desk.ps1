@@ -1,0 +1,68 @@
+﻿# 构建 WebView2 壳：下载 SDK（首次）→ csc 编译 → 拷 DLL。
+# 只用系统自带 .NET Framework 4.8 的 csc，不引入 dotnet SDK / NuGet CLI。
+param(
+  [string]$Version = '1.0.4370.26',
+  [switch]$SkipWeb
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$root = Split-Path -Parent $PSScriptRoot
+$sdk = Join-Path $root 'build\webview2'
+$out = Join-Path $root 'build\out'
+$csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+
+if (-not $SkipWeb) {
+  Push-Location (Join-Path $root 'ui-web')
+  try {
+    if (-not (Test-Path 'node_modules')) { npm install --no-audit --no-fund | Out-Host }
+    npm run build | Out-Host
+  } finally { Pop-Location }
+}
+
+$coreDll = Join-Path $sdk 'lib\net462\Microsoft.Web.WebView2.Core.dll'
+if (-not (Test-Path $coreDll)) {
+  Write-Host "下载 WebView2 SDK $Version ..."
+  New-Item -ItemType Directory -Force -Path $sdk | Out-Null
+  $nupkg = Join-Path $root 'build\webview2.nupkg'
+  $url = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$Version/microsoft.web.webview2.$Version.nupkg"
+  Invoke-WebRequest -Uri $url -OutFile $nupkg -UseBasicParsing
+  if (Test-Path $sdk) { Get-ChildItem $sdk -Force | Remove-Item -Recurse -Force }
+  Expand-Archive -Path $nupkg -DestinationPath $sdk -Force
+}
+
+New-Item -ItemType Directory -Force -Path $out | Out-Null
+
+$refs = @(
+  'System.dll'
+  'System.Core.dll'
+  'System.Windows.Forms.dll'
+  'System.Drawing.dll'
+  $coreDll
+  (Join-Path $sdk 'lib\net462\Microsoft.Web.WebView2.WinForms.dll')
+)
+$refArgs = $refs | ForEach-Object { if ($_.Contains('\')) { "/r:`"$_`"" } else { "/r:$_" } }
+
+$src = Join-Path $root 'build\desk.cs'
+$exe = Join-Path $out 'PackLeaderDesk.exe'
+$icon = Join-Path $root 'ui\packleader.ico'
+$cscArgs = @('/nologo', '/target:winexe', '/codepage:65001', '/platform:x64', '/optimize+', "/out:$exe")
+if (Test-Path $icon) { $cscArgs += "/win32icon:$icon" }
+$cscArgs += $refArgs
+$cscArgs += $src
+& $csc @cscArgs
+if ($LASTEXITCODE -ne 0) { throw "csc 失败（$LASTEXITCODE）" }
+
+Copy-Item (Join-Path $sdk 'lib\net462\Microsoft.Web.WebView2.Core.dll') $out -Force
+Copy-Item (Join-Path $sdk 'lib\net462\Microsoft.Web.WebView2.WinForms.dll') $out -Force
+Copy-Item (Join-Path $sdk 'runtimes\win-x64\native\WebView2Loader.dll') $out -Force
+
+# 便携布局：web 放 exe 旁边，拷走整个 out 目录也能跑（--root 指到仓库根即可用源码）
+$webOut = Join-Path $out 'web'
+if (Test-Path (Join-Path $root 'ui-web\dist')) {
+  if (Test-Path $webOut) { Remove-Item $webOut -Recurse -Force }
+  Copy-Item (Join-Path $root 'ui-web\dist') $webOut -Recurse -Force
+}
+
+Write-Host "OK → $exe"
+Get-ChildItem $out | Select-Object Name, Length | Format-Table -AutoSize

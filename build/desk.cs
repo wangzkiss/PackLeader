@@ -1,0 +1,884 @@
+// PackLeader 桌面壳（WebView2）：窗口 + WebView2 + host 子进程转发。
+//
+// 和旧 PowerShell 界面的区别：这里没有 9501 行脚本要解释、没有 XamlReader；
+// 进程起来 → WebView2 载入 ui-web/dist → 首帧。界面本身是 React。
+//
+// 协议：
+//   host stdout 一行 JSON → PostWebMessageAsJson({"t":"host","line":<原始行>})
+//   前端 postMessage 一行 JSON → 原样写进 host stdin
+//
+// 编译（.NET Framework 4.8，系统自带 csc）：
+//   scripts/build-desk.ps1
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace PackLeader
+{
+    internal static class Program
+    {
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            Perf.Begin();
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            Options opt = Options.Parse(args);
+            if (opt.Root == null)
+            {
+                MessageBox.Show("找不到 PackLeader 源码目录（src\\host.ts）。请从安装目录或仓库根目录启动。", "PackLeader",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            Application.Run(new DeskForm(opt));
+        }
+    }
+
+    internal sealed class Options
+    {
+        public string Root;
+        public string Cwd;
+        public string DataDir;
+        public string Session;
+        public string Web;
+        public bool Dev;
+        public bool Tray;
+
+        public static Options Parse(string[] args)
+        {
+            Options o = new Options();
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (!a.StartsWith("--")) continue;
+                string key = a.Substring(2);
+                string val = null;
+                int eq = key.IndexOf('=');
+                if (eq >= 0) { val = key.Substring(eq + 1); key = key.Substring(0, eq); }
+                else if (i + 1 < args.Length && !args[i + 1].StartsWith("--")) { val = args[++i]; }
+
+                if (key == "cwd" && val != null) o.Cwd = val;
+                else if (key == "data-dir" && val != null) o.DataDir = val;
+                else if (key == "resume" && val != null) o.Session = val;
+                else if (key == "root" && val != null) o.Root = val;
+                else if (key == "web" && val != null) o.Web = val;
+                else if (key == "dev") o.Dev = true;
+                else if (key == "tray") o.Tray = true;
+            }
+
+            if (o.Root == null) o.Root = FindRoot(AppDomain.CurrentDomain.BaseDirectory);
+            if (o.Root != null)
+            {
+                o.Root = Path.GetFullPath(o.Root);
+                if (o.Cwd == null) o.Cwd = o.Root;
+                if (o.Web == null)
+                {
+                    string dist = Path.Combine(o.Root, "ui-web", "dist");
+                    string local = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web");
+                    o.Web = Directory.Exists(dist) ? dist : (Directory.Exists(local) ? local : dist);
+                }
+            }
+            return o;
+        }
+
+        private static string FindRoot(string start)
+        {
+            string dir = start;
+            for (int i = 0; i < 8 && dir != null; i++)
+            {
+                if (File.Exists(Path.Combine(dir, "src", "host.ts"))) return dir;
+                DirectoryInfo parent = Directory.GetParent(dir);
+                dir = parent == null ? null : parent.FullName;
+            }
+            return null;
+        }
+    }
+
+    internal sealed class DeskForm : Form
+    {
+        private readonly Options _opt;
+        private readonly WebView2 _web;
+        private string _cwd;
+        private Process _host;
+        private StreamWriter _hostIn;
+        private bool _closing;
+
+        public DeskForm(Options opt)
+        {
+            _opt = opt;
+            _cwd = opt.Cwd;
+            Text = "PackLeader";
+            Width = 1120;
+            Height = 720;
+            MinimumSize = new Size(860, 520);
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Color.FromArgb(0x0E, 0x10, 0x15);
+            ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
+            FormBorderStyle = FormBorderStyle.None;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            // 留 6px 给 WM_NCHITTEST 做缩放边；WebView2 铺在里面
+            Padding = new Padding(6);
+
+            string ico = Path.Combine(opt.Root, "ui", "packleader.ico");
+            if (File.Exists(ico))
+            {
+                try { Icon = new Icon(ico); } catch { }
+            }
+
+            _web = new WebView2();
+            _web.Dock = DockStyle.Fill;
+            _web.DefaultBackgroundColor = Color.FromArgb(0x0E, 0x10, 0x15);
+            Controls.Add(_web);
+
+            Load += OnLoad;
+            FormClosing += OnClosing;
+            Resize += delegate
+            {
+                try { Padding = WindowState == FormWindowState.Maximized ? new Padding(0) : new Padding(6); } catch { }
+            };
+        }
+
+        private async void OnLoad(object sender, EventArgs e)
+        {
+            TryDarkTitleBar();
+            string webDir = _opt.Web;
+            if (!Directory.Exists(webDir))
+            {
+                MessageBox.Show("找不到前端产物：" + webDir + "\r\n先在 ui-web 里跑 npm run build。", "PackLeader",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Close();
+                return;
+            }
+
+            try
+            {
+                string userData = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "PackLeader", "webview2");
+                Directory.CreateDirectory(userData);
+                CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, userData, null);
+                await _web.EnsureCoreWebView2Async(env);
+                Perf.Span("webview-init");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("WebView2 初始化失败（需要 Windows 自带的 WebView2 运行时）：\r\n" + ex.Message,
+                    "PackLeader", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Close();
+                return;
+            }
+
+            CoreWebView2 core = _web.CoreWebView2;
+            core.Settings.AreDevToolsEnabled = _opt.Dev;
+            core.Settings.AreDefaultContextMenusEnabled = true;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.IsZoomControlEnabled = true;
+            // 允许前端用 CSS app-region: drag 标记标题栏拖动区
+            try { core.Settings.IsNonClientRegionSupportEnabled = true; } catch { }
+            core.SetVirtualHostNameToFolderMapping("packleader.local", webDir,
+                CoreWebView2HostResourceAccessKind.Allow);
+
+            core.WebMessageReceived += OnWebMessage;
+            core.NewWindowRequested += OnNewWindow;
+            core.NavigationCompleted += delegate
+            {
+                Perf.Span("navigate-done");
+                if (_opt.Dev) core.OpenDevToolsWindow();
+            };
+
+            StartHost();
+            Perf.Span("host-spawn");
+            core.Navigate("https://packleader.local/index.html");
+
+            // 托盘常驻：关窗只是藏起来，和旧界面一致（避免误关把正在跑的一轮带走）
+            CreateTray();
+            StartResSampler();
+            WatchParentPid();
+            if (_opt.Tray) Hide();
+        }
+
+        /** 盯着启动器 PID：覆盖安装或启动器被杀时自己干净退出，不留孤儿窗口 */
+        private void WatchParentPid()
+        {
+            string raw = Environment.GetEnvironmentVariable("PL_GUI_PARENT_PID");
+            int pid;
+            if (string.IsNullOrEmpty(raw) || !int.TryParse(raw, out pid) || pid <= 0) return;
+            Task.Run(delegate
+            {
+                try
+                {
+                    using (Process parent = Process.GetProcessById(pid))
+                    {
+                        parent.WaitForExit();
+                    }
+                }
+                catch { }
+                try
+                {
+                    if (!_closing && IsHandleCreated)
+                    {
+                        BeginInvoke((Action)delegate { _exiting = true; Close(); });
+                    }
+                }
+                catch { }
+            });
+        }
+
+        private NotifyIcon _tray;
+        private bool _exiting;
+        private System.Windows.Forms.Timer _resTimer;
+        private DateTime _resAt = DateTime.MinValue;
+        private TimeSpan _cpuPrev = TimeSpan.Zero;
+        private double _fps = -1;
+        private int _jank;
+
+        private void CreateTray()
+        {
+            _tray = new NotifyIcon();
+            _tray.Icon = Icon ?? SystemIcons.Application;
+            _tray.Text = "PackLeader";
+            _tray.Visible = true;
+            _tray.DoubleClick += delegate { Restore(); };
+            ContextMenuStrip menu = new ContextMenuStrip();
+            menu.Items.Add("打开", null, delegate { Restore(); });
+            menu.Items.Add("退出", null, delegate { _exiting = true; _tray.Visible = false; Close(); });
+            _tray.ContextMenuStrip = menu;
+        }
+
+        private void StartResSampler()
+        {
+            // 空闲时 CPU 应该接近 0：这是「界面不再持续重绘」最直接的证据。
+            _resTimer = new System.Windows.Forms.Timer();
+            _resTimer.Interval = 5000;
+            _resTimer.Tick += delegate
+            {
+                try
+                {
+                    Process p = Process.GetCurrentProcess();
+                    TimeSpan cpu = p.TotalProcessorTime;
+                    DateTime now = DateTime.UtcNow;
+                    double pct = 0;
+                    if (_resAt != DateTime.MinValue)
+                    {
+                        double ms = Math.Max(1, (now - _resAt).TotalMilliseconds);
+                        pct = (cpu - _cpuPrev).TotalMilliseconds / ms / Environment.ProcessorCount * 100.0;
+                    }
+                    _cpuPrev = cpu;
+                    _resAt = now;
+                    Perf.Res(Math.Round(pct, 1), p.WorkingSet64 / 1048576, _fps, _jank);
+                    _jank = 0;
+                }
+                catch { }
+            };
+            _resTimer.Start();
+        }
+
+        private void Restore()
+        {
+            Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+            SetForegroundWindow(Handle);
+        }
+
+        // 第二个实例（launcher 的单实例互斥）会把 PackLeaderActivate 广播过来：
+        // 收在托盘里时把窗口叫出来，和旧界面行为一致
+        private static readonly uint ActivateMsg = RegisterWindowMessage("PackLeaderActivate");
+
+        private const int WM_NCHITTEST = 0x0084;
+        private const int HTCLIENT = 1, HTCAPTION = 2, HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13,
+            HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == (int)ActivateMsg) Restore();
+            if (m.Msg == WM_NCHITTEST && m.Result == (IntPtr)HTCLIENT)
+            {
+                // 无边框窗口：顶部 44px 当标题栏（拖动/双击最大化），四边 6px 当缩放边
+                int x = (short)((long)m.LParam & 0xFFFF);
+                int y = (short)(((long)m.LParam >> 16) & 0xFFFF);
+                Point p = PointToClient(new Point(x, y));
+                Size size = ClientSize;
+                bool left = p.X <= 6, right = p.X >= size.Width - 6, top = p.Y <= 6, bottom = p.Y >= size.Height - 6;
+                if (left && top) m.Result = (IntPtr)HTTOPLEFT;
+                else if (right && top) m.Result = (IntPtr)HTTOPRIGHT;
+                else if (left && bottom) m.Result = (IntPtr)HTBOTTOMLEFT;
+                else if (right && bottom) m.Result = (IntPtr)HTBOTTOMRIGHT;
+                else if (left) m.Result = (IntPtr)HTLEFT;
+                else if (right) m.Result = (IntPtr)HTRIGHT;
+                else if (top) m.Result = (IntPtr)HTTOP;
+                else if (bottom) m.Result = (IntPtr)HTBOTTOM;
+                else if (p.Y < 44 && p.X < size.Width - 190) m.Result = (IntPtr)HTCAPTION;
+            }
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint RegisterWindowMessage(string name);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        private void OnNewWindow(object sender, CoreWebView2NewWindowRequestedEventArgs e)
+        {
+            e.Handled = true;
+            try
+            {
+                Uri u;
+                if (Uri.TryCreate(e.Uri, UriKind.Absolute, out u) && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps))
+                {
+                    Process.Start(new ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true });
+                }
+            }
+            catch { }
+        }
+
+        private void OnWebMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            // 拖进来的文件：JS 用 postMessageWithAdditionalObjects 把 File 交过来（路径只有壳拿得到）
+            if (e.AdditionalObjects != null && e.AdditionalObjects.Count > 0)
+            {
+                List<string> paths = new List<string>();
+                foreach (object o in e.AdditionalObjects)
+                {
+                    CoreWebView2File f = o as CoreWebView2File;
+                    if (f != null && !string.IsNullOrEmpty(f.Path)) paths.Add(f.Path);
+                }
+                if (paths.Count > 0) { PostFiles(paths); return; }
+            }
+
+            string line = null;
+            try { line = e.TryGetWebMessageAsString(); } catch { }
+            if (line == null)
+            {
+                string json = e.WebMessageAsJson;
+                if (!string.IsNullOrEmpty(json) && json.Length >= 2 && json[0] == '"')
+                {
+                    try { line = (string)SimpleJson.Unquote(json); } catch { }
+                }
+                else line = json;
+            }
+            if (string.IsNullOrEmpty(line)) return;
+
+            // 界面 → 壳的控制消息（不是 host 命令）：只认以 {"t": 开头的壳消息，避免聊天正文误触发
+            if (line.StartsWith("{\"t\":", StringComparison.Ordinal))
+            {
+                string t = JsonField(line, "t");
+                if (t == "web-ready") { Perf.Span("web-ready"); return; }
+                if (t == "pick-files") { PickFiles(); return; }
+                if (t == "paste-image") { PasteImage(); return; }
+                if (t == "pick-folder") { PickFolder(); return; }
+                if (t == "read-file") { ReadFileForUi(line); return; }
+                if (t == "window") { WindowAction(line); return; }
+                if (t == "perf") { ReadPerf(line); return; }
+            }
+
+            WriteHostLine(line);
+        }
+
+        /** 直接写 UTF-8 字节：.NET Framework 的 StandardInput 会用控制台代码页，中文会乱码 */
+        private void WriteHostLine(string line)
+        {
+            if (_host == null || _host.HasExited) return;
+            try
+            {
+                byte[] bytes = Encoding.UTF8.GetBytes(line + "\n");
+                Stream st = _host.StandardInput.BaseStream;
+                st.Write(bytes, 0, bytes.Length);
+                st.Flush();
+            }
+            catch { }
+        }
+
+        // ---------------- host 子进程 ----------------
+
+        private void StartHost()
+        {
+            string node = FindNode();
+            if (node == null)
+            {
+                ShowBanner("找不到 Node.js（需要 22.18+），装好后重开。");
+                return;
+            }
+            string entry = Path.Combine(_opt.Root, "src", "host.ts");
+            var psi = new ProcessStartInfo();
+            psi.FileName = node;
+            psi.Arguments = Quote("--disable-warning=ExperimentalWarning") + " " + Quote(entry)
+                + " --cwd " + Quote(_opt.Cwd);
+            if (!string.IsNullOrEmpty(_opt.DataDir)) psi.Arguments += " --data-dir " + Quote(_opt.DataDir);
+            if (!string.IsNullOrEmpty(_opt.Session)) psi.Arguments += " --resume " + Quote(_opt.Session);
+            psi.WorkingDirectory = _opt.Root;
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardInput = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            psi.StandardOutputEncoding = Encoding.UTF8;
+            psi.StandardErrorEncoding = Encoding.UTF8;
+            psi.EnvironmentVariables["PL_PERF"] = Environment.GetEnvironmentVariable("PL_PERF") ?? "basic";
+
+            try
+            {
+                _host = Process.Start(psi);
+            }
+            catch (Exception ex)
+            {
+                ShowBanner("启动 host 失败：" + ex.Message);
+                return;
+            }
+            if (_host == null) return;
+            _hostIn = _host.StandardInput;
+            _host.StandardInput.AutoFlush = true;
+
+            _host.OutputDataReceived += delegate(object s, DataReceivedEventArgs ev)
+            {
+                if (ev.Data == null) return;
+                PostHostLine(ev.Data);
+            };
+            _host.ErrorDataReceived += delegate(object s, DataReceivedEventArgs ev)
+            {
+                if (ev.Data == null) return;
+                Log("stderr: " + ev.Data);
+            };
+            _host.BeginOutputReadLine();
+            _host.BeginErrorReadLine();
+        }
+
+        private void PostHostLine(string line)
+        {
+            if (_closing) return;
+            try
+            {
+                if (_web.InvokeRequired)
+                {
+                    _web.BeginInvoke((Action)delegate { PostHostLine(line); });
+                    return;
+                }
+                if (_web.CoreWebView2 == null) return;
+                string json = "{\"t\":\"host\",\"line\":" + SimpleJson.Quote(line) + "}";
+                _web.CoreWebView2.PostWebMessageAsJson(json);
+            }
+            catch { }
+        }
+
+        private void ReadPerf(string json)
+        {
+            try
+            {
+                int i = json.IndexOf("\"fps\":", StringComparison.Ordinal);
+                if (i >= 0)
+                {
+                    int j = i + 6;
+                    int end = j;
+                    while (end < json.Length && (char.IsDigit(json[end]) || json[end] == '.' || json[end] == '-')) end++;
+                    double v;
+                    if (double.TryParse(json.Substring(j, end - j), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out v)) _fps = v;
+                }
+                int k = json.IndexOf("\"jank\":", StringComparison.Ordinal);
+                if (k >= 0)
+                {
+                    int j = k + 7;
+                    int end = j;
+                    while (end < json.Length && char.IsDigit(json[end])) end++;
+                    int n;
+                    if (int.TryParse(json.Substring(j, end - j), out n)) _jank += n;
+                }
+            }
+            catch { }
+        }
+
+        private void WindowAction(string json)
+        {
+            try
+            {
+                string act = JsonField(json, "action");
+                if (act == "minimize") WindowState = FormWindowState.Minimized;
+                else if (act == "maximize")
+                    WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+                else if (act == "close") Close();
+            }
+            catch { }
+        }
+
+        private static string JsonField(string json, string key)
+        {
+            string needle = "\"" + key + "\":\"";
+            int i = json.IndexOf(needle, StringComparison.Ordinal);
+            if (i < 0) return null;
+            int start = i + needle.Length - 1; // 指向开引号
+            int end = start + 1;
+            while (end < json.Length)
+            {
+                char c = json[end];
+                if (c == '\\') { end += 2; continue; }
+                if (c == '"') break;
+                end++;
+            }
+            if (end >= json.Length) return null;
+            return (string)SimpleJson.Unquote(json.Substring(start, end - start + 1));
+        }
+
+        /** 本地图片给界面：虚拟站点访问不到任意路径，改成壳读成 base64 回传 */
+        private void ReadFileForUi(string json)
+        {
+            string path = JsonField(json, "path");
+            string id = JsonField(json, "id");
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            try
+            {
+                FileInfo fi = new FileInfo(path);
+                if (fi.Length > 12 * 1024 * 1024) return;
+                string ext = Path.GetExtension(path).ToLowerInvariant();
+                string mime = ext == ".png" ? "image/png" : ext == ".jpg" || ext == ".jpeg" ? "image/jpeg"
+                    : ext == ".gif" ? "image/gif" : ext == ".webp" ? "image/webp" : "application/octet-stream";
+                if (mime == "application/octet-stream") return;
+                string b64 = Convert.ToBase64String(File.ReadAllBytes(path));
+                string msg = "{\"t\":\"file-data\",\"id\":" + SimpleJson.Quote(id ?? "")
+                    + ",\"path\":" + SimpleJson.Quote(path) + ",\"mime\":" + SimpleJson.Quote(mime)
+                    + ",\"data\":" + SimpleJson.Quote(b64) + "}";
+                if (_web.CoreWebView2 != null) _web.CoreWebView2.PostWebMessageAsJson(msg);
+            }
+            catch { }
+        }
+
+        private void PickFolder()
+        {
+            try
+            {
+                using (FolderBrowserDialog dlg = new FolderBrowserDialog())
+                {
+                    dlg.Description = "选择工作目录";
+                    dlg.ShowNewFolderButton = false;
+                    if (!string.IsNullOrEmpty(_cwd) && Directory.Exists(_cwd)) dlg.SelectedPath = _cwd;
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    {
+                        _cwd = dlg.SelectedPath;
+                        try
+                        {
+                            string stateDir = Path.Combine(
+                                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PackLeader");
+                            Directory.CreateDirectory(stateDir);
+                            File.WriteAllText(Path.Combine(stateDir, "last-cwd.txt"), _cwd, new UTF8Encoding(false));
+                        }
+                        catch { }
+                        if (_web.CoreWebView2 != null)
+                            _web.CoreWebView2.PostWebMessageAsJson(
+                                "{\"t\":\"folder\",\"path\":" + SimpleJson.Quote(dlg.SelectedPath) + "}");
+                    }
+                }
+            }
+            catch (Exception ex) { Log("pick-folder: " + ex.Message); }
+        }
+
+        private void PickFiles()
+        {
+            try
+            {
+                using (OpenFileDialog dlg = new OpenFileDialog())
+                {
+                    dlg.Title = "添加附件";
+                    dlg.Multiselect = true;
+                    dlg.Filter = "所有文件 (*.*)|*.*";
+                    if (dlg.ShowDialog(this) == DialogResult.OK) PostFiles(dlg.FileNames);
+                }
+            }
+            catch (Exception ex) { Log("pick-files: " + ex.Message); }
+        }
+
+        private void PasteImage()
+        {
+            try
+            {
+                if (!Clipboard.ContainsImage())
+                {
+                    PostToast("剪贴板里没有图片");
+                    return;
+                }
+                Image img = Clipboard.GetImage();
+                string path = Path.Combine(Path.GetTempPath(),
+                    "packleader-paste-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".png");
+                img.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                img.Dispose();
+                PostFiles(new string[] { path });
+            }
+            catch (Exception ex) { PostToast("读取剪贴板图片失败：" + ex.Message); }
+        }
+
+        private void PostFiles(IEnumerable<string> paths)
+        {
+            if (_web.CoreWebView2 == null) return;
+            StringBuilder b = new StringBuilder();
+            b.Append("{\"t\":\"files\",\"paths\":[");
+            bool first = true;
+            foreach (string p in paths)
+            {
+                if (!first) b.Append(',');
+                first = false;
+                b.Append(SimpleJson.Quote(p));
+            }
+            b.Append("]}");
+            try { _web.CoreWebView2.PostWebMessageAsJson(b.ToString()); } catch { }
+        }
+
+        private void PostToast(string text)
+        {
+            if (_web.CoreWebView2 == null) return;
+            try
+            {
+                _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"toast\",\"text\":" + SimpleJson.Quote(text) + "}");
+            }
+            catch { }
+        }
+
+        private void ShowBanner(string text)
+        {
+            Log(text);
+            if (IsHandleCreated)
+            {
+                BeginInvoke((Action)delegate
+                {
+                    MessageBox.Show(text, "PackLeader", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                });
+            }
+        }
+
+        private string FindNode()
+        {
+            string env = Environment.GetEnvironmentVariable("PL_NODE");
+            if (!string.IsNullOrEmpty(env) && File.Exists(env)) return env;
+            string[] fixedPaths = new string[]
+            {
+                Path.Combine(_opt.Root, "node", "node.exe"),
+                Path.Combine(_opt.Root, "runtime", "node.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "node.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "nodejs", "node.exe"),
+            };
+            foreach (string cand in fixedPaths) if (File.Exists(cand)) return cand;
+            string path = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (string dir in path.Split(';'))
+            {
+                if (string.IsNullOrWhiteSpace(dir)) continue;
+                string p;
+                try { p = Path.Combine(dir.Trim().Trim('"'), "node.exe"); } catch { continue; }
+                if (File.Exists(p)) return p;
+            }
+            return null;
+        }
+
+        private static string Quote(string s)
+        {
+            return "\"" + (s ?? "").Replace("\"", "\\\"") + "\"";
+        }
+
+        private void OnClosing(object sender, FormClosingEventArgs e)
+        {
+            if (!_exiting && _tray != null && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                Hide();
+                return;
+            }
+            _closing = true;
+            try { if (_hostIn != null) _hostIn.Close(); } catch { }
+            try
+            {
+                if (_host != null && !_host.HasExited)
+                {
+                    _host.WaitForExit(1500);
+                    if (!_host.HasExited) _host.Kill();
+                }
+            }
+            catch { }
+            try { _web.Dispose(); } catch { }
+            try { if (_resTimer != null) _resTimer.Stop(); } catch { }
+            try { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); } } catch { }
+            Perf.Span("exit");
+        }
+
+        // ---------------- 杂项 ----------------
+
+        private void Log(string msg)
+        {
+            try
+            {
+                string dir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PackLeader");
+                Directory.CreateDirectory(dir);
+                File.AppendAllText(Path.Combine(dir, "desk.log"),
+                    DateTime.Now.ToString("HH:mm:ss.fff") + " " + msg + "\r\n", Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private void TryDarkTitleBar()
+        {
+            try
+            {
+                int on = 1;
+                DwmSetWindowAttribute(Handle, 20, ref on, sizeof(int));
+                int round = 2; // DWMWCP_ROUND
+                DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
+                int color = 0x00151313; // COLORREF 0x00BBGGRR ← #131315
+                DwmSetWindowAttribute(Handle, 35, ref color, sizeof(int));
+                int text = 0x00EEEAE8;
+                DwmSetWindowAttribute(Handle, 36, ref text, sizeof(int));
+            }
+            catch { }
+        }
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+    }
+
+
+    /** 壳自己的启动埋点：和 launcher/ui/host 用同一套 JSONL 格式与 mono 口径 */
+    internal static class Perf
+    {
+        private static readonly Stopwatch Clock = Stopwatch.StartNew();
+        private static readonly object Gate = new object();
+        private static readonly bool Enabled = !string.Equals(
+            Environment.GetEnvironmentVariable("PL_PERF"), "off", StringComparison.OrdinalIgnoreCase);
+        private static readonly string Run = Environment.GetEnvironmentVariable("PL_PERF_RUN")
+            ?? ("r-desk-" + DateTime.Now.ToString("HHmmss"));
+        private static readonly long T0 = InitT0();
+
+        private static long InitT0()
+        {
+            long v;
+            if (long.TryParse(Environment.GetEnvironmentVariable("PL_PERF_T0"), out v) && v > 0) return v;
+            return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        }
+
+        private static long NowMs() { return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); }
+
+        public static void Begin()
+        {
+            long now = NowMs();
+            Write("{\"v\":1,\"src\":\"desk\",\"run\":" + SimpleJson.Quote(Run) + ",\"ts\":" + now
+                + ",\"mono\":" + Math.Max(0, now - T0) + ",\"type\":\"start\",\"name\":\"desk\"}");
+        }
+
+        public static void Res(double cpu, long rss, double fps, int jank)
+        {
+            long now = NowMs();
+            Write("{\"v\":1,\"src\":\"desk\",\"run\":" + SimpleJson.Quote(Run) + ",\"ts\":"
+                + now + ",\"mono\":" + Math.Max(0, now - T0)
+                + ",\"type\":\"res\",\"cpu\":" + cpu.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                + ",\"rss_mb\":" + rss + ",\"fps\":" + fps.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                + ",\"jank\":" + jank + "}");
+        }
+
+        public static void Span(string name)
+        {
+            long now = NowMs();
+            Write("{\"v\":1,\"src\":\"desk\",\"run\":" + SimpleJson.Quote(Run) + ",\"ts\":"
+                + now + ",\"mono\":" + Math.Max(0, now - T0)
+                + ",\"type\":\"span\",\"name\":" + SimpleJson.Quote(name)
+                + ",\"dur_ms\":" + (long)Clock.Elapsed.TotalMilliseconds + "}");
+        }
+
+        private static string PerfDir()
+        {
+            string logs = Environment.GetEnvironmentVariable("PL_LOGS");
+            if (!string.IsNullOrWhiteSpace(logs)) return Path.Combine(logs.Trim(), "perf");
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".packleader", "logs", "perf");
+        }
+
+        private static void Write(string line)
+        {
+            if (!Enabled) return;
+            try
+            {
+                lock (Gate)
+                {
+                    string dir = PerfDir();
+                    Directory.CreateDirectory(dir);
+                    File.AppendAllText(Path.Combine(dir, "desk-" + DateTime.Now.ToString("yyyyMMdd") + ".jsonl"),
+                        line + "\r\n", new UTF8Encoding(false));
+                }
+            }
+            catch { }
+        }
+    }
+
+    /** 只做两件事：JSON 字符串转义 / 还原。够桥用，不求通用。 */
+    internal static class SimpleJson
+    {
+        public static string Quote(string s)
+        {
+            StringBuilder b = new StringBuilder(s.Length + 16);
+            b.Append('"');
+            foreach (char c in s)
+            {
+                switch (c)
+                {
+                    case '"': b.Append("\\\""); break;
+                    case '\\': b.Append("\\\\"); break;
+                    case '\n': b.Append("\\n"); break;
+                    case '\r': b.Append("\\r"); break;
+                    case '\t': b.Append("\\t"); break;
+                    case '\b': b.Append("\\b"); break;
+                    case '\f': b.Append("\\f"); break;
+                    default:
+                        if (c < ' ')
+                        {
+                            b.Append("\\u");
+                            b.Append(((int)c).ToString("x4"));
+                        }
+                        else b.Append(c);
+                        break;
+                }
+            }
+            b.Append('"');
+            return b.ToString();
+        }
+
+        /** 只解一层 JSON 字符串（输入必须是带引号的 JSON 字符串） */
+        public static object Unquote(string json)
+        {
+            if (json == null || json.Length < 2 || json[0] != '"') return json;
+            StringBuilder b = new StringBuilder(json.Length);
+            for (int i = 1; i < json.Length - 1; i++)
+            {
+                char c = json[i];
+                if (c != '\\') { b.Append(c); continue; }
+                i++;
+                if (i >= json.Length - 1) break;
+                char n = json[i];
+                switch (n)
+                {
+                    case '"': b.Append('"'); break;
+                    case '\\': b.Append('\\'); break;
+                    case '/': b.Append('/'); break;
+                    case 'n': b.Append('\n'); break;
+                    case 'r': b.Append('\r'); break;
+                    case 't': b.Append('\t'); break;
+                    case 'b': b.Append('\b'); break;
+                    case 'f': b.Append('\f'); break;
+                    case 'u':
+                        if (i + 4 < json.Length)
+                        {
+                            b.Append((char)Convert.ToInt32(json.Substring(i + 1, 4), 16));
+                            i += 4;
+                        }
+                        break;
+                    default: b.Append(n); break;
+                }
+            }
+            return b.ToString();
+        }
+    }
+}

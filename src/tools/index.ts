@@ -15,9 +15,7 @@ import { ToolRegistry } from '../core/tools.ts'
 
 export function createDefaultTools(opts: {
   root: string
-  /** 数据目录：截图等工具产出的文件落这里；不给就放系统临时目录 */
-  dataDir?: string
-  /** 记忆落盘位置；给了才注册 remember */
+  /** 数据目录：截图与记忆落盘位置；不给时截图落临时目录且不注册 remember */
   dataDir?: string
   /** 外部共享的 store（host 用它注入提示、做撤销）；不传就按 dataDir 新建 */
   memory?: MemoryStore

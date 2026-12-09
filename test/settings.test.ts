@@ -306,3 +306,18 @@ test('settings: 每家供应商记住自己的模型列表，读回来去空去�
   // 当前模型不在缓存列表里时也要补进去：菜单靠它在某一行打勾
   assert.deepEqual(modelsOf({ ...list[1]!, models: ['b-0'] }), ['b-1', 'b-0'])
 })
+
+test('settings: 整份替换供应商切到免鉴权端点时，不把旧供应商的 Key 漏过去', async () => {
+  const dir = await tmp()
+  await saveSettings(dir, {
+    providers: [{ id: 'p-paid', name: '付费', baseURL: 'https://same.example/v1', apiKey: 'sk-secret-old', model: 'm1' }],
+    activeProvider: 'p-paid',
+  })
+  await saveSettings(dir, {
+    providers: [{ id: 'p-free', name: '免鉴权', baseURL: 'https://same.example/v1', apiKey: '', model: 'local-1' }],
+    activeProvider: 'p-free',
+  })
+  const back = await loadSettings(dir)
+  assert.equal(back.apiKey, undefined, '顶层快照不应残留旧 Key')
+  assert.equal(back.providers?.[0]?.apiKey, '', '新供应商应保持空 Key')
+})

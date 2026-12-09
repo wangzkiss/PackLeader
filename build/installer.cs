@@ -176,18 +176,21 @@ static class Installer
     {
         try
         {
-            foreach (Process p in Process.GetProcessesByName("PackLeader"))
+            foreach (string procName in new string[] { "PackLeaderDesk", "PackLeader" })
             {
-                try
+                foreach (Process p in Process.GetProcessesByName(procName))
                 {
-                    string path = p.MainModule.FileName;
-                    if (path == null || !path.StartsWith(TargetDir, StringComparison.OrdinalIgnoreCase)) continue;
-                    Log("关闭运行中的实例 pid=" + p.Id);
-                    if (p.CloseMainWindow() && p.WaitForExit(4000)) continue;
-                    p.Kill();
-                    p.WaitForExit(2000);
+                    try
+                    {
+                        string path = p.MainModule.FileName;
+                        if (path == null || !path.StartsWith(TargetDir, StringComparison.OrdinalIgnoreCase)) continue;
+                        Log("关闭运行中的实例 " + procName + " pid=" + p.Id);
+                        if (p.CloseMainWindow() && p.WaitForExit(4000)) continue;
+                        p.Kill();
+                        p.WaitForExit(2000);
+                    }
+                    catch { }
                 }
-                catch { }
             }
         }
         catch { }
@@ -300,6 +303,8 @@ static class Installer
                 AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (r != DialogResult.Yes) return -1;
         }
+        // 卸载前先关闭运行中的托盘/主进程，否则 PackLeaderDesk.exe 与 WebView2 DLL 会被占用删不掉
+        CloseRunningInstances();
         try { if (File.Exists(StartMenuLnk)) File.Delete(StartMenuLnk); } catch { }
         try { if (File.Exists(DesktopLnk)) File.Delete(DesktopLnk); } catch { }
         try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch { }

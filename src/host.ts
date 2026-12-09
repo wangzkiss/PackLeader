@@ -41,6 +41,7 @@ import { PerfLog, resolveLogsDir } from './core/perf.ts'
 import { registerSecret } from './core/redact.ts'
 import type { AskRequest } from './core/tools.ts'
 import { MemoryStore } from './core/memory.ts'
+import { ReadModel } from './core/readmodel.ts'
 import type { Attachment, Decision, Mode, ToolCall } from './core/types.ts'
 import { LLM_DEFAULT_TIMEOUTS, OpenAiClient } from './llm/openai.ts'
 import { createDefaultTools } from './tools/index.ts'
@@ -56,15 +57,53 @@ let eventSession: string | undefined
 // 给它们补上「正在跑的那个会话」会让界面把它们当成别的会话的事件丢掉。
 const TURN_EVENT_TYPES = new Set([
   'turn-start', 'step', 'text', 'reasoning', 'assistant-end', 'tool-start', 'tool-end',
+  'verify-start', 'verify-end',
   'approval', 'question', 'usage', 'context-usage', 'turn-end', 'memory-saved', 'memory-undone',
 ])
 
+// 事件序号：每个出站消息一个单调 seq，界面据此发现丢行（断档）并重新同步。
+// 和历史里的 session event seq 不是一个东西，但同样是「只增不减」。
+let uiSeq = 0
+const decorate = (e: Record<string, unknown>): Record<string, unknown> =>
+  e.session === undefined && eventSession && TURN_EVENT_TYPES.has(String(e.type))
+    ? { ...e, session: eventSession }
+    : e
+const writeEvent = (e: Record<string, unknown>): void => {
+  process.stdout.write(`${JSON.stringify({ ...decorate(e), seq: ++uiSeq, at: Date.now() })}\n`)
+}
+
+// 流式增量在 host 侧合批：每个 token 一行会让界面每秒解析几十次 JSON。
+// 40ms 一冲（约 25 行/秒）；任何非增量事件到来前强制冲刷，保证顺序。
+let deltaTimer: ReturnType<typeof setTimeout> | undefined
+const deltaBuf: { text: string; reasoning: string } = { text: '', reasoning: '' }
+const flushDeltas = (): void => {
+  if (deltaTimer) {
+    clearTimeout(deltaTimer)
+    deltaTimer = undefined
+  }
+  for (const type of ['reasoning', 'text'] as const) {
+    const delta = deltaBuf[type]
+    if (!delta) continue
+    deltaBuf[type] = ''
+    writeEvent({ type, delta })
+  }
+}
+
 const send = (e: Record<string, unknown>): void => {
-  const out =
-    e.session === undefined && eventSession && TURN_EVENT_TYPES.has(String(e.type))
-      ? { ...e, session: eventSession }
-      : e
-  process.stdout.write(`${JSON.stringify({ ...out, at: Date.now() })}\n`)
+  const type = String(e.type)
+  if (type === 'text' || type === 'reasoning') {
+    const other = type === 'text' ? 'reasoning' : 'text'
+    // 类型切换时先把另一种冲掉：思考→正文、正文→思考的顺序不能被打乱
+    if (deltaBuf[other]) flushDeltas()
+    deltaBuf[type] += String(e.delta ?? '')
+    if (!deltaTimer) {
+      deltaTimer = setTimeout(flushDeltas, 40)
+      deltaTimer.unref?.()
+    }
+    return
+  }
+  flushDeltas()
+  writeEvent(e)
 }
 
 // ---------- 参数 ----------
@@ -362,17 +401,27 @@ async function main(): Promise<void> {
   const approver = new HostApprover()
   const broker = new ApprovalBroker('ask', approver)
 
-  const meta = (): Record<string, unknown> => ({
+  const meta = (): { cwd: string; model: string; baseURL: string; mode: string; version: string } => ({
     cwd: opts.root,
     mode: policy.mode,
     model: llm.cfg.model,
     baseURL: opts.baseURL,
-    startedAt: Date.now(),
+    version: '0.1.0',
   })
 
   if (opts.session) session = await Session.open(opts.dataDir, opts.session)
   else if (opts.cont) session = (await Session.latest(opts.dataDir)) ?? (await Session.create(opts.dataDir, meta()))
   else session = await Session.create(opts.dataDir, meta())
+
+  // UI 读模型：投影不是真相，打不开就当没有（界面回退到 history-slice）
+  const readModel = ReadModel.open(opts.dataDir)
+  const attachReadModel = (s: Session): void => {
+    s.onAppend = undefined
+    if (!readModel) return
+    s.onAppend = (e) => readModel.onEvent(s, e)
+    readModel.syncSession(s)
+  }
+  attachReadModel(session)
 
   // 把这个会话自己的工作目录恢复出来（要在 send(state()) 之前定好，界面一上来就显示对）
   await adoptSessionRoot(session)
@@ -393,10 +442,11 @@ async function main(): Promise<void> {
   let turnPerf: { t0: number; deltas: number; texts: number; firstMs: number } | null = null
 
   const renderer: Renderer = {
-    onTurnStart: (_turn, text, files) => {
+    onTurnStart: (turn, text, files) => {
       turnPerf = { t0: Date.now(), deltas: 0, texts: 0, firstMs: 0 }
       lagState.busy = true
-      send({ type: 'turn-start', text, files: files ?? [] })
+      runningTurn = { turn, userText: text, files: files ?? [], startedAt: turnPerf.t0 }
+      send({ type: 'turn-start', turn, text, files: files ?? [] })
       // 提问索引（界面左侧那列白杠）是按会话事件算的，原先只在开关会话时给一次。
       // 用户刚发的这句话要是不重发，白杠就得等重新打开会话才长出来。
       send({ type: 'index', session: eventSession ?? session.id, historyCount: session.events.length, questions: questionPositions() })
@@ -548,6 +598,7 @@ async function main(): Promise<void> {
   let running = false
   let runningSession: string | undefined
   let runningStep = 0
+  let runningTurn: { turn: number; userText: string; files: Attachment[]; startedAt: number } | null = null
 
   /** 最后一轮有没有收尾（进程被杀/崩掉时 turn/start 后面就不会有 turn/end 了） */
   const unfinishedTurn = (): boolean => {
@@ -626,6 +677,7 @@ async function main(): Promise<void> {
     // 有轮次在跑时把归属会话报出来：可能不是当前会话（切走了它还在跑）
     runningSession: runningSession ?? null,
     runningStep: runningSession ? runningStep : 0,
+    runningTurn: running && runningSession === session.id ? runningTurn : null,
     // 上一次进程退出时这一轮没跑完：界面上如实标出来，别看着像正常结束
     // 正在跑的这一轮本来就没闭合，不算「没跑完」——切回正在跑的会话时别多一条黄字吓人
     unfinished: running && runningSession === session.id ? false : unfinishedTurn(),
@@ -788,6 +840,7 @@ async function main(): Promise<void> {
         eventSession = undefined
         runningSession = undefined
         runningStep = 0
+        runningTurn = null
       }
     }
   }
@@ -1013,6 +1066,7 @@ async function main(): Promise<void> {
           running = false
           runningSession = undefined
           runningStep = 0
+          runningTurn = null
           controller = undefined
           send({ type: 'notice', text: '这一轮 20 秒还没有退出（有工具不响应中断），已强制结束并解锁界面' })
           send({ type: 'turn-end', reason: 'cancelled', ms: 0, text: '', stats: timeline?.stats() ?? null })
@@ -1092,6 +1146,98 @@ async function main(): Promise<void> {
         })
         break
       }
+      case 'provider-use': {
+        const p = providerList.find((x) => x.id === String(cmd.id ?? ''))
+        if (!p) { send({ type: 'error', message: '找不到这家供应商' }); break }
+        applyProvider(p)
+        try {
+          await saveSettings(opts.dataDir, { providers: providerList, activeProvider: p.id, baseURL: p.baseURL, apiKey: p.apiKey, model: p.model })
+          agent = await buildAgent()
+          send({
+            type: 'config',
+            baseURL: p.baseURL,
+            model: p.model,
+            apiKeyMasked: maskKey(p.apiKey),
+            hasKey: Boolean(p.apiKey),
+            providers: providerList.map(publicProvider),
+            activeProvider: p.id,
+            contextWindow: contextWindowFor(p.model) ?? null,
+            saved: true,
+          })
+        } catch (e) { send({ type: 'error', message: `切换供应商失败：${(e as Error).message}` }) }
+        break
+      }
+      case 'provider-add': {
+        const url = String(cmd.baseURL ?? '').trim()
+        if (!url) { send({ type: 'error', message: '端点地址不能为空' }); break }
+        const p: Provider = {
+          id: `p-${Date.now().toString(36)}`,
+          name: String(cmd.name ?? '').trim(),
+          baseURL: url,
+          apiKey: String(cmd.apiKey ?? '').trim(),
+          model: String(cmd.model ?? '').trim() || 'deepseek-chat',
+        }
+        const cw = Number(cmd.contextWindow)
+        if (Number.isSafeInteger(cw) && cw > 0) p.contextWindow = cw
+        providerList = [...providerList, p]
+        registerSecret(p.apiKey)
+        applyProvider(p)
+        if (typeof cmd.verify === 'string') opts.verify = cmd.verify.trim()
+        if (typeof cmd.vision === 'boolean') opts.vision = cmd.vision
+        const logsDirInput = typeof cmd.logsDir === 'string' ? cmd.logsDir.trim() : undefined
+        try {
+          await saveSettings(opts.dataDir, {
+            providers: providerList,
+            activeProvider: p.id,
+            baseURL: p.baseURL,
+            apiKey: p.apiKey,
+            model: p.model,
+            ...(typeof cmd.verify === 'string' ? { verify: opts.verify } : {}),
+            ...(typeof cmd.vision === 'boolean' ? { vision: opts.vision } : {}),
+            ...(logsDirInput !== undefined ? { logsDir: logsDirInput } : {}),
+          })
+          if (logsDirInput !== undefined) opts.logsDir = logsDirInput
+          agent = await buildAgent()
+          send({
+            type: 'config',
+            baseURL: p.baseURL,
+            model: p.model,
+            apiKeyMasked: maskKey(p.apiKey),
+            hasKey: Boolean(p.apiKey),
+            verify: opts.verify,
+            vision: opts.vision,
+            logsDir: logsDirInput !== undefined ? resolveLogsDir({ logsDir: logsDirInput }) : audit.logsDir,
+            providers: providerList.map(publicProvider),
+            activeProvider: p.id,
+            contextWindow: contextWindowFor(p.model) ?? null,
+            saved: true,
+          })
+        } catch (e) { send({ type: 'error', message: `保存新供应商失败：${(e as Error).message}` }) }
+        break
+      }
+      case 'provider-remove': {
+        const id = String(cmd.id ?? '')
+        if (providerList.length <= 1) { send({ type: 'error', message: '至少保留一家供应商' }); break }
+        providerList = providerList.filter((x) => x.id !== id)
+        if (id === activeId) applyProvider(providerList[0])
+        try {
+          const cur = providerList.find((x) => x.id === activeId) ?? providerList[0]!
+          await saveSettings(opts.dataDir, { providers: providerList, activeProvider: cur.id, baseURL: cur.baseURL, apiKey: cur.apiKey, model: cur.model })
+          agent = await buildAgent()
+          send({
+            type: 'config',
+            baseURL: cur.baseURL,
+            model: cur.model,
+            apiKeyMasked: maskKey(cur.apiKey),
+            hasKey: Boolean(cur.apiKey),
+            providers: providerList.map(publicProvider),
+            activeProvider: cur.id,
+            contextWindow: contextWindowFor(cur.model) ?? null,
+            saved: true,
+          })
+        } catch (e) { send({ type: 'error', message: `删除供应商失败：${(e as Error).message}` }) }
+        break
+      }
       case 'load-config': {
         // 设置文件可能在进程运行期间被手动编辑。打开设置时重新读取磁盘，
         // 同步更新当前客户端和 agent，让修改无需重启或再点一次保存就生效。
@@ -1126,6 +1272,76 @@ async function main(): Promise<void> {
           idleSecs: Math.round((llm.cfg.idleMs ?? LLM_DEFAULT_TIMEOUTS.idleMs) / 1000),
           requestSecs: Math.round((llm.cfg.timeoutMs ?? LLM_DEFAULT_TIMEOUTS.timeoutMs) / 1000),
         })
+        break
+      }
+      case 'config-active': {
+        // 新界面只改「当前这一家」的字段：Key 从不回传给前端，
+        // 所以整份 providers 回传会把别家的 Key 抹成空。这里按字段就地更新。
+        const wantId = String(cmd.id ?? '').trim() || activeId
+        let p = providerList.find((x) => x.id === wantId)
+        const url = String(cmd.baseURL ?? '').trim()
+        const key = String(cmd.apiKey ?? '').trim()
+        const model = String(cmd.model ?? '').trim()
+        if (!p) {
+          if (!url) {
+            send({ type: 'error', message: '没有可编辑的供应商' })
+            break
+          }
+          p = {
+            id: `p-${Date.now().toString(36)}`,
+            name: String(cmd.name ?? '').trim(),
+            baseURL: url,
+            apiKey: key,
+            model: model || 'deepseek-chat',
+          }
+          providerList = [...providerList, p]
+        } else {
+          if (url) p.baseURL = url
+          if (key) p.apiKey = key
+          if (model) p.model = model
+          if (typeof cmd.name === 'string') p.name = cmd.name.trim()
+        }
+        if (Object.prototype.hasOwnProperty.call(cmd, 'contextWindow')) {
+          const cw = Number(cmd.contextWindow)
+          if (Number.isSafeInteger(cw) && cw > 0) p.contextWindow = cw
+          else delete p.contextWindow
+        }
+        if (typeof cmd.verify === 'string') opts.verify = cmd.verify.trim()
+        if (typeof cmd.vision === 'boolean') opts.vision = cmd.vision
+        const logsDirInput = typeof cmd.logsDir === 'string' ? cmd.logsDir.trim() : undefined
+        p.models = modelsOf(p)
+        applyProvider(p)
+        for (const x of providerList) registerSecret(x.apiKey)
+        try {
+          await saveSettings(opts.dataDir, {
+            providers: providerList,
+            activeProvider: p.id,
+            baseURL: p.baseURL,
+            apiKey: p.apiKey,
+            model: p.model,
+            verify: opts.verify,
+            vision: opts.vision,
+            ...(logsDirInput !== undefined ? { logsDir: logsDirInput } : {}),
+          })
+          if (logsDirInput !== undefined) opts.logsDir = logsDirInput
+          agent = await buildAgent()
+          send({
+            type: 'config',
+            baseURL: p.baseURL,
+            model: p.model,
+            apiKeyMasked: maskKey(p.apiKey),
+            hasKey: Boolean(p.apiKey),
+            verify: opts.verify,
+            vision: opts.vision,
+            logsDir: logsDirInput !== undefined ? resolveLogsDir({ logsDir: logsDirInput }) : audit.logsDir,
+            providers: providerList.map(publicProvider),
+            activeProvider: p.id,
+            contextWindow: contextWindowFor(p.model) ?? null,
+            saved: true,
+          })
+        } catch (e) {
+          send({ type: 'error', message: `配置已生效，但没写进磁盘：${(e as Error).message}` })
+        }
         break
       }
       case 'config': {
@@ -1265,6 +1481,7 @@ async function main(): Promise<void> {
       case 'new-session': {
         // 新建会话不打断正在跑的那一轮：它在原会话里继续跑
         session = await Session.create(opts.dataDir, meta())
+        attachReadModel(session)
         agent = await buildAgent()
         send(state())
         break
@@ -1278,15 +1495,19 @@ async function main(): Promise<void> {
         }
         try {
           await Session.remove(opts.dataDir, id)
+          readModel?.removeSession(id)
           // 会话没了，它那份策略也不用留着
           sessionPolicies.delete(id)
           // 删掉的正好是当前会话：得换一个新的，否则 agent 还指着已删除的文件
           if (id === session.id) {
             session = await Session.create(opts.dataDir, meta())
+            attachReadModel(session)
             agent = await buildAgent()
             send(state())
           }
-          send({ type: 'sessions', items: await Session.list(opts.dataDir) })
+          const items = await Session.list(opts.dataDir)
+          readModel?.syncMeta(items)
+          send({ type: 'sessions', items })
         } catch (e) {
           send({ type: 'error', message: `删除会话失败：${(e as Error).message}` })
         }
@@ -1295,7 +1516,9 @@ async function main(): Promise<void> {
       case 'rename-session': {
         try {
           await Session.setMeta(opts.dataDir, String(cmd.id ?? ''), { title: String(cmd.title ?? '') })
-          send({ type: 'sessions', items: await Session.list(opts.dataDir) })
+          const items = await Session.list(opts.dataDir)
+          readModel?.syncMeta(items)
+          send({ type: 'sessions', items })
         } catch (e) {
           send({ type: 'error', message: `重命名失败：${(e as Error).message}` })
         }
@@ -1304,7 +1527,9 @@ async function main(): Promise<void> {
       case 'group-session': {
         try {
           await Session.setMeta(opts.dataDir, String(cmd.id ?? ''), { group: String(cmd.group ?? '') })
-          send({ type: 'sessions', items: await Session.list(opts.dataDir) })
+          const items = await Session.list(opts.dataDir)
+          readModel?.syncMeta(items)
+          send({ type: 'sessions', items })
         } catch (e) {
           send({ type: 'error', message: `分组失败：${(e as Error).message}` })
         }
@@ -1324,7 +1549,9 @@ async function main(): Promise<void> {
         break
       }
       case 'list-sessions': {
-        send({ type: 'sessions', items: await Session.list(opts.dataDir) })
+        const items = await Session.list(opts.dataDir)
+        readModel?.syncMeta(items)
+        send({ type: 'sessions', items })
         break
       }
       case 'load-session': {
@@ -1334,6 +1561,7 @@ async function main(): Promise<void> {
           // 切走之前把旧会话的节流索引落盘，不然下次列表页要重新解析一遍
           await session.flushIndex().catch(() => {})
           session = await Session.open(opts.dataDir, String(cmd.id ?? ''))
+          attachReadModel(session)
           // 切到它自己的工作目录：不同会话可以待在不同项目里
           await adoptSessionRoot(session)
           agent = await buildAgent()
@@ -1437,6 +1665,66 @@ async function main(): Promise<void> {
         })
         break
       }
+      case 'history-index': {
+        // UI 读模型：只给轮摘要，正文按需用 history-turn 取（不回放 JSONL）
+        const requestId = Number(cmd.requestId ?? 0)
+        const want = String(cmd.session ?? '')
+        if (want && want !== session.id) break
+        readModel?.syncSession(session)
+        send({
+          type: 'history-index',
+          requestId,
+          session: session.id,
+          historyCount: session.events.length,
+          turns: readModel?.turns(session.id) ?? [],
+          source: readModel ? 'sqlite' : 'none',
+        })
+        break
+      }
+      case 'history-turn': {
+        // 展开某一轮：按 seq 区间取事件正文
+        const requestId = Number(cmd.requestId ?? 0)
+        const turn = Number(cmd.turn ?? 0)
+        const want = String(cmd.session ?? '')
+        if (want && want !== session.id) break
+        let events = readModel?.eventsOfTurn(session.id, turn) ?? []
+        if (!events.length && readModel) {
+          readModel.syncSession(session)
+          events = readModel.eventsOfTurn(session.id, turn)
+        }
+        send({
+          type: 'history-turn',
+          requestId,
+          session: session.id,
+          turn,
+          events,
+          source: readModel ? 'sqlite' : 'none',
+        })
+        break
+      }
+      case 'resync': {
+        // 界面发现 seq 断档：重发完整状态，界面重新拉一次轮索引
+        send(state())
+        send({ type: 'resync', ok: true })
+        break
+      }
+      case 'rebuild-readmodel': {
+        // 从 JSONL 重建界面读模型（投影损坏 / 升级 schema 后跑一次）
+        try {
+          const items = await Session.list(opts.dataDir)
+          let n = 0
+          for (const it of items) {
+            const s = it.id === session.id ? session : await Session.open(opts.dataDir, it.id)
+            readModel?.syncSession(s)
+            n++
+          }
+          readModel?.syncMeta(items)
+          send({ type: 'notice', text: `读模型已重建：${n} 个会话` })
+        } catch (e) {
+          send({ type: 'error', message: `重建读模型失败：${(e as Error).message}` })
+        }
+        break
+      }
       case 'ping':
         send({ type: 'pong' })
         break
@@ -1449,12 +1737,14 @@ async function main(): Promise<void> {
   controller?.abort()
   await current
   approver.rejectAll()
+  flushDeltas()
   await session.flushIndex().catch(() => {})
   perf.summary({ uptime_ms: Date.now() - bootT0 })
   await perf.close()
   clearInterval(lagTimer)
   clearInterval(resTimer)
   audit.close()
+  readModel?.close()
 }
 
 main().catch((e) => {

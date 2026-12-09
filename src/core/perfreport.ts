@@ -13,7 +13,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parsePerfLine, type PerfRecord } from './perf.ts'
 
-const FILE_RE = /^(launcher|ui|host|node)-\d{8}\.jsonl$/
+const FILE_RE = /^(launcher|ui|desk|host|node)-\d{8}\.jsonl$/
 
 export interface PerfRes {
   cpu: number
@@ -41,6 +41,8 @@ export interface PerfRunView {
     psToScript: number | null
     wpf: number | null
     xaml: number | null
+    webviewInit: number | null
+    webReady: number | null
     hostSpawn: number | null
     uiLifetime: number | null
   }
@@ -146,6 +148,8 @@ function viewOf(run: string, recs: PerfRecord[]): PerfRunView {
       psToScript: null,
       wpf: null,
       xaml: null,
+      webviewInit: null,
+      webReady: null,
       hostSpawn: null,
       uiLifetime: null,
     },
@@ -179,7 +183,11 @@ function viewOf(run: string, recs: PerfRecord[]): PerfRunView {
       } else if (name === 'first-frame') {
         s.firstFrame = dur
         s.toWindow = num(r.mono)
-      } else if (name === 'launcher-total') s.launcherTotal = dur
+      } else if (name === 'web-ready') {
+        s.webReady = dur
+        if (s.toWindow === null) s.toWindow = num(r.mono) || dur
+      } else if (name === 'webview-init') s.webviewInit = dur
+      else if (name === 'launcher-total') s.launcherTotal = dur
       else if (name === 'splash') s.splash = dur
       else if (name === 'find-node') s.findNode = dur
       else if (name === 'node-version') s.nodeVersion = dur
@@ -326,6 +334,8 @@ export function renderPerfReport(
       if (s.psSpawn !== null) parts.push(`PS 进程 ${ms(s.psSpawn)}`)
       if (s.wpf !== null) parts.push(`WPF 载入 ${ms(s.wpf)}`)
       if (s.xaml !== null) parts.push(`XAML ${ms(s.xaml)}`)
+      if (s.webviewInit !== null) parts.push(`WebView2 ${ms(s.webviewInit)}`)
+      if (s.webReady !== null) parts.push(`前端就绪 ${ms(s.webReady)}`)
       if (s.firstFrame !== null) parts.push(`首帧 ${ms(s.firstFrame)}`)
       if (s.hostSpawn !== null) parts.push(`host 就绪 ${ms(s.hostSpawn)}`)
       if (parts.length) lines.push(`         ${parts.join(' · ')}`)

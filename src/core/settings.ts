@@ -374,10 +374,18 @@ export async function saveSettings(dataDir: string, patch: Settings): Promise<Se
   const merged: Settings = { ...(await loadSettings(dataDir)) }
   // 供应商列表是"整份替换"的语义：界面里删掉一家就得真删掉，
   // 逐项合并做不到「删除」，也会让 id 复用时的覆盖关系变得说不清。
-  if (patch.providers !== undefined) merged.providers = normalizeProviders(patch.providers)
-  if (patch.baseURL?.trim()) merged.baseURL = patch.baseURL.trim()
-  if (patch.apiKey?.trim()) merged.apiKey = patch.apiKey.trim()
-  if (patch.model?.trim()) merged.model = patch.model.trim()
+  if (patch.providers !== undefined) {
+    merged.providers = normalizeProviders(patch.providers)
+    // 整份替换供应商时，顶层快照属于「旧的那家」：先清掉，
+    // 否则 providersOf 会把旧 Key 回填到新的当前家（免鉴权端点会被塞上别家的 Key）
+    delete merged.baseURL
+    delete merged.apiKey
+    delete merged.model
+  } else {
+    if (patch.baseURL?.trim()) merged.baseURL = patch.baseURL.trim()
+    if (patch.apiKey?.trim()) merged.apiKey = patch.apiKey.trim()
+    if (patch.model?.trim()) merged.model = patch.model.trim()
+  }
   // 权限档：只接三档合法值，手改坏了不能把策略带进一个没有分支的状态
   if (patch.mode !== undefined && (MODES as readonly string[]).includes(patch.mode)) merged.mode = patch.mode
   // verify 是唯一「空串也有意义」的字段：空串＝回到自动识别，所以得真删掉

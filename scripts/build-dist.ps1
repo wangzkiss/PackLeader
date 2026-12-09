@@ -2,6 +2,7 @@
 # 全部用 in-box 的 csc.exe（.NET Framework 4.8），不依赖 Node 工具链之外的东西。
 # 产物刻意不含 Node 运行时：几百 KB vs 30 MB，见 README 的体积测算。
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $root) { $root = (Get-Location).Path }
 Push-Location $root
@@ -54,6 +55,25 @@ try {
   Copy-Item (Join-Path $root 'README.md') $stage
   Copy-Item (Join-Path $root 'src') $stage -Recurse
   Copy-Item (Join-Path $root 'ui') $stage -Recurse
+  # WebView2 新壳 + React 前端产物（若尚未构建则先跑 build-desk.ps1）
+  $deskOut = Join-Path $root 'build\out'
+  $webDist = Join-Path $root 'ui-web\dist'
+  if (-not (Test-Path (Join-Path $deskOut 'PackLeaderDesk.exe')) -or -not (Test-Path (Join-Path $webDist 'index.html'))) {
+    & (Join-Path $root 'scripts\build-desk.ps1')
+  }
+  if (Test-Path (Join-Path $deskOut 'PackLeaderDesk.exe')) {
+    $stageDesk = Join-Path $stage 'desk'
+    New-Item -ItemType Directory -Force -Path $stageDesk | Out-Null
+    foreach ($f in @('PackLeaderDesk.exe', 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'WebView2Loader.dll')) {
+      $srcFile = Join-Path $deskOut $f
+      if (Test-Path $srcFile) { Copy-Item $srcFile $stageDesk -Force }
+    }
+  }
+  if (Test-Path (Join-Path $webDist 'index.html')) {
+    $stageWeb = Join-Path $stage 'ui-web\dist'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $stageWeb) | Out-Null
+    Copy-Item $webDist $stageWeb -Recurse -Force
+  }
   # 清掉不该进包的东西：编辑器/调参留下的备份、map、隐藏文件
   Get-ChildItem $stage -Recurse -File -Force -Include '*.bak', '*.orig', '*.rej', '*.map', '*.log', '.DS_Store', 'Thumbs.db' |
     ForEach-Object { Write-Host ('  跳过 {0}' -f $_.FullName.Substring($stage.Length + 1)); Remove-Item $_.FullName -Force }

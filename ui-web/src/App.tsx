@@ -1,0 +1,608 @@
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import type { ClipboardEvent, DragEvent } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
+import {
+  hasBridge,
+  notifyWebReady,
+  onHostLine,
+  onShellMessage,
+  pasteImage,
+  pickFiles,
+  pickFolder,
+  reportPerf,
+  requestFile,
+  sendCmd,
+  sendFiles,
+} from './bridge'
+import { initialState, reducer } from './store'
+import type { HostEvent, Mode, SessionItem } from './types'
+import { TitleBar } from './components/TitleBar'
+import { Sidebar } from './components/Sidebar'
+import { IndexRail } from './components/IndexRail'
+import { TurnCard } from './components/TurnCard'
+import { LiveTurnCard } from './components/LiveTurnCard'
+import { Composer } from './components/Composer'
+import { ApprovalCard, QuestionCard } from './components/Cards'
+import { SettingsPanel } from './components/SettingsPanel'
+import type { SettingsSave } from './components/SettingsPanel'
+import { SessionDialog } from './components/SessionDialog'
+import { ContextCard, ModeMenu, ModelMenu } from './components/Menus'
+
+interface MenuState {
+  kind: 'model' | 'mode' | 'context'
+  rect: DOMRect
+}
+
+const fmt = (n: number): string => {
+  if (!n) return '0'
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
+  return String(n)
+}
+
+function ToastStack({ toasts, drop }: { toasts: { id: number; kind: 'info' | 'error'; text: string }[]; drop: (id: number) => void }) {
+  return (
+    <div className="toasts">
+      {toasts.map((t) => (
+        <ToastItem key={t.id} t={t} drop={drop} />
+      ))}
+    </div>
+  )
+}
+
+function ToastItem({ t, drop }: { t: { id: number; kind: string; text: string }; drop: (id: number) => void }) {
+  useEffect(() => {
+    const timer = window.setTimeout(() => drop(t.id), t.kind === 'error' ? 6000 : 3000)
+    return () => window.clearTimeout(timer)
+  }, [t.id, t.kind, drop])
+  return (
+    <div className={`toast ${t.kind}`} onClick={() => drop(t.id)}>
+      {t.text}
+    </div>
+  )
+}
+
+export default function App() {
+  const [state, dispatch] = useReducer(reducer, undefined, initialState)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [menu, setMenu] = useState<MenuState | null>(null)
+  const [fileUrls, setFileUrls] = useState<Record<string, string>>({})
+  const [preview, setPreview] = useState<string | null>(null)
+  const [sideW, setSideW] = useState(() => {
+    const v = Number(localStorage.getItem('pl.side.w'))
+    return Number.isFinite(v) && v >= 180 ? v : 252
+  })
+  const [, setTick] = useState(0)
+  const reqRef = useRef(0)
+  const requestedTurns = useRef(new Set<string>())
+  const lastSessionRef = useRef('')
+  const wasRunning = useRef(false)
+  const [activeIdx, setActiveIdx] = useState(0)
+
+  useEffect(() => {
+    const off = onHostLine((line) => {
+      let e: HostEvent
+      try {
+        e = JSON.parse(line) as HostEvent
+      } catch {
+        return
+      }
+      dispatch({ type: 'event', e })
+    })
+    const offShell = onShellMessage((m) => {
+      if (m.t === 'files' && Array.isArray(m.paths)) {
+        const paths = (m.paths as unknown[]).map(String).filter(Boolean)
+        if (paths.length) {
+          dispatch({ type: 'add-files', paths })
+          dispatch({ type: 'event', e: { type: 'notice', text: `已添加 ${paths.length} 个附件` } })
+        }
+      } else if (m.t === 'toast' && typeof m.text === 'string') {
+        dispatch({ type: 'event', e: { type: 'notice', text: m.text } })
+      } else if (m.t === 'folder' && typeof m.path === 'string') {
+        void sendCmd({ cmd: 'cwd', dir: m.path })
+      } else if (m.t === 'file-data' && typeof m.path === 'string' && typeof m.data === 'string') {
+        setFileUrls((prev) => ({ ...prev, [m.path as string]: `data:${String(m.mime)};base64,${String(m.data)}` }))
+      }
+    })
+    void sendCmd({ cmd: 'list-sessions' })
+    void sendCmd({ cmd: 'resync' })
+    window.setTimeout(notifyWebReady, 0)
+    return () => {
+      off()
+      offShell()
+    }
+  }, [])
+
+  // 运行采样：仅在运行中统计帧率与长帧，空闲时不跑 rAF（避免空转耗 CPU）
+  useEffect(() => {
+    if (!state.running) {
+      reportPerf(0, 0)
+      return
+    }
+    let raf = 0
+    let frames = 0
+    let jank = 0
+    let last = performance.now()
+    const tick = (t: number) => {
+      frames++
+      if (t - last > 50) jank++
+      last = t
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    const timer = window.setInterval(() => {
+      if (!document.hidden) reportPerf(Math.round(frames / 5), jank)
+      frames = 0
+      jank = 0
+    }, 5000)
+    return () => {
+      cancelAnimationFrame(raf)
+      window.clearInterval(timer)
+      reportPerf(0, 0)
+    }
+  }, [state.running])
+
+  // 运行中的读秒
+  useEffect(() => {
+    if (!state.running) return
+    const timer = window.setInterval(() => setTick((n) => n + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [state.running])
+
+  // 会话变化 / 一轮结束：拉轮索引（读模型）
+  useEffect(() => {
+    if (!state.sessionId) return
+    if (lastSessionRef.current !== state.sessionId) {
+      lastSessionRef.current = state.sessionId
+      requestedTurns.current.clear()
+      setActiveIdx(0)
+    }
+    void sendCmd({ cmd: 'history-index', session: state.sessionId, requestId: ++reqRef.current })
+  }, [state.sessionId, state.historyNonce])
+
+  useEffect(() => {
+    if (!state.resyncAt) return
+    void sendCmd({ cmd: 'resync' })
+    dispatch({ type: 'resync-sent' })
+  }, [state.resyncAt])
+
+  useEffect(() => {
+    if (wasRunning.current && !state.running) void sendCmd({ cmd: 'list-sessions' })
+    wasRunning.current = state.running
+  }, [state.running])
+
+  useEffect(() => {
+    if (state.bgEndedNonce > 0) void sendCmd({ cmd: 'list-sessions' })
+  }, [state.bgEndedNonce])
+
+  // 图片附件 & 工具截图：壳读成 base64 才能显示缩略图 / 大图
+  useEffect(() => {
+    for (const f of state.pendingFiles) {
+      if (/\.(png|jpe?g|gif|webp)$/i.test(f.name) && !fileUrls[f.path]) requestFile(f.path, f.path)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.pendingFiles])
+  useEffect(() => {
+    for (const t of state.live?.tools ?? []) {
+      for (const img of t.images ?? []) {
+        if (img.path && !fileUrls[img.path]) requestFile(img.path, img.path)
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.live?.tools])
+  useEffect(() => {
+    for (const events of Object.values(state.detail)) {
+      for (const ev of events) {
+        if (ev.kind !== 'tool/result' || !Array.isArray(ev.images)) continue
+        for (const img of ev.images as Array<{ path?: string }>) {
+          if (img.path && !fileUrls[img.path]) requestFile(img.path, img.path)
+        }
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.detail])
+  useEffect(() => {
+    if (preview && !fileUrls[preview]) requestFile(preview, preview)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preview])
+
+  const openSettings = useCallback(() => {
+    void sendCmd({ cmd: 'load-config' })
+    setSettingsOpen(true)
+  }, [])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (preview) { setPreview(null); return }
+      if (menu) { setMenu(null); return }
+      if (settingsOpen) { setSettingsOpen(false); return }
+      if (state.dialog) { dispatch({ type: 'close-dialog' }); return }
+      if (state.running) void sendCmd({ cmd: 'abort', session: state.sessionId })
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [preview, menu, settingsOpen, state.dialog, state.running, state.sessionId])
+
+  const items = useMemo(() => {
+    const list: Array<{ k: 'turn'; turn: number } | { k: 'live' }> = state.turns.map((t) => ({ k: 'turn' as const, turn: t.turn }))
+    if (state.live) list.push({ k: 'live' })
+    return list
+  }, [state.turns, state.live])
+
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const virt = useVirtualizer({
+    count: items.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 240,
+    overscan: 3,
+  })
+  const virtRef = useRef(virt)
+  virtRef.current = virt
+  const jumpTo = useCallback((i: number) => virtRef.current.scrollToIndex(i, { align: 'start' }), [])
+
+  const liveLen = (state.live?.text.length ?? 0) + (state.live?.reasoning.length ?? 0) + (state.live?.tools.length ?? 0) * 7
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el || !state.live) return
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 260
+    if (near) virtRef.current.scrollToIndex(items.length - 1, { align: 'end' })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveLen, items.length])
+
+  const pickSession = useCallback(
+    (id: string) => {
+      if (id === state.sessionId) return
+      dispatch({ type: 'reset-for-session' })
+      void sendCmd({ cmd: 'load-session', id })
+    },
+    [state.sessionId],
+  )
+  const newChat = useCallback(() => {
+    dispatch({ type: 'reset-for-session' })
+    void sendCmd({ cmd: 'new-session' })
+  }, [])
+
+  const sendText = useCallback(
+    (text: string) => {
+      const files = state.pendingFiles.map((f) => f.path)
+      const cmd = state.running ? 'insert' : 'task'
+      void sendCmd({ cmd, text, ...(files.length ? { files } : {}) })
+      if (files.length) dispatch({ type: 'clear-files' })
+    },
+    [state.running, state.pendingFiles],
+  )
+
+  const toggleTurn = useCallback(
+    (turn: number) => {
+      dispatch({ type: 'toggle-turn', turn })
+      if (!state.openTurns.includes(turn) && !state.detail[turn]) {
+        const key = `${state.sessionId}:${turn}`
+        if (!requestedTurns.current.has(key)) {
+          requestedTurns.current.add(key)
+          void sendCmd({ cmd: 'history-turn', session: state.sessionId, turn, requestId: ++reqRef.current })
+        }
+      }
+    },
+    [state.openTurns, state.detail, state.sessionId],
+  )
+
+  const openMenu = useCallback(
+    (kind: MenuState['kind'], rect: DOMRect) => {
+      setMenu({ kind, rect })
+      if (kind === 'model') {
+        const need = state.providers.some((p) => !(p.models?.length))
+        if (need || state.providers.length === 0) void sendCmd({ cmd: 'list-models', all: true })
+      }
+    },
+    [state.providers],
+  )
+
+  const saveSettings = useCallback((p: SettingsSave) => {
+    setSettingsOpen(false)
+    if (p.mode === 'add') {
+      void sendCmd({
+        cmd: 'provider-add',
+        name: p.name,
+        baseURL: p.baseURL,
+        apiKey: p.apiKey,
+        model: p.model,
+        vision: p.vision,
+        verify: p.verify,
+        logsDir: p.logsDir,
+      })
+    } else {
+      void sendCmd({
+        cmd: 'config-active',
+        id: p.id,
+        name: p.name,
+        baseURL: p.baseURL,
+        apiKey: p.apiKey,
+        model: p.model,
+        vision: p.vision,
+        verify: p.verify,
+        logsDir: p.logsDir,
+      })
+    }
+  }, [])
+
+  const onRenameDialog = useCallback((s: SessionItem) => dispatch({ type: 'open-dialog', kind: 'rename', session: s }), [])
+  const onGroupDialog = useCallback((s: SessionItem) => dispatch({ type: 'open-dialog', kind: 'group', session: s }), [])
+  const onUngroup = useCallback((s: SessionItem) => void sendCmd({ cmd: 'group-session', id: s.id, group: '' }), [])
+  const onMoveToGroup = useCallback((id: string, group: string) => void sendCmd({ cmd: 'group-session', id, group }), [])
+  const onDeleteDialog = useCallback((s: SessionItem) => dispatch({ type: 'open-dialog', kind: 'delete', session: s }), [])
+
+  const confirmDialog = useCallback(() => {
+    const d = state.dialog
+    if (!d) return
+    if (d.kind === 'rename') void sendCmd({ cmd: 'rename-session', id: d.session.id, title: d.value.trim() })
+    else if (d.kind === 'group') void sendCmd({ cmd: 'group-session', id: d.session.id, group: d.value.trim() })
+    else void sendCmd({ cmd: 'delete-session', id: d.session.id })
+    dispatch({ type: 'close-dialog' })
+  }, [state.dialog])
+
+  const onUndoMemory = useCallback((ids: string[]) => void sendCmd({ cmd: 'undo-memory', ids }), [])
+  const onStop = useCallback(() => void sendCmd({ cmd: 'abort', session: state.sessionId }), [state.sessionId])
+
+  const startSplit = (e: React.MouseEvent) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startW = sideW
+    let latestW = startW
+    const move = (ev: MouseEvent) => {
+      latestW = Math.max(180, Math.min(ev.clientX - startX + startW, Math.min(460, window.innerWidth - 420)))
+      setSideW(latestW)
+    }
+    const up = () => {
+      window.removeEventListener('mousemove', move)
+      localStorage.setItem('pl.side.w', String(latestW))
+    }
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', up, { once: true })
+  }
+
+  const acceptDropped = (list: FileList) => {
+    const files = Array.from(list)
+    if (!files.length) return
+    if (!sendFiles(files)) pickFiles()
+  }
+  const onDragOver = (e: DragEvent) => {
+    if (e.dataTransfer.types.includes('Files')) e.preventDefault()
+  }
+  const onDrop = (e: DragEvent) => {
+    if (!e.dataTransfer.files.length) return
+    e.preventDefault()
+    acceptDropped(e.dataTransfer.files)
+  }
+  const onPaste = (e: ClipboardEvent) => {
+    const files = Array.from(e.clipboardData?.files ?? [])
+    if (!files.length) return
+    e.preventDefault()
+    if (files.some((f) => f.type.startsWith('image/'))) pasteImage()
+    else if (!sendFiles(files)) pickFiles()
+  }
+
+  const runningTool = state.live ? [...state.live.tools].reverse().find((t) => t.status === 'run') : undefined
+  const verb = runningTool ? `执行 ${runningTool.name}` : state.live?.text ? '回答中' : '思考中'
+  const elapsed = state.live ? Math.max(0, Math.floor((state.live.startedAt ? Date.now() - state.live.startedAt : state.live.ms) / 1000)) : 0
+  const contextPct = state.contextWindow
+    ? `${Math.min(100, Math.round((state.usage.latestPrompt / state.contextWindow) * 100))}%`
+    : '—'
+  const usageText = state.usage.calls ? `↑${fmt(state.usage.latestPrompt)} ↓${fmt(state.usage.completion)}` : ''
+
+  if (!hasBridge()) {
+    return (
+      <div className="no-bridge">
+        <h2>没有连上 host</h2>
+        <p>这是桌面壳里的界面。开发时用 `npm run dev` 并加 `?bridge=ws://127.0.0.1:4399`。</p>
+      </div>
+    )
+  }
+
+  return (
+    <div className="app" onDragOver={onDragOver} onDrop={onDrop} onPaste={onPaste}>
+      <TitleBar title={state.title} connected={state.connected} onSettings={openSettings} />
+      <div className="body">
+        <Sidebar
+          sessions={state.sessions}
+          activeId={state.sessionId}
+          runningSession={state.runningSession}
+          onPick={pickSession}
+          onNew={newChat}
+          onRename={onRenameDialog}
+          onGroup={onGroupDialog}
+          onUngroup={onUngroup}
+          onMoveToGroup={onMoveToGroup}
+          onDelete={onDeleteDialog}
+          busy={state.running}
+          width={sideW}
+        />
+        <div
+          className="splitter"
+          onMouseDown={startSplit}
+          onDoubleClick={() => {
+            setSideW(252)
+            localStorage.setItem('pl.side.w', '252')
+          }}
+          title="拖动调整宽度（双击复位）"
+        />
+        <main className="main">
+          <div className="transcript">
+            <IndexRail turns={state.turns} active={activeIdx} onJump={jumpTo} />
+            <div
+              className="stream"
+              ref={scrollRef}
+              onScroll={() => {
+                const v = virtRef.current.getVirtualItems()
+                if (v.length) {
+                  const i = v[0]!.index
+                  setActiveIdx((prev) => (prev === i ? prev : i))
+                }
+              }}
+            >
+              {items.length === 0 && (
+                <div className="empty">
+                  <h2>开始对话</h2>
+                  <p>读文件、改代码、跑命令。每个写操作都会先问你。</p>
+                  {['这个项目的入口在哪里？', '帮我改掉 src 里的 bug', '把 README 里过时的部分更新一下'].map((s) => (
+                    <button key={s} onClick={() => sendText(s)}>
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div style={{ height: virt.getTotalSize(), position: 'relative' }}>
+                {virt.getVirtualItems().map((vi) => {
+                  const item = items[vi.index]!
+                  return (
+                    <div
+                      key={vi.key}
+                      data-index={vi.index}
+                      ref={virt.measureElement}
+                      className="vrow"
+                      style={{ transform: `translateY(${vi.start}px)` }}
+                    >
+                      {item.k === 'live' && state.live ? (
+                        <LiveTurnCard live={state.live} onUndoMemory={onUndoMemory} fileUrls={fileUrls} onPreview={setPreview} />
+                      ) : (
+                        (() => {
+                          const t = state.turns.find((x) => x.turn === (item as { turn: number }).turn)
+                          if (!t) return null
+                          return (
+                            <TurnCard
+                              t={t}
+                              open={state.openTurns.includes(t.turn)}
+                              events={state.detail[t.turn]}
+                              loading={state.openTurns.includes(t.turn) && !state.detail[t.turn]}
+                              onToggle={toggleTurn}
+                              fileUrls={fileUrls}
+                              onPreview={setPreview}
+                            />
+                          )
+                        })()
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="think-strip-wrap">
+            {state.running && state.live && (
+              <div className="think-strip">
+                <span className="think-strip-icon">✦</span>
+                <span className="think-strip-text">
+                  {verb} · 用时 {elapsed} 秒
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="dock">
+            {state.approval && (
+              <ApprovalCard
+                a={state.approval}
+                onDecide={(decision) => {
+                  void sendCmd({ cmd: 'approve', reqId: state.approval!.reqId, decision })
+                  dispatch({ type: 'clear-approval' })
+                }}
+              />
+            )}
+            {state.question && (
+              <QuestionCard
+                q={state.question}
+                onAnswer={(value) => {
+                  void sendCmd({ cmd: 'answer', reqId: state.question!.reqId, value })
+                  dispatch({ type: 'clear-question' })
+                }}
+              />
+            )}
+            <Composer
+              running={state.running}
+              mode={state.mode}
+              onMode={(rect) => openMenu('mode', rect)}
+              onSend={sendText}
+              onStop={onStop}
+              model={state.model}
+              onModel={(rect) => openMenu('model', rect)}
+              onSettings={openSettings}
+              files={state.pendingFiles}
+              fileUrls={fileUrls}
+              onAttach={pickFiles}
+              onRemoveFile={(path) => dispatch({ type: 'remove-file', path })}
+              onPreview={setPreview}
+              cwd={state.cwd}
+              onPickFolder={pickFolder}
+              contextLabel={contextPct}
+              onContext={(rect) => openMenu('context', rect)}
+              usageText={usageText}
+            />
+          </div>
+        </main>
+      </div>
+
+      {menu?.kind === 'model' && (
+        <ModelMenu
+          anchor={{ rect: menu.rect }}
+          providers={state.providers}
+          activeProvider={state.activeProvider}
+          model={state.model}
+          onPick={(providerId, m) => void sendCmd({ cmd: 'use-model', providerId, model: m })}
+          onSettings={openSettings}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {menu?.kind === 'mode' && (
+        <ModeMenu
+          anchor={{ rect: menu.rect }}
+          mode={state.mode}
+          onPick={(m: Mode) => void sendCmd({ cmd: 'mode', mode: m })}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {menu?.kind === 'context' && (
+        <ContextCard anchor={{ rect: menu.rect }} usage={state.usage} contextWindow={state.contextWindow} onClose={() => setMenu(null)} />
+      )}
+
+      {settingsOpen && (
+        <SettingsPanel
+          providers={state.providers}
+          activeProvider={state.activeProvider}
+          models={state.models}
+          modelsOwner={state.modelsOwner}
+          verify={state.verify}
+          vision={state.vision}
+          logsDir={state.logsDir}
+          onSave={saveSettings}
+          onSelect={(id) => void sendCmd({ cmd: 'provider-use', id })}
+          onRemove={(id) => void sendCmd({ cmd: 'provider-remove', id })}
+          onNeedModels={(req) =>
+            void sendCmd({
+              cmd: 'list-models',
+              ...(req.providerId ? { providerId: req.providerId } : {}),
+              ...(req.baseURL ? { baseURL: req.baseURL } : {}),
+              ...(req.apiKey ? { apiKey: req.apiKey } : {}),
+            })
+          }
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      {state.dialog && (
+        <SessionDialog
+          d={state.dialog}
+          onValue={(value) => dispatch({ type: 'dialog-value', value })}
+          onConfirm={confirmDialog}
+          onClose={() => dispatch({ type: 'close-dialog' })}
+        />
+      )}
+      {preview && fileUrls[preview] && (
+        <div className="img-preview" onClick={() => setPreview(null)}>
+          <img src={fileUrls[preview]} alt={preview} onClick={(e) => e.stopPropagation()} />
+        </div>
+      )}
+
+      <ToastStack toasts={state.toasts} drop={(id) => dispatch({ type: 'drop-toast', id })} />
+    </div>
+  )
+}

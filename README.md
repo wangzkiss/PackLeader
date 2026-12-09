@@ -10,7 +10,7 @@ npm run demo               # 离线 demo，不需要 API Key
 ```
 
 - 命令行：单次执行 / 交互模式 / 审计 / 撤销 / 会话列表
-- 桌面窗口：`pl gui`，原生 WPF 窗口（.NET Framework 4.8 + Windows PowerShell 5.1，系统自带），不是 Electron、没有 web 服务和端口
+- 桌面窗口：`pl gui`，WebView2 + React（C# 壳，系统自带 WebView2 运行时），没有 web 服务、不监听端口；旧 WPF/PowerShell 界面保留为 `pl gui --ps`
 - 23 个工具，含跨会话记忆（`remember`，按工作目录分文件，界面上可撤销）和截图验证（`screenshot` / `view_image`）
 - 安装包：684 KB 自解压 exe + 216 KB 便携版，不含 Node 运行时
 
@@ -76,6 +76,25 @@ turn → step → tool batch，事件全量落盘，`--max-steps` 保护；步�
 - **怎么看**：`pl perf`（默认最近 3 次启动）打印启动分解、卡顿/帧率/队列、每轮首字、慢工具和规则化建议；`--runs N` 看更多次，`--dir` 换目录。建议只报「量确实超了」的项，并指向具体那一段（比如「启动到窗口 1.24s（PS 进程 165ms · WPF 载入 230ms）」），不写「建议优化性能」这种空话。
 
 ### 桌面窗口（`pl gui`）
+
+新壳是 **C#（.NET Framework 4.8）+ WebView2 + React**：窗口进程只做三件事——开 WebView2、把 `ui-web/dist` 挂成虚拟站点、转发 host 的 NDJSON。没有 9501 行 PowerShell 要解释，实测冷启动到界面可用约 0.4s（旧壳 1.25–1.68s）。
+
+界面按原 WPF 版一比一移植：自绘无边框标题栏（logo / 会话标题胶囊 / 设置 / 最小化 / 最大化 / 关闭）、252px 可拖左栏、用户右侧蓝色气泡、轮时间线（状态行 + 思考条 + 工具聚合卡 + 步骤条 + 结论 + 自动验证 + 截图缩略图）、执行方案卡、提问索引条（悬停预览）、底部模型/权限/上下文菜单、设置面板（多供应商 / 拉取模型 / 看图 / 验证命令 / 日志目录）、附件缩略图与大图预览、代码块复制、会话拖拽移组与后台运行态提示。窗口拖动用 WebView2 的 NonClientRegion，缩放边由壳的 6px 边距处理。
+
+```bash
+npm run desk          # 构建 ui-web 并编译壳 → build/out/PackLeaderDesk.exe
+npm run web           # 前端 dev server（改样式/交互时用）
+node ui-web/scripts/bridge.mjs --session <id>   # dev 时把浏览器接到 host
+```
+
+- 界面通过 `history-index` 只拿「每轮摘要」，点开某一轮才用 `history-turn` 取事件正文；数据来自 `state.sqlite` 读模型（可重建），不再回放整份 JSONL。
+- host 的每条事件带单调 `seq`；界面发现断档会发 `resync` 重新对齐。流式正文在 host 侧按 40ms 合批，IPC 行数降一个数量级。
+- 附件：`＋ 附件`（系统文件框）、拖文件入窗、`Ctrl+V` 贴图；路径由壳拿（WebView2 的 `AdditionalObjects`），界面不碰文件系统。
+- 会话：右键或 `⋯` 支持重命名 / 移到分组 / 取消分组 / 删除，也支持把会话直接拖到分组头上移组；左侧提问索引条一轮一根刻度，点击跳转；记忆卡片可「撤销」。
+- 列表与历史卡片做了 memo：流式增量只重画当前轮，不带着会话列表和已完成轮一起重渲染；空闲时不跑 rAF 轮询，空转 CPU 接近 0%。
+- 旧界面仍在，`pl gui --ps` 随时可回退。
+
+### 旧界面（WPF / PowerShell，`pl gui --ps`）
 - 左侧会话列表：分组（右键重命名 / 移到分组 / 取消分组 / 删除）、悬停露出垃圾桶图标删除（深色界面上 `×` 太像关窗口，所以换掉了）、当前会话删掉会自动新建一个
 - 消息流 + Markdown 渲染、代码块卡片（右键复制 / 复制整段对话）、工具行 `⚙ read src/host.ts ✓ 1ms`
 - 一轮的「思考 + 工具」画成时间线：顶部状态行、可折叠的思考摘要卡、按工具名聚合的折叠组，点某一行看这次的入参和结果

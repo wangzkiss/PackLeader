@@ -37,15 +37,28 @@ export interface OpenAiConfig {
  */
 export const LLM_DEFAULT_TIMEOUTS = { firstByteMs: 120_000, idleMs: 180_000, timeoutMs: 900_000 }
 
-/** 请求层错误：retryable 决定外层要不要退避重试 */
+/** 请求层错误：retryable 决定外层要不要退避重试，code 标识上下文溢出等可恢复类别 */
 export class LlmError extends Error {
   readonly retryable: boolean
+  readonly status?: number
+  readonly code?: 'context-overflow'
 
-  constructor(message: string, retryable: boolean) {
+  constructor(message: string, retryable: boolean, opts?: { status?: number; code?: 'context-overflow' }) {
     super(message)
     this.name = 'LlmError'
     this.retryable = retryable
+    this.status = opts?.status
+    this.code = opts?.code
   }
+}
+
+/** 识别主流 OpenAI 兼容端点（OpenAI / DeepSeek / Anthropic 网关 / vLLM / Ollama）的上下文超长报错 */
+export function isContextOverflowError(status: number, detail: string): boolean {
+  if (status === 413) return true
+  if (status !== 400 && status !== 422) return false
+  return /context[_\s-]?length|maximum context|max(?:imum)?\s+tokens?|too\s+many\s+tokens|prompt\s+is\s+too\s+long|exceeds?\s+(?:the\s+)?(?:model'?s?\s+)?(?:context|token|maximum)|input\s+is\s+too\s+long|reduce\s+the\s+length\s+of\s+the\s+messages|上下文.*超|长度.*超限/i.test(
+    detail,
+  )
 }
 
 /** 退避：1 → base，2 → 3×base，3 → 9×base……封顶 30s */
@@ -288,7 +301,11 @@ export class OpenAiClient {
       const detail = await res.text().catch(() => '')
       cleanup()
       const retryable = res.status === 429 || res.status >= 500
-      throw new LlmError(`LLM ${res.status} ${res.statusText}${detail ? `: ${detail.slice(0, 500)}` : ''}`, retryable)
+      const code = isContextOverflowError(res.status, detail) ? 'context-overflow' : undefined
+      throw new LlmError(`LLM ${res.status} ${res.statusText}${detail ? `: ${detail.slice(0, 500)}` : ''}`, retryable, {
+        status: res.status,
+        code,
+      })
     }
 
     let text = ''

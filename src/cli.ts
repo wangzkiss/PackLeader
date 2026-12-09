@@ -641,7 +641,40 @@ async function main(): Promise<void> {
       if (!line) continue
       if (line === '/exit' || line === '/quit') break
       if (line === '/help') {
-        process.stdout.write(dim('命令：/exit /undo /sessions /help\n直接输入即对话。\n'))
+        process.stdout.write(dim('命令：/compact /undo /cost /mode <read-only|guarded|full> /model <name> /sessions /exit /help\n直接输入即对话。\n'))
+        continue
+      }
+      if (line === '/compact') {
+        try {
+          const r = await agent.compactNow('manual')
+          if (!r) process.stdout.write(dim('当前对话还很短，不需要压缩\n'))
+          else process.stdout.write(`${green('已压缩')} 覆盖 ${r.coveredTurns} 轮（${r.beforeChars} → ${r.afterChars} 字符）\n`)
+        } catch (e) {
+          process.stderr.write(`${red('压缩失败')} ${(e as Error).message}\n`)
+        }
+        continue
+      }
+      if (line === '/cost') {
+        const c = audit.cost()
+        process.stdout.write(`${bold('累计')}  ${c.calls} 次调用  prompt ${c.prompt}  completion ${c.completion}  cache_read ${c.cacheRead}\n`)
+        continue
+      }
+      if (line.startsWith('/mode ')) {
+        const m = line.slice(6).trim() as Mode
+        if (['read-only', 'guarded', 'full'].includes(m)) {
+          policy.setMode(m)
+          process.stdout.write(`${green('模式已切换')} ${m}\n`)
+        } else {
+          process.stdout.write(`${yellow('可选模式')} read-only | guarded | full\n`)
+        }
+        continue
+      }
+      if (line.startsWith('/model ')) {
+        const m = line.slice(7).trim()
+        if (m) {
+          llm.cfg.model = m
+          process.stdout.write(`${green('模型已切换')} ${m}\n`)
+        }
         continue
       }
       if (line === '/undo') {

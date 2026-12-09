@@ -86,6 +86,16 @@ export interface SessionRow {
   visible: boolean
 }
 
+export interface SearchHit {
+  id: string
+  title: string
+  group: string
+  updatedAt: number
+  turns: number
+  snippet: string
+  matchedTurn?: number
+}
+
 /** 一轮事件在数组里的区间：[from, to) */
 interface TurnSpan {
   turn: number
@@ -177,6 +187,7 @@ const summaryOf = (events: SessionEvent[], span: TurnSpan): TurnSummary => {
 export class ReadModel {
   private readonly db: DatabaseSync
   private readonly stmts = new Map<string, ReturnType<DatabaseSync['prepare']>>()
+  private readonly hasFts: boolean
 
   private constructor(db: DatabaseSync) {
     this.db = db
@@ -184,6 +195,24 @@ export class ReadModel {
     // 老库补列：投影随时可重建，这里只做最小升级
     try { db.exec("ALTER TABLE turns ADD COLUMN todo_json TEXT NOT NULL DEFAULT '[]'") } catch { /* 已经是新表 */ }
     try { db.exec("ALTER TABLE turns ADD COLUMN user_files_json TEXT NOT NULL DEFAULT '[]'") } catch { /* 已经是新表 */ }
+    // 全文检索表（FTS5 trigram 支持中英文子串）；老库升级时自动从 turns 回填
+    let ftsOk = false
+    try {
+      db.exec(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS turns_fts USING fts5(session_id UNINDEXED, turn UNINDEXED, user_text, final_text, tokenize='trigram')",
+      )
+      ftsOk = true
+      const ftsCount = (db.prepare('SELECT COUNT(*) AS c FROM turns_fts').get() as { c: number } | undefined)?.c ?? 0
+      if (ftsCount === 0) {
+        const turnsCount = (db.prepare('SELECT COUNT(*) AS c FROM turns').get() as { c: number } | undefined)?.c ?? 0
+        if (turnsCount > 0) {
+          db.exec('INSERT INTO turns_fts(session_id, turn, user_text, final_text) SELECT session_id, turn, user_text, final_text FROM turns')
+        }
+      }
+    } catch {
+      ftsOk = false
+    }
+    this.hasFts = ftsOk
   }
 
   static open(dataDir: string): ReadModel | null {
@@ -238,6 +267,7 @@ export class ReadModel {
       this.db.exec('BEGIN')
       this.stmt('DELETE FROM events WHERE session_id=?').run(id)
       this.stmt('DELETE FROM turns WHERE session_id=?').run(id)
+      if (this.hasFts) this.stmt('DELETE FROM turns_fts WHERE session_id=?').run(id)
       this.stmt('DELETE FROM sessions WHERE id=?').run(id)
       this.db.exec('COMMIT')
     } catch {
@@ -309,6 +339,12 @@ export class ReadModel {
         t.startedAt, t.endedAt, t.ms, t.steps, t.toolCount, JSON.stringify(t.tools), JSON.stringify(t.todo),
         JSON.stringify(t.files ?? []),
       )
+      if (this.hasFts) {
+        this.stmt('DELETE FROM turns_fts WHERE session_id=? AND turn=?').run(sessionId, t.turn)
+        this.stmt('INSERT INTO turns_fts(session_id, turn, user_text, final_text) VALUES(?, ?, ?, ?)').run(
+          sessionId, t.turn, t.userText, t.finalText,
+        )
+      }
     } catch {
       /* ignore */
     }
@@ -423,6 +459,100 @@ export class ReadModel {
         'SELECT payload FROM events WHERE session_id=? AND seq>=? AND seq<=? ORDER BY seq',
       ).all(sessionId, t.start_seq, t.end_seq) as Array<{ payload: string }>
       return rows.map((r) => r.payload)
+    } catch {
+      return []
+    }
+  }
+
+  /** 跨会话全文搜索：优先走 FTS5 trigram（≥3 字符），短词或不支持 FTS5 时退回 LIKE */
+  searchSessions(query: string, limit = 30): SearchHit[] {
+    const q = query.trim()
+    if (!q) return []
+    const lower = q.toLowerCase()
+    const makeSnippet = (userText: string, finalText: string): string => {
+      const pick = (src: string): string => {
+        const flat = src.replace(/\s+/g, ' ').trim()
+        if (!flat) return ''
+        const idx = flat.toLowerCase().indexOf(lower)
+        if (idx < 0) return ''
+        const start = Math.max(0, idx - 24)
+        const end = Math.min(flat.length, idx + q.length + 56)
+        return `${start > 0 ? '…' : ''}${flat.slice(start, end)}${end < flat.length ? '…' : ''}`
+      }
+      return pick(userText) || pick(finalText) || userText.replace(/\s+/g, ' ').trim().slice(0, 80)
+    }
+    const bySession = new Map<string, SearchHit>()
+    try {
+      // 1) 标题/分组匹配
+      const like = `%${q}%`
+      const titleRows = this.stmt(
+        `SELECT id, title, group_name, updated_at, turns
+         FROM sessions
+         WHERE visible != 0 AND (title LIKE ? OR group_name LIKE ?)
+         ORDER BY updated_at DESC LIMIT ?`,
+      ).all(like, like, limit) as Array<Record<string, unknown>>
+      for (const r of titleRows) {
+        const id = String(r.id)
+        bySession.set(id, {
+          id,
+          title: String(r.title ?? ''),
+          group: String(r.group_name ?? ''),
+          updatedAt: Number(r.updated_at ?? 0),
+          turns: Number(r.turns ?? 0),
+          snippet: '',
+        })
+      }
+
+      // 2) 对话正文匹配（FTS5 trigram 要求查询词 ≥3 个字符；短词走 LIKE）
+      let turnRows: Array<Record<string, unknown>> = []
+      if (this.hasFts && [...q].length >= 3) {
+        try {
+          const escaped = `"${q.replace(/"/g, '""')}"`
+          turnRows = this.stmt(
+            `SELECT s.id, s.title, s.group_name, s.updated_at, s.turns,
+                    f.turn, f.user_text, f.final_text
+             FROM turns_fts f
+             JOIN sessions s ON s.id = f.session_id
+             WHERE turns_fts MATCH ? AND s.visible != 0
+             ORDER BY s.updated_at DESC, f.turn DESC
+             LIMIT ?`,
+          ).all(escaped, limit * 3) as Array<Record<string, unknown>>
+        } catch {
+          turnRows = []
+        }
+      }
+      if (!turnRows.length) {
+        turnRows = this.stmt(
+          `SELECT s.id, s.title, s.group_name, s.updated_at, s.turns,
+                  t.turn, t.user_text, t.final_text
+           FROM turns t
+           JOIN sessions s ON s.id = t.session_id
+           WHERE s.visible != 0 AND (t.user_text LIKE ? OR t.final_text LIKE ?)
+           ORDER BY s.updated_at DESC, t.turn DESC
+           LIMIT ?`,
+        ).all(like, like, limit * 3) as Array<Record<string, unknown>>
+      }
+      for (const r of turnRows) {
+        const id = String(r.id)
+        const snippet = makeSnippet(String(r.user_text ?? ''), String(r.final_text ?? ''))
+        const matchedTurn = Number(r.turn)
+        const existing = bySession.get(id)
+        if (!existing) {
+          bySession.set(id, {
+            id,
+            title: String(r.title ?? ''),
+            group: String(r.group_name ?? ''),
+            updatedAt: Number(r.updated_at ?? 0),
+            turns: Number(r.turns ?? 0),
+            snippet,
+            matchedTurn,
+          })
+        } else if (!existing.snippet && snippet) {
+          existing.snippet = snippet
+          existing.matchedTurn = matchedTurn
+        }
+      }
+      return [...bySession.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit)
     } catch {
       return []
     }

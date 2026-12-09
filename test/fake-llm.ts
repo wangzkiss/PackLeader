@@ -18,6 +18,7 @@ export interface ScriptStep {
   reasoning?: string
   toolCalls?: ScriptToolCall[]
   usage?: { prompt: number; completion: number; cacheRead?: number }
+  error?: { status: number; body: string }
 }
 
 export interface FakeLlm {
@@ -46,6 +47,10 @@ export async function startFakeLlm(steps: ScriptStep[]): Promise<FakeLlm> {
     headers.push({ ...req.headers })
 
     const step = queue.shift() ?? { text: '（脚本已用尽）' }
+    if (step.error) {
+      res.writeHead(step.error.status, { 'content-type': 'application/json' }).end(step.error.body)
+      return
+    }
     res.writeHead(200, {
       'content-type': 'text/event-stream',
       'cache-control': 'no-cache',

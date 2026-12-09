@@ -7,6 +7,7 @@ import type {
   Provider,
   Question,
   RawEvent,
+  SearchHit,
   SessionItem,
   SessionTurn,
   TodoItem,
@@ -58,6 +59,8 @@ export interface State {
   runningStep: number
   sessions: SessionItem[]
   sessionsLoaded: boolean
+  searchQuery: string
+  searchHits: SearchHit[] | null
   turns: SessionTurn[]
   live: LiveTurn | null
   approval: Approval | null
@@ -115,6 +118,8 @@ export const initialState = (): State => ({
   runningStep: 0,
   sessions: [],
   sessionsLoaded: false,
+  searchQuery: '',
+  searchHits: null,
   turns: [],
   live: null,
   approval: null,
@@ -152,6 +157,7 @@ export type Action =
   | { type: 'open-dialog'; kind: DialogState['kind']; session: SessionItem }
   | { type: 'dialog-value'; value: string }
   | { type: 'close-dialog' }
+  | { type: 'set-search'; query: string }
   | { type: 'resync-sent' }
 
 let toastId = 0
@@ -274,6 +280,12 @@ const applyEvent = (s: State, e: HostEvent): State => {
         sessionsLoaded: true,
         title: mine ? mine.title || '新对话' : s.title,
       }
+    }
+    case 'search-results': {
+      const query = String(e.query ?? '')
+      if (query !== s.searchQuery.trim()) return next
+      const items = (Array.isArray(e.items) ? e.items : []) as SearchHit[]
+      return { ...next, searchHits: items }
     }
     case 'history-index': {
       if (e.session && s.sessionId && e.session !== s.sessionId) return next
@@ -583,6 +595,8 @@ export function reducer(s: State, a: Action): State {
       return s.dialog ? { ...s, dialog: { ...s.dialog, value: a.value } } : s
     case 'close-dialog':
       return { ...s, dialog: null }
+    case 'set-search':
+      return { ...s, searchQuery: a.query, searchHits: a.query.trim() ? s.searchHits : null }
     case 'toggle-turn':
       return {
         ...s,

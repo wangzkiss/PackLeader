@@ -29,11 +29,12 @@ async function setup(
     mode: opts.mode ?? 'guarded',
     version: '0.1.0',
   })
+  const policy = new Policy(root, opts.mode ?? 'guarded')
   const agent = new Agent({
     session,
     llm: new OpenAiClient({ baseURL: llmServer.url, apiKey: 'sk-test', model: 'test-model' }),
     tools: createDefaultTools({ root }),
-    policy: new Policy(root, opts.mode ?? 'guarded'),
+    policy,
     broker: new ApprovalBroker(opts.approval ?? 'allow'),
     checkpoints: new Checkpoints(join(dataDir, 'ckpt')),
     audit,
@@ -44,7 +45,7 @@ async function setup(
     audit.close()
     await llmServer.close()
   }
-  return { root, dataDir, agent, audit, session, llmServer, close }
+  return { root, dataDir, agent, audit, policy, session, llmServer, close }
 }
 
 test('e2e: 模型调用工具 → 结果入历史 → 最终答复', async () => {
@@ -337,6 +338,66 @@ test('e2e: 系统提示要求思考过程用中文', async () => {
     const sys = s.llmServer.requests[0]!.messages.find((m: Record<string, any>) => m.role === 'system')
     assert.ok(sys, '请求里要有 system 消息')
     assert.match(String(sys.content), /思考过程一律用中文/)
+  } finally {
+    await s.close()
+  }
+})
+
+
+test('e2e: 缓存安全的运行时上下文（切权限档不改动 system 前缀，只在尾部追加快照）', async () => {
+  const s = await setup([{ text: '第一轮答复' }, { text: '第二轮答复' }])
+  try {
+    await s.agent.runTurn('第一问')
+    const sys1 = s.llmServer.requests[0]!.messages.find((m: Record<string, any>) => m.role === 'system')
+    s.policy.setMode('full')
+    await s.agent.runTurn('第二问')
+    const sys2 = s.llmServer.requests[1]!.messages.find((m: Record<string, any>) => m.role === 'system')
+    assert.equal(sys1.content, sys2.content, '切换权限档不应改写 system 前缀，避免破坏 Prompt Cache')
+    const snapshots = s.session.events.filter((e) => e.kind === 'context/snapshot')
+    assert.equal(snapshots.length, 2, '模式变更后应追加一条新的 context/snapshot')
+  } finally {
+    await s.close()
+  }
+})
+
+test('e2e: 连续 3 次重复调用触发建议性护栏提醒', async () => {
+  const s = await setup(
+    [
+      { toolCalls: [{ name: 'read', args: { path: 'a.txt' } }] },
+      { toolCalls: [{ name: 'read', args: { path: 'a.txt' } }] },
+      { toolCalls: [{ name: 'read', args: { path: 'a.txt' } }] },
+      { text: '换方法结束了' },
+    ],
+    { mode: 'read-only' },
+  )
+  try {
+    await s.agent.runTurn('连读三次')
+    const results = s.session.events.filter((e) => e.kind === 'tool/result') as Array<{ content?: string }>
+    assert.equal(results.length, 3)
+    assert.match(String(results[2]!.content), /护栏提醒.*连续 3 次/)
+  } finally {
+    await s.close()
+  }
+})
+
+test('e2e: 服务端报 400 上下文溢出时自动压缩历史并重试成功', async () => {
+  const s = await setup([
+    { text: '第一轮完成' },
+    { text: '第二轮完成' },
+    { error: { status: 400, body: '{"error":{"message":"This model maximum context length is 128000 tokens"}}' } },
+    { text: '早期两轮完成了前期检查。' },
+    { text: '压缩后重试成功' },
+  ])
+  try {
+    await s.agent.runTurn('一')
+    await s.agent.runTurn('二')
+    const r = await s.agent.runTurn('三')
+    assert.equal(r.reason, 'done')
+    assert.equal(r.text, '压缩后重试成功')
+    assert.ok(
+      s.session.events.some((e) => e.kind === 'compaction/summary' && e.mode === 'overflow'),
+      '溢出恢复应落一条 mode=overflow 的 compaction/summary',
+    )
   } finally {
     await s.close()
   }

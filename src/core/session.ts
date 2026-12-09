@@ -29,6 +29,10 @@ export interface SessionMeta {
   group?: string
   /** 这个会话的工作目录：切会话时工具根跟着它走（缺省 = 启动时的工作目录） */
   cwd?: string
+  /** 分叉来源会话 id（从历史轮次 fork 时记录） */
+  parentSession?: string
+  /** 从来源会话的第几轮分叉 */
+  forkedFromTurn?: number
 }
 
 /** id 会直接拼进路径，所有对外接 id 的入口都得先过这道 */
@@ -363,6 +367,58 @@ export class Session {
   }
 
   /**
+   * 从已有会话的指定轮次（含该轮完整事件）分叉出一个新会话。
+   * 省略 upToTurn 时复制整个会话；原会话日志完全不动。
+   */
+  static async fork(dataDir: string, sourceId: string, upToTurn?: number): Promise<Session> {
+    assertSessionId(sourceId)
+    const src = await Session.open(dataDir, sourceId)
+    let cut = src.events.length
+    if (typeof upToTurn === 'number' && upToTurn > 0) {
+      const startIdx = src.events.findIndex((e) => e.kind === 'turn/start' && e.turn === upToTurn)
+      if (startIdx >= 0) {
+        cut = src.events.length
+        for (let i = startIdx + 1; i < src.events.length; i++) {
+          if (src.events[i]!.kind === 'turn/start') {
+            cut = i
+            break
+          }
+        }
+      }
+    }
+    const newId = newSessionId()
+    const dir = join(dataDir, 'sessions', newId)
+    await mkdir(dir, { recursive: true })
+    const prefix = src.events.slice(0, cut)
+    const copied: SessionEvent[] = []
+    let seq = 0
+    for (const ev of prefix) {
+      seq++
+      if (ev.kind === 'session/start') {
+        copied.push({ ...ev, seq, id: newId })
+      } else {
+        copied.push({ ...ev, seq })
+      }
+    }
+    const rawTitle = src.title()
+    const suffix = typeof upToTurn === 'number' && upToTurn > 0 ? ` (第${upToTurn}轮分支)` : ' (分支)'
+    const nextMeta: SessionMeta = {
+      ...(src.meta.cwd ? { cwd: src.meta.cwd } : {}),
+      ...(src.meta.group ? { group: src.meta.group } : {}),
+      title: rawTitle.endsWith('分支)') ? rawTitle : `${rawTitle}${suffix}`,
+      parentSession: sourceId,
+      ...(typeof upToTurn === 'number' && upToTurn > 0 ? { forkedFromTurn: upToTurn } : {}),
+    }
+    const file = join(dir, 'session.jsonl')
+    const body = copied.map((e) => JSON.stringify(e)).join('\n')
+    await writeFile(file, body ? `${body}\n` : '', 'utf8')
+    await writeFile(join(dir, 'meta.json'), `${JSON.stringify(nextMeta, null, 2)}\n`, 'utf8')
+    const forked = new Session(newId, dir, copied, nextMeta)
+    await forked.saveIndex()
+    return forked
+  }
+
+  /**
    * 改标题 / 分组：写 sessions/<id>/meta.json。
    * 没传的字段保持原样；传空串表示清掉（回到自动标题 / 未分组）。
    */
@@ -537,6 +593,26 @@ export class Session {
    */
   deriveMessages(opts: { vision?: boolean } = {}): LlmMessage[] {
     const out: LlmMessage[] = []
+    // 查找最新的持久化压缩检查点：覆盖 seq <= throughSeq 的早期事件
+    let lastSummary: Extract<SessionEvent, { kind: 'compaction/summary' }> | undefined
+    let lastSnapshotBeforeSummary: Extract<SessionEvent, { kind: 'context/snapshot' }> | undefined
+    let hasSnapshotAfterSummary = false
+    for (const e of this.events) {
+      if (e.kind === 'compaction/summary') lastSummary = e
+    }
+    if (lastSummary) {
+      for (const e of this.events) {
+        if (e.kind !== 'context/snapshot') continue
+        if (e.seq <= lastSummary.throughSeq) lastSnapshotBeforeSummary = e
+        else hasSnapshotAfterSummary = true
+      }
+      if (lastSnapshotBeforeSummary && !hasSnapshotAfterSummary) {
+        out.push({ role: 'user', content: lastSnapshotBeforeSummary.text })
+      }
+      const turnsLabel = lastSummary.coveredTurns > 0 ? `（覆盖前 ${lastSummary.coveredTurns} 轮）` : ''
+      out.push({ role: 'user', content: `[早期对话摘要${turnsLabel}]\n${lastSummary.summary}` })
+    }
+    const minSeq = lastSummary ? lastSummary.throughSeq : 0
     const pendingPaths: string[] = []
     const pendingImages: ImagePart[] = []
     const flushShots = (): void => {
@@ -550,6 +626,8 @@ export class Session {
       })
     }
     for (const e of this.events) {
+      if (e.seq <= minSeq) continue
+      if (e.kind === 'compaction/summary') continue
       if (e.kind === 'tool/result') {
         out.push({
           role: 'tool',
@@ -568,7 +646,9 @@ export class Session {
       } else {
         // 一批 tool/result 到此结束，截图可以补上了
         flushShots()
-        if (e.kind === 'user/message') {
+        if (e.kind === 'context/snapshot') {
+          out.push({ role: 'user', content: e.text })
+        } else if (e.kind === 'user/message') {
           // 图片存在 attachment 目录里，请求前才读成 base64：日志里不存二进制
           const images = (e.files ?? [])
             .filter((f) => f.mime.startsWith('image/'))

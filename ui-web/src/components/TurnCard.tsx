@@ -186,6 +186,7 @@ function TurnCardView({
   events,
   loading,
   onToggle,
+  onFork,
   fileUrls,
   onPreview,
 }: {
@@ -194,6 +195,7 @@ function TurnCardView({
   events?: RawEvent[]
   loading: boolean
   onToggle: (turn: number) => void
+  onFork?: (turn: number) => void
   fileUrls?: Record<string, string>
   onPreview?: (path: string) => void
 }) {
@@ -212,24 +214,35 @@ function TurnCardView({
   return (
     <div className="turn">
       <UserBubble text={t.userText} files={t.files} />
-      <button className="turn-head" onClick={() => onToggle(t.turn)}>
-        <span className="turn-status-line">
-          <span className={`turn-dot ${t.status}`} />
-          <span className="turn-verb">{statusText(t.status)}</span>
-          <span className="turn-clock">{mmss(t.ms)}</span>
-        </span>
-        <span className="turn-sum-line">
-          <span className="turn-sum-left">
-            {open ? '▾' : '▸'} {t.toolCount} 次工具调用
-            {totalMs > 0 ? ` · 共 ${(totalMs / 1000).toFixed(1)}s` : ''}
-            {steps > 0 ? ` · ${steps} 步` : ''}
+      <div className="turn-head-row">
+        <button className="turn-head" onClick={() => onToggle(t.turn)}>
+          <span className="turn-status-line">
+            <span className={`turn-dot ${t.status}`} />
+            <span className="turn-verb">{statusText(t.status)}</span>
+            <span className="turn-clock">{mmss(t.ms)}</span>
           </span>
-          <span className="turn-sum-right">
-            {sum}
-            {failed > 0 && <span className="fail"> · {failed} 失败</span>}
+          <span className="turn-sum-line">
+            <span className="turn-sum-left">
+              {open ? '▾' : '▸'} {t.toolCount} 次工具调用
+              {totalMs > 0 ? ` · 共 ${(totalMs / 1000).toFixed(1)}s` : ''}
+              {steps > 0 ? ` · ${steps} 步` : ''}
+            </span>
+            <span className="turn-sum-right">
+              {sum}
+              {failed > 0 && <span className="fail"> · {failed} 失败</span>}
+            </span>
           </span>
-        </span>
-      </button>
+        </button>
+        {onFork && (
+          <button
+            className="turn-fork"
+            title={`从第 ${t.turn} 轮分叉出新会话`}
+            onClick={() => onFork(t.turn)}
+          >
+            ⑂ 分叉
+          </button>
+        )}
+      </div>
 
       {open && (
         <div className="turn-process">

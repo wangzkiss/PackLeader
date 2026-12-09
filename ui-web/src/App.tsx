@@ -175,6 +175,16 @@ export default function App() {
     if (state.bgEndedNonce > 0) void sendCmd({ cmd: 'list-sessions' })
   }, [state.bgEndedNonce])
 
+  // 侧边栏全文搜索（防抖 150ms）
+  useEffect(() => {
+    const q = state.searchQuery.trim()
+    if (!q) return
+    const timer = window.setTimeout(() => {
+      void sendCmd({ cmd: 'search-sessions', query: q, requestId: ++reqRef.current })
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [state.searchQuery])
+
   // 图片附件 & 工具截图：壳读成 base64 才能显示缩略图 / 大图
   useEffect(() => {
     for (const f of state.pendingFiles) {
@@ -263,14 +273,75 @@ export default function App() {
     void sendCmd({ cmd: 'new-session' })
   }, [])
 
+  const onSearch = useCallback((query: string) => dispatch({ type: 'set-search', query }), [])
+  const onForkTurn = useCallback(
+    (turn: number) => {
+      if (!state.sessionId) return
+      dispatch({ type: 'reset-for-session' })
+      void sendCmd({ cmd: 'fork-session', id: state.sessionId, turn })
+    },
+    [state.sessionId],
+  )
+
   const sendText = useCallback(
     (text: string) => {
       const files = state.pendingFiles.map((f) => f.path)
+      const trimmed = text.trim()
+      // 统一斜杠命令（不带附件时优先本地/host 分发，不浪费一次模型调用）
+      if (files.length === 0 && trimmed.startsWith('/')) {
+        const [rawHead, ...rest] = trimmed.split(/\s+/)
+        const head = (rawHead ?? '').toLowerCase()
+        const arg = rest.join(' ').trim()
+        if (head === '/compact') {
+          void sendCmd({ cmd: 'compact' })
+          return
+        }
+        if (head === '/undo') {
+          const turn = arg ? Number(arg) : undefined
+          void sendCmd({ cmd: 'undo', ...(turn && Number.isFinite(turn) ? { turn } : {}) })
+          return
+        }
+        if (head === '/new' || head === '/clear') {
+          newChat()
+          return
+        }
+        if (head === '/mode') {
+          if (arg === 'read-only' || arg === 'guarded' || arg === 'full') {
+            void sendCmd({ cmd: 'mode', mode: arg })
+          } else {
+            dispatch({ type: 'event', e: { type: 'notice', text: '用法：/mode read-only | guarded | full' } })
+          }
+          return
+        }
+        if (head === '/model') {
+          if (arg) void sendCmd({ cmd: 'model', model: arg })
+          else dispatch({ type: 'event', e: { type: 'notice', text: '用法：/model <模型名>' } })
+          return
+        }
+        if (head === '/cost') {
+          const u = state.usage
+          dispatch({
+            type: 'event',
+            e: {
+              type: 'notice',
+              text: `本会话累计 ${u.calls} 次调用 · prompt ${fmt(u.prompt)} · 输出 ${fmt(u.completion)} · 缓存命中 ${fmt(u.cacheRead)}`,
+            },
+          })
+          return
+        }
+        if (head === '/help') {
+          dispatch({
+            type: 'event',
+            e: { type: 'notice', text: '斜杠命令：/compact（压缩上下文） /undo（撤销改动） /new（新对话） /mode /model /cost' },
+          })
+          return
+        }
+      }
       const cmd = state.running ? 'insert' : 'task'
       void sendCmd({ cmd, text, ...(files.length ? { files } : {}) })
       if (files.length) dispatch({ type: 'clear-files' })
     },
-    [state.running, state.pendingFiles],
+    [state.running, state.pendingFiles, state.usage, newChat],
   )
 
   const toggleTurn = useCallback(
@@ -407,6 +478,9 @@ export default function App() {
           sessions={state.sessions}
           activeId={state.sessionId}
           runningSession={state.runningSession}
+          searchQuery={state.searchQuery}
+          searchHits={state.searchHits}
+          onSearch={onSearch}
           onPick={pickSession}
           onNew={newChat}
           onRename={onRenameDialog}
@@ -475,6 +549,7 @@ export default function App() {
                               events={state.detail[t.turn]}
                               loading={state.openTurns.includes(t.turn) && !state.detail[t.turn]}
                               onToggle={toggleTurn}
+                              onFork={onForkTurn}
                               fileUrls={fileUrls}
                               onPreview={setPreview}
                             />

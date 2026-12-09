@@ -1,10 +1,13 @@
 import { memo, useEffect, useState } from 'react'
-import type { SessionItem } from '../types'
+import type { SearchHit, SessionItem } from '../types'
 
 interface Props {
   sessions: SessionItem[]
   activeId: string
   runningSession: string | null
+  searchQuery: string
+  searchHits: SearchHit[] | null
+  onSearch: (q: string) => void
   onPick: (id: string) => void
   onNew: () => void
   onRename: (s: SessionItem) => void
@@ -46,6 +49,9 @@ function SidebarView({
   sessions,
   activeId,
   runningSession,
+  searchQuery,
+  searchHits,
+  onSearch,
   onPick,
   onNew,
   onRename,
@@ -96,105 +102,154 @@ function SidebarView({
     setMenu({ s, x: Math.min(x, window.innerWidth - 180), y: Math.min(y, window.innerHeight - 190) })
   }
 
+  const searching = Boolean(searchQuery.trim())
+
   return (
     <aside className="sidebar" style={{ width }}>
       <button className="new-chat" onClick={onNew}>
         <span className="plus">＋</span>
         <span>新对话</span>
       </button>
+      <div className="side-search-wrap">
+        <input
+          className="side-search"
+          value={searchQuery}
+          onChange={(e) => onSearch(e.target.value)}
+          placeholder="搜索历史对话…"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && searchQuery) {
+              e.stopPropagation()
+              onSearch('')
+            }
+          }}
+        />
+        {searchQuery && (
+          <button className="side-search-clear" onClick={() => onSearch('')} title="清空搜索">
+            ×
+          </button>
+        )}
+      </div>
       <div className="side-scroll">
-        <div
-          className={`side-label${dropGroup === '' ? ' drop-over' : ''}`}
-          onDragOver={(e) => {
-            if (!dragId) return
-            e.preventDefault()
-            setDropGroup('')
-          }}
-          onDragLeave={() => setDropGroup((cur) => (cur === '' ? null : cur))}
-          onDrop={(e) => {
-            if (!dragId) return
-            e.preventDefault()
-            onMoveToGroup(dragId, '')
-            setDragId(null)
-            setDropGroup(null)
-          }}
-        >
-          最近
-        </div>
-        {names.map((g) => {
-          const rows = buckets.get(g) ?? []
-          const isCollapsed = g ? collapsed.has(g) : false
-          return (
-            <div key={g || '__none'} className="group">
-              {g && (
-                <button
-                  className={`group-head${dropGroup === g ? ' drop-over' : ''}`}
-                  onClick={() => toggleGroup(g)}
-                  onDragOver={(e) => {
-                    if (!dragId) return
-                    e.preventDefault()
-                    setDropGroup(g)
-                  }}
-                  onDragLeave={() => setDropGroup((cur) => (cur === g ? null : cur))}
-                  onDrop={(e) => {
-                    if (!dragId) return
-                    e.preventDefault()
-                    onMoveToGroup(dragId, g)
-                    setDragId(null)
-                    setDropGroup(null)
-                  }}
-                >
-                  <span className="group-caret">{isCollapsed ? '▸' : '▾'}</span>
-                  <span className="group-name">{g}</span>
-                  <span className="group-count">{rows.length}</span>
-                </button>
-              )}
-              {!isCollapsed &&
-                rows.map((s) => (
-                  <div
-                    key={s.id}
-                    draggable
-                    onDragStart={(e) => {
-                      setDragId(s.id)
-                      e.dataTransfer.effectAllowed = 'move'
-                      e.dataTransfer.setData('text/plain', s.id)
-                    }}
-                    onDragEnd={() => {
-                      setDragId(null)
-                      setDropGroup(null)
-                    }}
-                    className={`session-row${s.id === activeId ? ' active' : ''}${s.id === runningSession ? ' running' : ''}`}
-                    onClick={() => onPick(s.id)}
-                    onContextMenu={(e) => {
-                      e.preventDefault()
-                      openMenu(s, e.clientX, e.clientY)
-                    }}
-                  >
-                    <div className="session-main">
-                      <div className="session-title" title={s.title || '新对话'}>
-                        {s.id === runningSession && <span className="session-run-dot" title="运行中" />}
-                        {s.title || '新对话'}
-                      </div>
-                      <div className="session-meta">
-                        {s.turns} 轮 · {ago(s.updatedAt)}
-                      </div>
-                    </div>
+        {searching ? (
+          <>
+            <div className="side-label">搜索结果（{searchHits ? searchHits.length : '…'}）</div>
+            {(searchHits ?? []).map((h) => (
+              <div
+                key={h.id}
+                className={`session-row${h.id === activeId ? ' active' : ''}${h.id === runningSession ? ' running' : ''}`}
+                onClick={() => onPick(h.id)}
+              >
+                <div className="session-main">
+                  <div className="session-title" title={h.title || '新对话'}>
+                    {h.id === runningSession && <span className="session-run-dot" title="运行中" />}
+                    {h.title || '新对话'}
+                  </div>
+                  {h.snippet && <div className="search-snippet">{h.snippet}</div>}
+                  <div className="session-meta">
+                    {h.matchedTurn ? `第 ${h.matchedTurn} 轮 · ` : ''}
+                    {h.turns} 轮 · {ago(h.updatedAt)}
+                  </div>
+                </div>
+              </div>
+            ))}
+            {searchHits && searchHits.length === 0 && <div className="empty-side">没有匹配的对话</div>}
+          </>
+        ) : (
+          <>
+            <div
+              className={`side-label${dropGroup === '' ? ' drop-over' : ''}`}
+              onDragOver={(e) => {
+                if (!dragId) return
+                e.preventDefault()
+                setDropGroup('')
+              }}
+              onDragLeave={() => setDropGroup((cur) => (cur === '' ? null : cur))}
+              onDrop={(e) => {
+                if (!dragId) return
+                e.preventDefault()
+                onMoveToGroup(dragId, '')
+                setDragId(null)
+                setDropGroup(null)
+              }}
+            >
+              最近
+            </div>
+            {names.map((g) => {
+              const rows = buckets.get(g) ?? []
+              const isCollapsed = g ? collapsed.has(g) : false
+              return (
+                <div key={g || '__none'} className="group">
+                  {g && (
                     <button
-                      className="session-more"
-                      title="更多"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        openMenu(s, e.clientX, e.clientY)
+                      className={`group-head${dropGroup === g ? ' drop-over' : ''}`}
+                      onClick={() => toggleGroup(g)}
+                      onDragOver={(e) => {
+                        if (!dragId) return
+                        e.preventDefault()
+                        setDropGroup(g)
+                      }}
+                      onDragLeave={() => setDropGroup((cur) => (cur === g ? null : cur))}
+                      onDrop={(e) => {
+                        if (!dragId) return
+                        e.preventDefault()
+                        onMoveToGroup(dragId, g)
+                        setDragId(null)
+                        setDropGroup(null)
                       }}
                     >
-                      ⋯
+                      <span className="group-caret">{isCollapsed ? '▸' : '▾'}</span>
+                      <span className="group-name">{g}</span>
+                      <span className="group-count">{rows.length}</span>
                     </button>
-                  </div>
-                ))}
-            </div>
-          )
-        })}
-        {sessions.length === 0 && <div className="empty-side">还没有会话</div>}
+                  )}
+                  {!isCollapsed &&
+                    rows.map((s) => (
+                      <div
+                        key={s.id}
+                        draggable
+                        onDragStart={(e) => {
+                          setDragId(s.id)
+                          e.dataTransfer.effectAllowed = 'move'
+                          e.dataTransfer.setData('text/plain', s.id)
+                        }}
+                        onDragEnd={() => {
+                          setDragId(null)
+                          setDropGroup(null)
+                        }}
+                        className={`session-row${s.id === activeId ? ' active' : ''}${s.id === runningSession ? ' running' : ''}`}
+                        onClick={() => onPick(s.id)}
+                        onContextMenu={(e) => {
+                          e.preventDefault()
+                          openMenu(s, e.clientX, e.clientY)
+                        }}
+                      >
+                        <div className="session-main">
+                          <div className="session-title" title={s.title || '新对话'}>
+                            {s.id === runningSession && <span className="session-run-dot" title="运行中" />}
+                            {s.title || '新对话'}
+                          </div>
+                          <div className="session-meta">
+                            {s.turns} 轮 · {ago(s.updatedAt)}
+                          </div>
+                        </div>
+                        <button
+                          className="session-more"
+                          title="更多"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            openMenu(s, e.clientX, e.clientY)
+                          }}
+                        >
+                          ⋯
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              )
+            })}
+            {sessions.length === 0 && <div className="empty-side">还没有会话</div>}
+          </>
+        )}
       </div>
       <div className="side-foot">{busy ? '运行中…' : runningSession ? '后台会话运行中…' : '就绪'}</div>
 

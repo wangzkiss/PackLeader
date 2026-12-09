@@ -2029,3 +2029,136 @@ pre,
   background: rgba(59, 130, 246, 0.18);
   color: #dbeafe;
 }
+
+/* ---------------- 侧边栏搜索 / 轮次分叉 / 斜杠命令 ---------------- */
+.side-search-wrap {
+  position: relative;
+  margin: 0 12px 8px;
+}
+
+.side-search {
+  width: 100%;
+  height: 30px;
+  padding: 0 24px 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.side-search:focus {
+  border-color: rgba(96, 165, 250, 0.55);
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.side-search-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  color: var(--dim);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.side-search-clear:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.search-snippet {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn-head-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.turn-head-row .turn-head {
+  flex: 1;
+  min-width: 0;
+}
+
+.turn-fork {
+  flex: 0 0 auto;
+  align-self: center;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--dim);
+  font-size: 11px;
+  opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.turn:hover .turn-fork,
+.turn-fork:focus-visible {
+  opacity: 1;
+}
+
+.turn-fork:hover {
+  color: #dbeafe;
+  border-color: rgba(96, 165, 250, 0.45);
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.composer-wrap {
+  position: relative;
+}
+
+.slash-menu {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  background: #171a22;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+}
+
+.slash-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 6px;
+  text-align: left;
+  font-size: 12px;
+}
+
+.slash-row:hover,
+.slash-row.active {
+  background: rgba(59, 130, 246, 0.18);
+}
+
+.slash-cmd {
+  color: #93c5fd;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.slash-desc {
+  color: var(--dim);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

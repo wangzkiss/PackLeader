@@ -17,10 +17,11 @@ import type { Policy } from './policy.ts'
 import { dangerOf } from './policy.ts'
 import type { Session } from './session.ts'
 import type { ToolRegistry } from './tools.ts'
-import { compactMessages } from './compact.ts'
+import { buildFallbackSummary, compactMessages, renderTranscriptForSummary, selectCompactionBoundary } from './compact.ts'
+import { RepeatToolGuard, callSignature } from './guard.ts'
 import type { Attachment, Decision, LlmMessage, ToolCall, ToolResult } from './types.ts'
 import { detectVerifier, runVerifier, type VerifyResult } from './verify.ts'
-import type { OpenAiClient } from '../llm/openai.ts'
+import { LlmError, type OpenAiClient } from '../llm/openai.ts'
 
 export interface Renderer {
   onTurnStart?(turn: number, text: string, files?: Attachment[]): void
@@ -48,7 +49,10 @@ export interface AgentOptions {
   renderer?: Renderer
   maxSteps?: number
   maxOutputBytes?: number
+  /** 静态系统提示词（保持不变以利于上游 Prompt Cache 命中） */
   systemPrompt?: string
+  /** 缓存安全的动态运行时上下文（如项目记忆）：仅在变化时作为 context/snapshot 追加在历史尾部 */
+  runtimeContext?: () => Promise<string> | string
   signal?: AbortSignal
   /**
    * 验证闭环：改过文件后自动跑的项目测试。
@@ -178,14 +182,13 @@ export class Agent {
   }
 
   private systemPrompt(): string {
-    const { policy, tools } = this.opts
+    const { tools } = this.opts
     const base = this.opts.systemPrompt ?? ''
     const budgetMax = this.opts.maxSteps ?? DEFAULT_MAX_STEPS
+    // 静态前缀：不含易变的工作目录 / 权限档 / 动态记忆，保证上游 Prompt Cache 稳定命中
     return [
       base,
       base ? '' : '你是一个在本机工作的软件工程助手。',
-      `工作目录：${policy.root}`,
-      `当前模式：${policy.mode}（read-only 只能读；guarded 写/执行需逐条确认；full 不询问）`,
       '',
       '思考过程一律用中文：内部推理（显示在界面上的思考流）也用中文书写，不要出现英文的分析语句；',
       '代码、命令、路径、API 名、报错原文照原样保留，不必翻译。',
@@ -212,11 +215,90 @@ export class Agent {
       .join('\n')
   }
 
-  private messages(): LlmMessage[] {
+  /**
+   * 缓存安全的运行时上下文同步：把易变的 cwd / mode / 动态记忆拼成一份快照，
+   * 仅当内容哈希较上一条 `context/snapshot` 变化时才追加到历史尾部，不碰 system 前缀。
+   */
+  private async syncRuntimeContext(): Promise<void> {
+    const { policy, session } = this.opts
+    const extra = this.opts.runtimeContext ? (await this.opts.runtimeContext()).trim() : ''
+    const parts = [
+      '[运行时上下文]',
+      `工作目录：${policy.root}`,
+      `当前模式：${policy.mode}（read-only 只能读；guarded 写/执行需逐条确认；full 不询问）`,
+    ]
+    if (extra) parts.push('', extra)
+    const text = parts.join('\n')
+    const hash = createHash('sha256').update(text).digest('hex').slice(0, 16)
+    let lastHash = ''
+    for (let i = session.events.length - 1; i >= 0; i--) {
+      const ev = session.events[i]!
+      if (ev.kind === 'context/snapshot') {
+        lastHash = ev.hash
+        break
+      }
+    }
+    if (lastHash === hash) return
+    await session.append({ kind: 'context/snapshot', text, hash })
+  }
+
+  private messages(maxCharsOverride?: number): LlmMessage[] {
     const history = this.opts.session.deriveMessages({ vision: this.opts.vision })
-    // 长会话别把窗口撑爆：早期工具结果压成摘要，最近几条原样留着
-    const { messages } = compactMessages(history, this.opts.maxContextChars ?? DEFAULT_MAX_CONTEXT)
+    // 长会话别把窗口撑爆：旧图片卸载 + 早期工具结果剪枝，最近几条原样留着
+    const { messages } = compactMessages(history, maxCharsOverride ?? this.opts.maxContextChars ?? DEFAULT_MAX_CONTEXT)
     return [{ role: 'system', content: this.systemPrompt() }, ...messages]
+  }
+
+  /**
+   * 持久化摘要压缩：把早期平衡历史前缀总结成一条 `compaction/summary` 落进 session.jsonl。
+   * 可由手动 `/compact`、上下文压力或服务端 400 溢出恢复触发。
+   */
+  async compactNow(
+    mode: 'auto' | 'overflow' | 'manual' = 'manual',
+  ): Promise<{ coveredTurns: number; throughSeq: number; beforeChars: number; afterChars: number; summary: string } | null> {
+    const { session, llm } = this.opts
+    const sel = selectCompactionBoundary(session.events, {
+      keepRecentTurns: mode === 'auto' ? 2 : 1,
+      keepRecentSteps: mode === 'overflow' ? 1 : 2,
+    })
+    if (!sel) return null
+    const transcript = renderTranscriptForSummary(sel.slice)
+    let summary = ''
+    try {
+      const res = await llm.chat({
+        messages: [
+          {
+            role: 'system',
+            content:
+              '你是对话压缩器。请把下面的历史对话压缩成一段精炼的中文工作备忘（≤500 字），保留：1) 用户目标与约束；2) 已修改或确认的关键文件路径与符号；3) 关键排查结论与验证结果；4) 尚未完成的待办。不要编造未出现的事实。',
+          },
+          { role: 'user', content: transcript },
+        ],
+        tools: [],
+        signal: this.signal,
+      })
+      summary = res.text.trim()
+    } catch {
+      // 摘要调用失败（例如溢出场景下连压缩请求也异常）时退回本地确定性摘要，保证能自救
+      summary = ''
+    }
+    if (!summary) summary = buildFallbackSummary(sel.slice)
+    await session.append({
+      kind: 'compaction/summary',
+      summary,
+      throughSeq: sel.throughSeq,
+      coveredTurns: sel.coveredTurns,
+      beforeChars: sel.beforeChars,
+      afterChars: summary.length,
+      mode,
+    })
+    return {
+      coveredTurns: sel.coveredTurns,
+      throughSeq: sel.throughSeq,
+      beforeChars: sel.beforeChars,
+      afterChars: summary.length,
+      summary,
+    }
   }
 
   /** 截断 + 溢出落盘：这是上下文不炸的关键 */
@@ -461,8 +543,10 @@ export class Agent {
     let verifyRound = 0
     let stepBase = 0
 
-    // 本回合内出现过的 tool+args，用提示「这一步和前面某步完全一样」
+    // 本回合内出现过的 tool+args，用于省去重复正文；repeatGuard 检测连续相同调用并给建议性提醒
     const seenCalls = new Map<string, number>()
+    const repeatGuard = new RepeatToolGuard()
+    let userMsgCount = session.events.filter((e) => e.kind === 'user/message').length
 
     try {
       for (;;) {
@@ -473,31 +557,66 @@ export class Agent {
             reason = 'cancelled'
             break
           }
+          // 中途插话（user/message 增加）后清零重复护栏计数
+          const curUserMsgs = session.events.filter((e) => e.kind === 'user/message').length
+          if (curUserMsgs !== userMsgCount) {
+            userMsgCount = curUserMsgs
+            repeatGuard.reset()
+          }
           steps = step
         await session.append({ kind: 'step/start', turn, step })
         renderer?.onStepStart?.(step)
+        // 缓存安全的运行时上下文：仅在 cwd / mode / 记忆变化时追加快照，不改动 system 提示词前缀
+        await this.syncRuntimeContext()
 
-        const messages = this.messages()
-        // 预算将尽：在本次请求末尾临时插一条提醒（不落历史，会话回放不受影响）。
-        // 目的是让它自己转入收尾，而不是一路调工具、到第 maxSteps 步被硬掰断。
-        const stepsLeft = maxSteps - i
-        // 最后一步（剩 0 步）不插：紧接着就强制收尾，插了只是噪音
-        if (stepsLeft > 0 && stepsLeft <= warnAt) {
-          messages.push({
-            role: 'user',
-            content:
-              stepsLeft <= 3
-                ? `[系统] 只剩 ${stepsLeft} 步：现在必须收尾，不要再调用工具，直接用这一条消息给出最终结论——做了什么、验证结果如何、还差什么。`
-                : `[系统] 本轮预算还剩 ${stepsLeft} 步（上限 ${maxSteps} 步）。开始收尾：不再开新的探查，把改动确认到可交付状态，把结论整理好。`,
-          })
+        const buildStepMessages = (maxCharsOverride?: number): LlmMessage[] => {
+          const msgs = this.messages(maxCharsOverride)
+          // 预算将尽：在本次请求末尾临时插一条提醒（不落历史，会话回放不受影响）。
+          // 目的是让它自己转入收尾，而不是一路调工具、到第 maxSteps 步被硬掰断。
+          const stepsLeft = maxSteps - i
+          // 最后一步（剩 0 步）不插：紧接着就强制收尾，插了只是噪音
+          if (stepsLeft > 0 && stepsLeft <= warnAt) {
+            msgs.push({
+              role: 'user',
+              content:
+                stepsLeft <= 3
+                  ? `[系统] 只剩 ${stepsLeft} 步：现在必须收尾，不要再调用工具，直接用这一条消息给出最终结论——做了什么、验证结果如何、还差什么。`
+                  : `[系统] 本轮预算还剩 ${stepsLeft} 步（上限 ${maxSteps} 步）。开始收尾：不再开新的探查，把改动确认到可交付状态，把结论整理好。`,
+            })
+          }
+          return msgs
         }
-        const res = await llm.chat({
-          messages,
-          tools: tools.schemas(),
-          signal: this.signal,
-          onText: (c) => renderer?.onText?.(c),
-          onReasoning: (c) => renderer?.onReasoning?.(c),
-        })
+
+        let messages = buildStepMessages()
+        let res: Awaited<ReturnType<OpenAiClient['chat']>>
+        try {
+          res = await llm.chat({
+            messages,
+            tools: tools.schemas(),
+            signal: this.signal,
+            onText: (c) => renderer?.onText?.(c),
+            onReasoning: (c) => renderer?.onReasoning?.(c),
+          })
+        } catch (err) {
+          // 上下文超长（400/413）：自动触发压缩（持久摘要或激进裁剪）并重试一次
+          if (err instanceof LlmError && err.code === 'context-overflow' && !this.signal?.aborted) {
+            renderer?.onNotice?.('上下文超出模型窗口，正在自动压缩历史并重试…')
+            const compacted = await this.compactNow('overflow')
+            const tightBudget = compacted
+              ? undefined
+              : Math.max(12_000, Math.floor((this.opts.maxContextChars ?? DEFAULT_MAX_CONTEXT) / 3))
+            messages = buildStepMessages(tightBudget)
+            res = await llm.chat({
+              messages,
+              tools: tools.schemas(),
+              signal: this.signal,
+              onText: (c) => renderer?.onText?.(c),
+              onReasoning: (c) => renderer?.onReasoning?.(c),
+            })
+          } else {
+            throw err
+          }
+        }
 
         await session.append({
           kind: 'assistant/message',
@@ -564,7 +683,7 @@ export class Agent {
           for (const call of batch.calls) {
             totalCalls++
             await session.append({ kind: 'tool/call', turn, step, call })
-            const sig = `${call.name}:${JSON.stringify(call.args)}`
+            const sig = callSignature(call.name, call.args)
             const dupOf = seenCalls.get(sig)
             dupOfs.push(dupOf)
             if (dupOf === undefined) seenCalls.set(sig, step)
@@ -586,6 +705,11 @@ export class Agent {
                 `[提示] 这一步的调用与第 ${dupOf} 步完全相同，结果同上，正文已省略` +
                 `（原本 ${before} 字）。若确实没变化，就换别的查法。` +
                 (result.ok ? '' : `\n原文：${headOfDup(result.content)}`)
+            }
+            // 连续重复护栏（3/5/8 次）：仅附带建议性提醒，不阻断合法重复
+            const guard = repeatGuard.observe(call.name, call.args)
+            if (guard.reminder) {
+              result.content = `${result.content}\n\n${guard.reminder}`
             }
             // 只有真的写成功了才算"改过文件"，后面据此决定要不要跑验证
             if (result.ok && (call.name === 'write' || call.name === 'edit')) {

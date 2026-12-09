@@ -529,22 +529,24 @@ async function main(): Promise<void> {
       }),
   }
 
-  /** 记忆注入：建 agent 时读一次（同一目录下之前会话记的也在里面） */
-  const memoryPrompt = (items: Array<{ text: string }>): string => {
-    const head =
-      '记忆规则：每轮结束前，把值得长期记住的事实写进记忆（remember 工具），默认就记，不要问用户要不要记。' +
-      '决定了某个做法、发现了项目的坑或约定、用户表达了偏好或禁忌，都记一条；一条只写一件事，写成陈述句。'
-    if (!items.length) return head
+  /** 静态记忆规则放进 systemPrompt（保持不变以利于 Prompt Cache）；具体记忆条目走 runtimeContext */
+  const MEMORY_RULE_PROMPT =
+    '记忆规则：每轮结束前，把值得长期记住的事实写进记忆（remember 工具），默认就记，不要问用户要不要记。' +
+    '决定了某个做法、发现了项目的坑或约定、用户表达了偏好或禁忌，都记一条；一条只写一件事，写成陈述句。'
+
+  const formatMemoryContext = (items: Array<{ text: string }>): string => {
+    if (!items.length) return ''
     const shown = items.slice(-40)
     const body = shown.map((i) => `- ${i.text}`).join('\n')
     const more = items.length > shown.length ? `\n（更早的 ${items.length - shown.length} 条省略）` : ''
-    return `${head}\n\n当前工作目录已有的记忆（${items.length} 条）：\n${body}${more}`
+    return `当前工作目录已有的记忆（${items.length} 条）：\n${body}${more}`
   }
 
   const asker = new HostAsker()
 
-  const buildAgent = async (): Promise<Agent> =>
-    new Agent({
+  const buildAgent = async (): Promise<Agent> => {
+    const curMemory = memory
+    return new Agent({
       session,
       llm,
       tools,
@@ -556,11 +558,13 @@ async function main(): Promise<void> {
       renderer,
       maxSteps: opts.maxSteps,
       verify: opts.noVerify ? null : opts.verify === '' ? undefined : { label: opts.verify },
-      systemPrompt: memoryPrompt(await memory.all()),
+      systemPrompt: MEMORY_RULE_PROMPT,
+      runtimeContext: async () => formatMemoryContext(await curMemory.all()),
       ask: (req) => asker.ask(req),
       // 关掉看图时，截图只给路径、不读 base64
       vision: opts.vision,
     })
+  }
 
   let agent = await buildAgent()
 
@@ -1552,6 +1556,93 @@ async function main(): Promise<void> {
         const items = await Session.list(opts.dataDir)
         readModel?.syncMeta(items)
         send({ type: 'sessions', items })
+        break
+      }
+      case 'search-sessions': {
+        const query = String(cmd.query ?? '').trim()
+        const requestId = Number(cmd.requestId ?? 0)
+        if (!query) {
+          send({ type: 'search-results', requestId, query: '', items: [] })
+          break
+        }
+        try {
+          let items = readModel?.searchSessions(query, 30) ?? []
+          if (!items.length && !readModel) {
+            const all = await Session.list(opts.dataDir)
+            const q = query.toLowerCase()
+            items = all
+              .filter((s) => s.title.toLowerCase().includes(q) || s.group.toLowerCase().includes(q))
+              .map((s) => ({ ...s, snippet: '' }))
+          }
+          send({ type: 'search-results', requestId, query, items })
+        } catch (e) {
+          send({ type: 'error', message: `搜索失败：${(e as Error).message}` })
+        }
+        break
+      }
+      case 'fork-session': {
+        const srcId = String(cmd.id ?? '').trim() || session.id
+        const turn = typeof cmd.turn === 'number' && cmd.turn > 0 ? cmd.turn : undefined
+        try {
+          await session.flushIndex().catch(() => {})
+          const forked = await Session.fork(opts.dataDir, srcId, turn)
+          session = forked
+          attachReadModel(session)
+          await adoptSessionRoot(session)
+          agent = await buildAgent()
+          send(state())
+          const items = await Session.list(opts.dataDir)
+          readModel?.syncMeta(items)
+          send({ type: 'sessions', items })
+          send({ type: 'notice', text: turn ? `已从第 ${turn} 轮分叉出新会话` : '已分叉出新会话' })
+        } catch (e) {
+          send({ type: 'error', message: `分叉会话失败：${(e as Error).message}` })
+        }
+        break
+      }
+      case 'compact': {
+        if (running && runningSession === session.id) {
+          send({ type: 'error', message: '当前会话正在运行，等这一轮结束后再执行 /compact' })
+          break
+        }
+        try {
+          const r = await agent.compactNow('manual')
+          if (!r) {
+            send({ type: 'notice', text: '当前对话还很短，不需要压缩' })
+          } else {
+            const pct = r.beforeChars > 0 ? Math.max(0, Math.round((1 - r.afterChars / r.beforeChars) * 100)) : 0
+            send({
+              type: 'notice',
+              text: `已压缩早期上下文（覆盖 ${r.coveredTurns} 轮，约缩减 ${pct}%：${r.beforeChars} → ${r.afterChars} 字符）`,
+            })
+            const usage = sessionUsage(session)
+            send({ type: 'usage', ...usage, contextWindow: contextWindowFor(usage.latestModel) })
+          }
+        } catch (e) {
+          send({ type: 'error', message: `压缩失败：${(e as Error).message}` })
+        }
+        break
+      }
+      case 'undo': {
+        if (running && runningSession === session.id) {
+          send({ type: 'error', message: '当前会话正在运行，先停止再撤销' })
+          break
+        }
+        try {
+          const turn = typeof cmd.turn === 'number' && cmd.turn > 0 ? cmd.turn : undefined
+          const r = await checkpoints.undo(session.id, turn, { force: cmd.force === true })
+          if (!r.restored.length && !r.removed.length && !r.conflicts.length) {
+            send({ type: 'notice', text: '本会话没有可撤销的文件改动' })
+          } else {
+            const parts: string[] = []
+            if (r.restored.length) parts.push(`恢复 ${r.restored.length} 个文件`)
+            if (r.removed.length) parts.push(`删除 ${r.removed.length} 个新建文件`)
+            if (r.conflicts.length) parts.push(`${r.conflicts.length} 个冲突未覆盖`)
+            send({ type: 'notice', text: `撤销完成：${parts.join('，')}` })
+          }
+        } catch (e) {
+          send({ type: 'error', message: `撤销失败：${(e as Error).message}` })
+        }
         break
       }
       case 'load-session': {

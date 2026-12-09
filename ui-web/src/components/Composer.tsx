@@ -48,6 +48,16 @@ const cwdLabel = (cwd: string): string => {
 
 const isImage = (name: string): boolean => /\.(png|jpe?g|gif|webp)$/i.test(name)
 
+const SLASH_COMMANDS: Array<{ cmd: string; hint: string; desc: string; takesArg?: boolean }> = [
+  { cmd: '/compact', hint: '/compact', desc: '压缩早期上下文并写入持久摘要' },
+  { cmd: '/undo', hint: '/undo [轮次]', desc: '撤销本会话最近一轮文件改动' },
+  { cmd: '/new', hint: '/new', desc: '开启新对话' },
+  { cmd: '/cost', hint: '/cost', desc: '查看本会话 token 用量统计' },
+  { cmd: '/mode', hint: '/mode read-only|guarded|full', desc: '切换权限档位', takesArg: true },
+  { cmd: '/model', hint: '/model <模型名>', desc: '切换当前模型', takesArg: true },
+  { cmd: '/help', hint: '/help', desc: '显示可用斜杠命令' },
+]
+
 export function ComposerView({
   running,
   mode,
@@ -69,7 +79,15 @@ export function ComposerView({
   usageText,
 }: Props) {
   const [text, setText] = useState('')
+  const [slashIdx, setSlashIdx] = useState(0)
   const taRef = useRef<HTMLTextAreaElement>(null)
+
+  const slashPrefix = text.startsWith('/') && !text.includes('\n') && !text.includes(' ') ? text.toLowerCase() : ''
+  const slashMatches = slashPrefix ? SLASH_COMMANDS.filter((c) => c.cmd.startsWith(slashPrefix)) : []
+
+  useEffect(() => {
+    setSlashIdx(0)
+  }, [slashPrefix])
 
   useEffect(() => {
     const el = taRef.current
@@ -77,6 +95,16 @@ export function ComposerView({
     el.style.height = '0px'
     el.style.height = `${Math.min(160, Math.max(44, el.scrollHeight))}px`
   }, [text])
+
+  const pickSlash = (c: (typeof SLASH_COMMANDS)[number]) => {
+    if (c.takesArg) {
+      setText(`${c.cmd} `)
+      taRef.current?.focus()
+    } else {
+      onSend(c.cmd)
+      setText('')
+    }
+  }
 
   const submit = () => {
     if (!text.trim() && files.length === 0) return
@@ -86,6 +114,23 @@ export function ComposerView({
 
   return (
     <div className="composer-wrap">
+      {slashMatches.length > 0 && (
+        <div className="slash-menu">
+          {slashMatches.map((c, i) => (
+            <button
+              key={c.cmd}
+              className={`slash-row${i === slashIdx ? ' active' : ''}`}
+              onMouseDown={(e) => {
+                e.preventDefault()
+                pickSlash(c)
+              }}
+            >
+              <code className="slash-cmd">{c.hint}</code>
+              <span className="slash-desc">{c.desc}</span>
+            </button>
+          ))}
+        </div>
+      )}
       <div className="composer">
         {files.length > 0 && (
           <div className="attachments">
@@ -110,9 +155,37 @@ export function ComposerView({
         <textarea
           ref={taRef}
           value={text}
-          placeholder={running ? '这一轮还在跑：Enter 发送就是插话…' : '说点什么…（Enter 发送 · Shift+Enter 换行）'}
+          placeholder={running ? '这一轮还在跑：Enter 发送就是插话…' : '说点什么…（Enter 发送 · Shift+Enter 换行 · 输入 / 用斜杠命令）'}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
+            if (slashMatches.length > 0) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                setSlashIdx((i) => (i + 1) % slashMatches.length)
+                return
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length)
+                return
+              }
+              if (e.key === 'Tab') {
+                e.preventDefault()
+                const picked = slashMatches[slashIdx] ?? slashMatches[0]
+                if (picked) {
+                  setText(picked.takesArg ? `${picked.cmd} ` : picked.cmd)
+                }
+                return
+              }
+              if (e.key === 'Enter' && !e.shiftKey) {
+                const picked = slashMatches[slashIdx] ?? slashMatches[0]
+                if (picked && picked.cmd !== text.trim().toLowerCase()) {
+                  e.preventDefault()
+                  pickSlash(picked)
+                  return
+                }
+              }
+            }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               submit()

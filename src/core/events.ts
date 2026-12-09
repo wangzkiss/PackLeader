@@ -47,6 +47,18 @@ export type EventPayload =
   | { kind: 'turn/end'; turn: number; reason: 'done' | 'max-steps' | 'error' | 'cancelled'; error?: string }
   | { kind: 'memory/saved'; items: Array<{ id: string; text: string; at: number }> }
   | { kind: 'memory/undone'; ids: string[] }
+  /** 缓存安全的运行时上下文快照：仅在工作目录/权限档/记忆变化时追加，不破坏 system 提示词前缀缓存 */
+  | { kind: 'context/snapshot'; text: string; hash: string }
+  /** 持久化上下文压缩检查点：用结构化摘要覆盖 seq <= throughSeq 的早期历史，保证工具调用/结果配对完整 */
+  | {
+      kind: 'compaction/summary'
+      summary: string
+      throughSeq: number
+      coveredTurns: number
+      beforeChars: number
+      afterChars: number
+      mode: 'auto' | 'overflow' | 'manual'
+    }
   | { kind: 'llm/usage'; turn: number; step: number; prompt: number; completion: number; cacheRead: number; cacheWrite?: number; ms: number; model: string }
 
 export interface EventBase {

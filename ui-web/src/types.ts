@@ -30,6 +30,11 @@ export interface SessionItem {
   turns: number
 }
 
+export interface SearchHit extends SessionItem {
+  snippet: string
+  matchedTurn?: number
+}
+
 export interface TodoItem {
   text: string
   done: boolean

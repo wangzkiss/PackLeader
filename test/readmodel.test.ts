@@ -123,3 +123,41 @@ test('readmodel: 自动验证与中途插话不覆盖原提问，且保留附件
   assert.equal(turns[0]!.finalText, '正在处理')
   db.close()
 })
+
+test('readmodel: FTS5 全文搜索与 Session.fork 分叉', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-readmodel-fts-'))
+  const db = ReadModel.open(dataDir)
+  assert.ok(db)
+  const s1 = await Session.create(dataDir, meta(dataDir))
+  s1.onAppend = (e) => db.onEvent(s1, e)
+  await s1.append({ kind: 'turn/start', turn: 1 })
+  await s1.append({ kind: 'user/message', text: '排查 WebView2 登录超时故障' })
+  await s1.append({ kind: 'assistant/message', text: '已定位到重定向循环', reasoning: '', toolCalls: [], ms: 2, finish: 'stop' })
+  await s1.append({ kind: 'turn/end', turn: 1, reason: 'done' })
+  await s1.append({ kind: 'turn/start', turn: 2 })
+  await s1.append({ kind: 'user/message', text: '再改一下按钮样式' })
+  await s1.append({ kind: 'assistant/message', text: '样式已调好', reasoning: '', toolCalls: [], ms: 2, finish: 'stop' })
+  await s1.append({ kind: 'turn/end', turn: 2, reason: 'done' })
+
+  // 中文 ≥3 字走 FTS5 trigram
+  const hitZh = db.searchSessions('重定向循环')
+  assert.equal(hitZh.length, 1)
+  assert.equal(hitZh[0]!.id, s1.id)
+  assert.equal(hitZh[0]!.matchedTurn, 1)
+  assert.match(hitZh[0]!.snippet, /重定向循环/)
+
+  // 短词（2 字）退回 LIKE 也能命中
+  const hitShort = db.searchSessions('超时')
+  assert.equal(hitShort.length, 1)
+  assert.equal(hitShort[0]!.id, s1.id)
+
+  // 从第 1 轮分叉：新会话只含第 1 轮，原会话不受影响
+  const forked = await Session.fork(dataDir, s1.id, 1)
+  assert.notEqual(forked.id, s1.id)
+  assert.equal(forked.meta.parentSession, s1.id)
+  assert.equal(forked.meta.forkedFromTurn, 1)
+  db.syncSession(forked)
+  assert.equal(db.turns(forked.id).length, 1)
+  assert.equal(db.turns(s1.id).length, 2, '原会话仍完整保留 2 轮')
+  db.close()
+})

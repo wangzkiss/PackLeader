@@ -689,11 +689,30 @@ test('host: 读模型 history-index / history-turn / resync 与多供应商增�
 
     // 4. resync 返回完整 ready + resync ok，且所有已收事件的 seq 严格单调递增
     host.send({ cmd: 'resync' })
+    await host.next('ready')
     await host.next('resync')
     const seqs = host.seen.map((e) => Number(e.seq))
     for (let i = 1; i < seqs.length; i++) {
       assert.equal(seqs[i], seqs[i - 1]! + 1, '事件 seq 必须连续递增')
     }
+
+    // 5. search-sessions 全文搜索 + fork-session 轮次分叉 + compact 手动压缩
+    host.send({ cmd: 'search-sessions', query: '处理完毕', requestId: 3 })
+    const searchRes = await host.next('search-results')
+    const hits = searchRes.items as Array<{ id: string; snippet: string }>
+    assert.equal(hits.length, 1)
+    assert.equal(hits[0]!.id, sid)
+    assert.match(hits[0]!.snippet, /处理完毕/)
+
+    host.send({ cmd: 'fork-session', id: sid, turn: 1 })
+    const forkedReady = await host.next('ready')
+    assert.notEqual(forkedReady.session, sid, '分叉后应切换到新会话 id')
+    const forkNotice = await host.next('notice')
+    assert.match(String(forkNotice.text), /分叉/)
+
+    host.send({ cmd: 'compact' })
+    const compactNotice = await host.next('notice')
+    assert.match(String(compactNotice.text), /已压缩|不需要压缩/)
   } finally {
     await host.close()
     await llm.close()

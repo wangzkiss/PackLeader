@@ -249,7 +249,50 @@ export default function App() {
   })
   const virtRef = useRef(virt)
   virtRef.current = virt
-  const jumpTo = useCallback((i: number) => virtRef.current.scrollToIndex(i, { align: 'start' }), [])
+  const jumpLockRef = useRef<{ idx: number; until: number } | null>(null)
+
+  const syncActiveIdx = useCallback(() => {
+    const el = scrollRef.current
+    if (!el || items.length === 0) return
+    const lock = jumpLockRef.current
+    if (lock && performance.now() < lock.until) {
+      setActiveIdx((prev) => (prev === lock.idx ? prev : lock.idx))
+      return
+    }
+    jumpLockRef.current = null
+    const v = virtRef.current.getVirtualItems()
+    if (!v.length) return
+    const { scrollTop, clientHeight, scrollHeight } = el
+    if (scrollTop <= 8) {
+      setActiveIdx((prev) => (prev === 0 ? prev : 0))
+      return
+    }
+    if (scrollHeight > clientHeight + 8 && scrollTop + clientHeight >= scrollHeight - 24) {
+      const last = items.length - 1
+      setActiveIdx((prev) => (prev === last ? prev : last))
+      return
+    }
+    // 跳过 overscan 落在视口上方的项：以视口上三分之一作为当前阅读参照线
+    const anchor = scrollTop + Math.min(clientHeight * 0.35, 160)
+    let picked = v[0]!.index
+    for (const vi of v) {
+      picked = vi.index
+      if (vi.end > anchor) break
+    }
+    setActiveIdx((prev) => (prev === picked ? prev : picked))
+  }, [items.length])
+
+  const jumpTo = useCallback((i: number) => {
+    jumpLockRef.current = { idx: i, until: performance.now() + 260 }
+    setActiveIdx(i)
+    virtRef.current.scrollToIndex(i, { align: 'start' })
+  }, [])
+
+  const totalSize = virt.getTotalSize()
+  useEffect(() => {
+    const raf = requestAnimationFrame(syncActiveIdx)
+    return () => cancelAnimationFrame(raf)
+  }, [items.length, totalSize, syncActiveIdx])
 
   const liveLen = (state.live?.text.length ?? 0) + (state.live?.reasoning.length ?? 0) + (state.live?.tools.length ?? 0) * 7
   useEffect(() => {
@@ -502,18 +545,8 @@ export default function App() {
         />
         <main className="main">
           <div className="transcript">
-            <IndexRail turns={state.turns} active={activeIdx} onJump={jumpTo} />
-            <div
-              className="stream"
-              ref={scrollRef}
-              onScroll={() => {
-                const v = virtRef.current.getVirtualItems()
-                if (v.length) {
-                  const i = v[0]!.index
-                  setActiveIdx((prev) => (prev === i ? prev : i))
-                }
-              }}
-            >
+            <IndexRail turns={state.turns} live={state.live} active={activeIdx} onJump={jumpTo} />
+            <div className="stream" ref={scrollRef} onScroll={syncActiveIdx}>
               {items.length === 0 && (
                 <div className="empty">
                   <h2>开始对话</h2>

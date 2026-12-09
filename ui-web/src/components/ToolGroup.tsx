@@ -63,6 +63,27 @@ function ToolLine({
   )
 }
 
+export function ToolList({
+  tools,
+  fileUrls,
+  onPreview,
+}: {
+  tools: ToolRow[]
+  fileUrls?: Record<string, string>
+  onPreview?: (path: string) => void
+}) {
+  if (!tools.length) return null
+  return (
+    <div className="tool-group flat">
+      <div className="tool-list">
+        {tools.map((t, idx) => (
+          <ToolLine key={t.id || `${t.name}-${t.step ?? 0}-${idx}`} row={t} fileUrls={fileUrls} onPreview={onPreview} />
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export function ToolGroup({
   tools,
   defaultOpen = false,

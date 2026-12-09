@@ -445,7 +445,20 @@ async function main(): Promise<void> {
     onTurnStart: (turn, text, files) => {
       turnPerf = { t0: Date.now(), deltas: 0, texts: 0, firstMs: 0 }
       lagState.busy = true
-      runningTurn = { turn, userText: text, files: files ?? [], startedAt: turnPerf.t0 }
+      runningTurn = {
+        turn,
+        userText: text,
+        files: files ?? [],
+        startedAt: turnPerf.t0,
+        step: 1,
+        reasoning: '',
+        text: '',
+        tools: [],
+        steps: [{ n: 1, reasoning: '', text: '', tools: [] }],
+        verifies: [],
+        todo: [],
+        memories: [],
+      }
       send({ type: 'turn-start', turn, text, files: files ?? [] })
       // 提问索引（界面左侧那列白杠）是按会话事件算的，原先只在开关会话时给一次。
       // 用户刚发的这句话要是不重发，白杠就得等重新打开会话才长出来。
@@ -453,12 +466,26 @@ async function main(): Promise<void> {
     },
     onStepStart: (step) => {
       runningStep = step
+      if (runningTurn) {
+        runningTurn.step = step
+        const cur = runningTurn.steps[runningTurn.steps.length - 1]
+        if (!cur || cur.reasoning || cur.text || cur.tools.length) {
+          runningTurn.steps.push({ n: step, reasoning: '', text: '', tools: [] })
+        } else {
+          cur.n = step
+        }
+      }
       send({ type: 'step', step })
     },
     onText: (delta) => {
       // 出正文就是开始回答了，前面那段思考到此为止
       closeThought()
       timeline?.answer()
+      if (runningTurn) {
+        runningTurn.text += delta
+        const cur = runningTurn.steps[runningTurn.steps.length - 1]
+        if (cur) cur.text += delta
+      }
       if (turnPerf) {
         turnPerf.texts++
         if (!turnPerf.firstMs) turnPerf.firstMs = Date.now() - turnPerf.t0
@@ -468,6 +495,11 @@ async function main(): Promise<void> {
     onReasoning: (delta) => {
       if (!reasonT0) reasonT0 = Date.now()
       timeline?.reason(delta)
+      if (runningTurn) {
+        runningTurn.reasoning += delta
+        const cur = runningTurn.steps[runningTurn.steps.length - 1]
+        if (cur) cur.reasoning += delta
+      }
       if (turnPerf) {
         turnPerf.deltas++
         if (!turnPerf.firstMs) {
@@ -478,7 +510,14 @@ async function main(): Promise<void> {
       }
       send({ type: 'reasoning', delta })
     },
-    onAssistantEnd: (text) => send({ type: 'assistant-end', text }),
+    onAssistantEnd: (text) => {
+      if (runningTurn && text) {
+        runningTurn.text = text
+        const cur = runningTurn.steps[runningTurn.steps.length - 1]
+        if (cur) cur.text = text
+      }
+      send({ type: 'assistant-end', text })
+    },
     onUsage: (usage) => {
       // 模型响应一到就把「当前上下文用了多少」推给界面：不必等这一轮跑完，
       // 长轮次里用户也能看到上下文正在长起来（参考图里那个百分比就是这么来的）
@@ -493,12 +532,45 @@ async function main(): Promise<void> {
       closeThought()
       const summary = summarizeCall(call.name, call.args)
       timeline?.toolStart(call, summary)
+      if (runningTurn) {
+        const row: LiveToolRow = {
+          id: call.id,
+          name: call.name,
+          summary,
+          status: 'run',
+          args: call.args,
+          step: runningTurn.step,
+        }
+        runningTurn.tools.push(row)
+        const cur = runningTurn.steps[runningTurn.steps.length - 1]
+        if (cur) cur.tools.push({ ...row })
+      }
       send({ type: 'tool-start', id: call.id, name: call.name, summary, args: call.args })
     },
     onToolEnd: (call: ToolCall, result) => {
       timeline?.toolEnd(call.id, { ok: result.ok, ms: result.ms, content: result.content })
       // 慢工具单独记一条：一轮卡这么久，多半就卡在这（键用 tool，别用 name——会盖掉记录自己的 name）
       if (result.ms >= 5000) perf.span('slow-tool', result.ms, { tool: call.name, ok: result.ok })
+      const preview = result.content.slice(0, PREVIEW_CHARS)
+      const images = result.images ?? []
+      if (runningTurn) {
+        const patch = (list: LiveToolRow[]): void => {
+          for (const t of list) {
+            if (t.id !== call.id) continue
+            t.status = result.ok ? 'ok' : 'fail'
+            t.ok = result.ok
+            t.ms = result.ms
+            t.preview = preview
+            if (images.length) t.images = images
+          }
+        }
+        patch(runningTurn.tools)
+        for (const st of runningTurn.steps) patch(st.tools)
+        const data = result.data as { items?: Array<{ text: string; done: boolean }> } | undefined
+        if (call.name === 'todo_write' && Array.isArray(data?.items)) {
+          runningTurn.todo = data.items
+        }
+      }
       send({
         type: 'tool-end',
         id: call.id,
@@ -507,16 +579,34 @@ async function main(): Promise<void> {
         ms: result.ms,
         bytes: result.content.length,
         // 结果开头一段：界面上点开某一行看的就是它（完整内容还在会话日志里）
-        preview: result.content.slice(0, PREVIEW_CHARS),
+        preview,
         error: result.ok ? '' : result.content.slice(0, 500),
         // 结构化结果：界面据此画专用卡片（todo → 计划卡）
         data: result.data,
         // 工具产出的图片（截图）：界面可以画缩略图，模型那边走 give-back
-        images: result.images ?? [],
+        images,
       })
     },
-    onVerifyStart: (label, round) => send({ type: 'verify-start', label, round }),
-    onVerifyEnd: (r, round) =>
+    onVerifyStart: (label, round) => {
+      if (runningTurn) {
+        runningTurn.verifies.push({ round, label, status: 'running' })
+      }
+      send({ type: 'verify-start', label, round })
+    },
+    onVerifyEnd: (r, round) => {
+      const out = r.output.slice(0, 3000)
+      if (runningTurn) {
+        const hit = runningTurn.verifies.find((v) => v.round === round && v.status === 'running')
+        if (hit) {
+          hit.label = r.label || hit.label
+          hit.status = r.ok ? 'ok' : 'fail'
+          hit.ms = r.ms
+          hit.exitCode = r.exitCode
+          hit.output = out
+        } else {
+          runningTurn.verifies.push({ round, label: r.label, status: r.ok ? 'ok' : 'fail', ms: r.ms, exitCode: r.exitCode, output: out })
+        }
+      }
       send({
         type: 'verify-end',
         label: r.label,
@@ -525,8 +615,9 @@ async function main(): Promise<void> {
         exitCode: r.exitCode,
         ms: r.ms,
         timedOut: r.timedOut,
-        output: r.output.slice(0, 3000),
-      }),
+        output: out,
+      })
+    },
   }
 
   /** 静态记忆规则放进 systemPrompt（保持不变以利于 Prompt Cache）；具体记忆条目走 runtimeContext */
@@ -599,10 +690,43 @@ async function main(): Promise<void> {
   // 判断「当前会话忙不忙」，以及切回来时要显示「运行中」。
   // running 必须在这之前声明：state() 里要用它判断「这一轮是不是正跑着」，
   // 声明放到下面会让 state() 头一次调用就撞上 TDZ（Cannot access 'running' before initialization）。
+  interface LiveToolRow {
+    id: string
+    name: string
+    summary: string
+    status: 'run' | 'ok' | 'fail'
+    ok?: boolean
+    ms?: number
+    preview?: string
+    args?: unknown
+    step: number
+    images?: Array<{ path: string; mime?: string }>
+  }
+  interface LiveStepSnapshot {
+    n: number
+    reasoning: string
+    text: string
+    tools: LiveToolRow[]
+  }
+  interface LiveTurnSnapshot {
+    turn: number
+    userText: string
+    files: Attachment[]
+    startedAt: number
+    step: number
+    reasoning: string
+    text: string
+    tools: LiveToolRow[]
+    steps: LiveStepSnapshot[]
+    verifies: Array<{ round: number; label: string; status: 'running' | 'ok' | 'fail'; ms?: number; exitCode?: number; output?: string }>
+    todo: Array<{ text: string; done: boolean }>
+    memories: Array<{ id: string; text: string }>
+  }
+
   let running = false
   let runningSession: string | undefined
   let runningStep = 0
-  let runningTurn: { turn: number; userText: string; files: Attachment[]; startedAt: number } | null = null
+  let runningTurn: LiveTurnSnapshot | null = null
 
   /** 最后一轮有没有收尾（进程被杀/崩掉时 turn/start 后面就不会有 turn/end 了） */
   const unfinishedTurn = (): boolean => {
@@ -797,6 +921,7 @@ async function main(): Promise<void> {
         if (fresh.length) {
           const items = fresh.map((m) => ({ id: m.id, text: m.text, at: m.at }))
           await turnSession.append({ kind: 'memory/saved', items })
+          if (runningTurn) runningTurn.memories.push(...items.map((m) => ({ id: m.id, text: m.text })))
           send({ type: 'memory-saved', items })
         }
       } catch (e) {

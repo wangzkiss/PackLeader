@@ -2,7 +2,7 @@ import { memo, useEffect, useState } from 'react'
 import type { LiveTurn } from '../types'
 import { Markdown } from './Markdown'
 import { ThinkingBar } from './ThinkingBar'
-import { ToolGroup } from './ToolGroup'
+import { ToolList } from './ToolGroup'
 import { TodoCard } from './TodoCard'
 
 const mmss = (ms: number): string => {
@@ -33,6 +33,7 @@ function LiveTurnCardView({
   onPreview?: (path: string) => void
 }) {
   const [now, setNow] = useState(Date.now())
+  const [open, setOpen] = useState(true)
   useEffect(() => {
     if (live.status !== 'running') return
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
@@ -63,6 +64,17 @@ function LiveTurnCardView({
     : live.reasoning
       ? live.reasoning.replace(/\s+/g, ' ').trim().slice(-46)
       : ''
+  const lastStep = live.steps[live.steps.length - 1]
+  const finalText = running
+    ? lastStep && lastStep.tools.length === 0
+      ? lastStep.text
+      : ''
+    : lastStep?.text || live.text
+  const mergedReasoning = live.steps
+    .map((s) => s.reasoning.trim())
+    .filter(Boolean)
+    .join('\n\n') || live.reasoning
+  const hasTrace = Boolean(mergedReasoning || live.tools.length > 0 || live.verifies.length > 0)
 
   return (
     <div className={`turn live ${live.status}`}>
@@ -82,7 +94,7 @@ function LiveTurnCardView({
           </div>
         </div>
       )}
-      <div className="turn-head static">
+      <button className="turn-head" onClick={() => setOpen((v) => !v)}>
         <span className="turn-status-line">
           <span className={`turn-dot ${running ? 'running' : live.status}`} />
           <span className="turn-verb">{statusText[live.status] ?? live.status}</span>
@@ -90,6 +102,7 @@ function LiveTurnCardView({
         </span>
         <span className="turn-sum-line">
           <span className="turn-sum-left">
+            {hasTrace ? (open ? '▾ ' : '▸ ') : ''}
             {live.tools.length} 次工具调用
             {totalMs > 0 ? ` · 共 ${(totalMs / 1000).toFixed(1)}s` : ''} · {steps} 步
           </span>
@@ -99,18 +112,22 @@ function LiveTurnCardView({
             {failed > 0 && <span className="fail"> · {failed} 失败</span>}
           </span>
         </span>
-      </div>
+      </button>
 
-      {live.reasoning && <ThinkingBar text={live.reasoning} running={running} />}
-      {live.tools.length > 0 && <ToolGroup tools={live.tools} defaultOpen={running} fileUrls={fileUrls} onPreview={onPreview} />}
-      {live.verifies.map((v, i) => (
-        <div key={`v-${v.round}-${i}`} className={`line-chip ${v.status === 'running' ? 'running' : v.status === 'ok' ? 'ok' : 'bad'}`}>
-          {v.status === 'running' ? '◌ 自动验证运行中 · ' : v.status === 'ok' ? '✓ 自动验证 · ' : '✗ 自动验证失败 · '}
-          {v.label}
-          {v.ms ? ` (${(v.ms / 1000).toFixed(1)}s)` : ''}
+      {open && hasTrace && (
+        <div className="turn-process">
+          {mergedReasoning && <ThinkingBar text={mergedReasoning} running={running && !finalText && !runningTool} />}
+          {live.tools.length > 0 && <ToolList tools={live.tools} fileUrls={fileUrls} onPreview={onPreview} />}
+          {live.verifies.map((v, i) => (
+            <div key={`v-${v.round}-${i}`} className={`line-chip ${v.status === 'running' ? 'running' : v.status === 'ok' ? 'ok' : 'bad'}`}>
+              {v.status === 'running' ? '◌ 自动验证运行中 · ' : v.status === 'ok' ? '✓ 自动验证 · ' : '✗ 自动验证失败 · '}
+              {v.label}
+              {v.ms ? ` (${(v.ms / 1000).toFixed(1)}s)` : ''}
+            </div>
+          ))}
         </div>
-      ))}
-      {live.text && <Markdown text={live.text} />}
+      )}
+      {finalText && <Markdown text={finalText} />}
       <TodoCard items={live.todo} tail={tail} />
       {live.memories.length > 0 && (
         <div className="memories">

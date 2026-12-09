@@ -95,6 +95,13 @@ export interface LiveFile {
   bytes?: number
 }
 
+export interface LiveStep {
+  n: number
+  reasoning: string
+  text: string
+  tools: ToolRow[]
+}
+
 export interface LiveTurn {
   turn: number
   userText: string
@@ -102,6 +109,7 @@ export interface LiveTurn {
   text: string
   reasoning: string
   tools: ToolRow[]
+  steps: LiveStep[]
   verifies: VerifyItem[]
   memories: MemoryItem[]
   todo: TodoItem[]

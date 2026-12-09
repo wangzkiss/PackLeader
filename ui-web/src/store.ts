@@ -1,6 +1,7 @@
 import type {
   Approval,
   HostEvent,
+  LiveStep,
   LiveTurn,
   MemoryItem,
   Mode,
@@ -175,6 +176,7 @@ const liveBase = (turn: number): LiveTurn => ({
   text: '',
   reasoning: '',
   tools: [],
+  steps: [{ n: 1, reasoning: '', text: '', tools: [] }],
   verifies: [],
   memories: [],
   todo: [],
@@ -183,6 +185,15 @@ const liveBase = (turn: number): LiveTurn => ({
   step: 1,
   startedAt: Date.now(),
 })
+
+const ensureSteps = (live: LiveTurn): LiveStep[] =>
+  live.steps.length ? live.steps : [{ n: Math.max(1, live.step || 1), reasoning: live.reasoning, text: live.text, tools: live.tools }]
+
+const updateLastStep = (live: LiveTurn, fn: (cur: LiveStep) => LiveStep): LiveStep[] => {
+  const list = ensureSteps(live)
+  const last = list[list.length - 1]!
+  return [...list.slice(0, -1), fn(last)]
+}
 
 const ensureLive = (s: State): LiveTurn | null => {
   if (s.live) return s.live
@@ -230,14 +241,24 @@ const applyEvent = (s: State, e: HostEvent): State => {
       const providers = (Array.isArray(e.providers) ? e.providers : s.providers) as Provider[]
       const baseURL = String(e.baseURL ?? '')
       const isRunningHere = Boolean(e.runningSession) && String(e.runningSession) === sessionId
-      const rt = e.runningTurn as { turn?: number; userText?: string; files?: LiveTurn['files']; startedAt?: number } | null | undefined
+      const rt = e.runningTurn as Partial<LiveTurn> | null | undefined
       let live: LiveTurn | null = changed ? null : s.live
-      if (isRunningHere && !live) {
+      if (isRunningHere && (!live || (rt && ((rt.steps?.length ?? 0) > live.steps.length || (rt.tools?.length ?? 0) > live.tools.length || (rt.reasoning?.length ?? 0) > live.reasoning.length)))) {
         const base = liveBase(typeof rt?.turn === 'number' ? rt.turn : 1)
         base.userText = String(rt?.userText ?? '')
         base.files = Array.isArray(rt?.files) ? rt!.files : []
         base.startedAt = typeof rt?.startedAt === 'number' && rt.startedAt > 0 ? rt.startedAt : Date.now()
-        base.step = Math.max(1, Number(e.runningStep ?? 1))
+        base.step = Math.max(1, Number(rt?.step ?? e.runningStep ?? 1))
+        base.reasoning = String(rt?.reasoning ?? '')
+        base.text = String(rt?.text ?? '')
+        base.tools = Array.isArray(rt?.tools) ? rt!.tools : []
+        base.steps =
+          Array.isArray(rt?.steps) && rt!.steps.length
+            ? rt!.steps
+            : [{ n: base.step, reasoning: base.reasoning, text: base.text, tools: base.tools }]
+        base.verifies = Array.isArray(rt?.verifies) ? rt!.verifies : []
+        base.todo = Array.isArray(rt?.todo) ? rt!.todo : []
+        base.memories = Array.isArray(rt?.memories) ? rt!.memories : []
         live = base
       }
       return {
@@ -328,23 +349,53 @@ const applyEvent = (s: State, e: HostEvent): State => {
     case 'step': {
       const live = ensureLive(s)
       if (!live) return next
-      return { ...next, live: { ...live, step: Number(e.step ?? live.step) }, runningStep: Number(e.step ?? 0) }
+      const n = Number(e.step ?? live.step)
+      const curList = ensureSteps(live)
+      const tail = curList[curList.length - 1]!
+      const steps =
+        tail.reasoning || tail.text || tail.tools.length
+          ? [...curList, { n, reasoning: '', text: '', tools: [] }]
+          : [...curList.slice(0, -1), { ...tail, n }]
+      return { ...next, live: { ...live, step: n, steps }, runningStep: n }
     }
     case 'text': {
       const live = ensureLive(s)
       if (!live) return next
-      return { ...next, live: { ...live, text: live.text + String(e.delta ?? '') } }
+      const delta = String(e.delta ?? '')
+      return {
+        ...next,
+        live: {
+          ...live,
+          text: live.text + delta,
+          steps: updateLastStep(live, (cur) => ({ ...cur, text: cur.text + delta })),
+        },
+      }
     }
     case 'reasoning': {
       const live = ensureLive(s)
       if (!live) return next
-      return { ...next, live: { ...live, reasoning: live.reasoning + String(e.delta ?? '') } }
+      const delta = String(e.delta ?? '')
+      return {
+        ...next,
+        live: {
+          ...live,
+          reasoning: live.reasoning + delta,
+          steps: updateLastStep(live, (cur) => ({ ...cur, reasoning: cur.reasoning + delta })),
+        },
+      }
     }
     case 'assistant-end': {
       const live = ensureLive(s)
       if (!live) return next
       const text = String(e.text ?? '')
-      return { ...next, live: { ...live, text: text || live.text } }
+      return {
+        ...next,
+        live: {
+          ...live,
+          text: text || live.text,
+          steps: updateLastStep(live, (cur) => ({ ...cur, text: text || cur.text })),
+        },
+      }
     }
     case 'tool-start': {
       const live = ensureLive(s)
@@ -357,7 +408,14 @@ const applyEvent = (s: State, e: HostEvent): State => {
         args: e.args,
         step: live.step,
       }
-      return { ...next, live: { ...live, tools: [...toolOf(live), row] } }
+      return {
+        ...next,
+        live: {
+          ...live,
+          tools: [...toolOf(live), row],
+          steps: updateLastStep(live, (cur) => ({ ...cur, tools: [...cur.tools, row] })),
+        },
+      }
     }
     case 'tool-end': {
       const live = ensureLive(s)
@@ -365,21 +423,24 @@ const applyEvent = (s: State, e: HostEvent): State => {
       const id = String(e.id ?? '')
       const ok = Boolean(e.ok)
       const images = Array.isArray(e.images) ? (e.images as ToolImage[]) : undefined
-      const rows = toolOf(live).map((t) =>
-        t.id === id
-          ? {
-              ...t,
-              status: ok ? ('ok' as const) : ('fail' as const),
-              ok,
-              ms: Number(e.ms ?? 0),
-              preview: String(e.preview ?? ''),
-              ...(images?.length ? { images } : {}),
-            }
-          : t,
-      )
+      const patchRows = (list: ToolRow[]): ToolRow[] =>
+        list.map((t) =>
+          t.id === id
+            ? {
+                ...t,
+                status: ok ? ('ok' as const) : ('fail' as const),
+                ok,
+                ms: Number(e.ms ?? 0),
+                preview: String(e.preview ?? ''),
+                ...(images?.length ? { images } : {}),
+              }
+            : t,
+        )
+      const rows = patchRows(toolOf(live))
+      const steps = ensureSteps(live).map((st) => ({ ...st, tools: patchRows(st.tools) }))
       const data = e.data as { items?: TodoItem[] } | undefined
       const todo = String(e.name ?? '') === 'todo_write' && Array.isArray(data?.items) ? data!.items! : live.todo
-      return { ...next, live: { ...live, tools: rows, todo } }
+      return { ...next, live: { ...live, tools: rows, steps, todo } }
     }
     case 'verify-start': {
       const live = ensureLive(s)

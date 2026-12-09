@@ -223,7 +223,7 @@ export class Agent {
     const { policy, session } = this.opts
     const extra = this.opts.runtimeContext ? (await this.opts.runtimeContext()).trim() : ''
     const parts = [
-      '[运行时上下文]',
+      '[系统上下文，非用户提问]',
       `工作目录：${policy.root}`,
       `当前模式：${policy.mode}（read-only 只能读；guarded 写/执行需逐条确认；full 不询问）`,
     ]
@@ -566,8 +566,9 @@ export class Agent {
           steps = step
         await session.append({ kind: 'step/start', turn, step })
         renderer?.onStepStart?.(step)
-        // 缓存安全的运行时上下文：仅在 cwd / mode / 记忆变化时追加快照，不改动 system 提示词前缀
-        await this.syncRuntimeContext()
+        // 仅在每轮第 1 步同步运行时上下文：不改动 system 前缀（保 Prompt Cache），
+        // 也不在轮内调完 remember 等工具后突然追加上下文快照导致模型误判为用户新提问
+        if (i === 1 && verifyRound === 0) await this.syncRuntimeContext()
 
         const buildStepMessages = (maxCharsOverride?: number): LlmMessage[] => {
           const msgs = this.messages(maxCharsOverride)

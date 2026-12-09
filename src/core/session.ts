@@ -647,7 +647,14 @@ export class Session {
         // 一批 tool/result 到此结束，截图可以补上了
         flushShots()
         if (e.kind === 'context/snapshot') {
-          out.push({ role: 'user', content: e.text })
+          // 若紧跟在本轮首条 user/message 之后（step 1 开头写入），投影到该 user/message 之前，
+          // 让用户真实提问始终排在最后、不被上下文快照盖住
+          const prev = out[out.length - 1]
+          if (prev && prev.role === 'user' && !prev.content.startsWith('[系统上下文') && !prev.content.startsWith('[运行时上下文]')) {
+            out.splice(out.length - 1, 0, { role: 'user', content: e.text })
+          } else {
+            out.push({ role: 'user', content: e.text })
+          }
         } else if (e.kind === 'user/message') {
           // 图片存在 attachment 目录里，请求前才读成 base64：日志里不存二进制
           const images = (e.files ?? [])

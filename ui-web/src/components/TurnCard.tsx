@@ -1,8 +1,8 @@
-import { memo, useMemo, useState } from 'react'
+import { memo, useMemo } from 'react'
 import type { RawEvent, SessionTurn, TodoItem, ToolImage, ToolRow } from '../types'
 import { Markdown } from './Markdown'
 import { ThinkingBar } from './ThinkingBar'
-import { ToolGroup } from './ToolGroup'
+import { ToolList } from './ToolGroup'
 import { TodoCard } from './TodoCard'
 
 const mmss = (ms: number): string => {
@@ -30,15 +30,9 @@ const statusText = (status: string): string => {
   }
 }
 
-interface StepModel {
-  n: number
-  reasoning: string
-  text: string
-  tools: ToolRow[]
-}
-
 interface DetailModel {
-  steps: StepModel[]
+  reasoning: string
+  tools: ToolRow[]
   approvals: Array<{ tool: string; decision: string }>
   verifies: Array<{ ok: boolean; label: string }>
   memories: string[]
@@ -84,36 +78,28 @@ const buildDetail = (events: RawEvent[]): DetailModel => {
   for (const e of events) {
     if (e.kind === 'approval/decided') decided.set(String(e.reqId ?? ''), String(e.decision ?? ''))
   }
-  const steps: StepModel[] = []
+  const reasonings: string[] = []
+  const tools: ToolRow[] = []
   const approvals: DetailModel['approvals'] = []
   const verifies: DetailModel['verifies'] = []
   const memories: string[] = []
-  let cur: StepModel = { n: 1, reasoning: '', text: '', tools: [] }
-  steps.push(cur)
+  let stepNo = 1
   for (const e of events) {
     switch (e.kind) {
       case 'step/start': {
-        const n = Number(e.step ?? steps.length + 1)
-        if (cur.tools.length || cur.reasoning || cur.text) {
-          cur = { n, reasoning: '', text: '', tools: [] }
-          steps.push(cur)
-        } else {
-          cur.n = n
-        }
+        stepNo = Number(e.step ?? stepNo + 1)
         break
       }
       case 'assistant/message': {
         const reasoning = String(e.reasoning ?? '').trim()
-        if (reasoning) cur.reasoning = reasoning
-        const text = String(e.text ?? '')
-        if (text.trim()) cur.text = text
+        if (reasoning) reasonings.push(reasoning)
         break
       }
       case 'tool/call': {
         const call = e.call as { id?: string; name?: string; args?: unknown } | undefined
         const id = String(call?.id ?? '')
         const res = results.get(id)
-        cur.tools.push({
+        tools.push({
           id,
           name: String(call?.name ?? ''),
           summary: argsSummary(String(call?.name ?? ''), call?.args),
@@ -122,7 +108,7 @@ const buildDetail = (events: RawEvent[]): DetailModel => {
           ms: res?.ms ?? 0,
           preview: res?.content ?? '',
           args: call?.args,
-          step: cur.n,
+          step: stepNo,
           ...(res?.images?.length ? { images: res.images } : {}),
         })
         break
@@ -142,7 +128,7 @@ const buildDetail = (events: RawEvent[]): DetailModel => {
         break
     }
   }
-  return { steps: steps.filter((s) => s.reasoning || s.text || s.tools.length), approvals, verifies, memories }
+  return { reasoning: reasonings.join('\n\n'), tools, approvals, verifies, memories }
 }
 
 
@@ -162,20 +148,6 @@ function UserBubble({ text, files }: { text: string; files?: Array<{ name?: stri
           </div>
         )}
       </div>
-    </div>
-  )
-}
-
-function StepChip({ n, text }: { n: number; text: string }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <div className={`step-chip${open ? ' open' : ''}`}>
-      <button className="step-head" onClick={() => setOpen(!open)}>
-        <span className="step-no">第 {n} 步</span>
-        <span className="step-sep">▸</span>
-        <span className="step-text">{text.replace(/\s+/g, ' ').trim()}</span>
-      </button>
-      {open && <div className="step-body">{text}</div>}
     </div>
   )
 }
@@ -247,16 +219,8 @@ function TurnCardView({
       {open && (
         <div className="turn-process">
           {loading && <div className="dim">正在读取这一轮的过程…</div>}
-          {detail?.steps.map((s, i) => {
-            const isDupFinal = i === detail.steps.length - 1 && Boolean(t.finalText) && s.text.trim() === t.finalText.trim()
-            return (
-              <div key={i} className="step-block">
-                {s.reasoning && <ThinkingBar text={s.reasoning} />}
-                {s.tools.length > 0 && <ToolGroup tools={s.tools} defaultOpen fileUrls={fileUrls} onPreview={onPreview} />}
-                {s.text && !isDupFinal && <StepChip n={s.n} text={s.text} />}
-              </div>
-            )
-          })}
+          {detail?.reasoning && <ThinkingBar text={detail.reasoning} />}
+          {detail && detail.tools.length > 0 && <ToolList tools={detail.tools} fileUrls={fileUrls} onPreview={onPreview} />}
           {detail?.approvals.map((a, i) => (
             <div key={`a-${i}`} className="line-chip">
               审批 · <code>{a.tool}</code> · {a.decision}

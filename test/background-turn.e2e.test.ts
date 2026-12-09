@@ -144,7 +144,7 @@ test('切走不中断：A 跑着时切到 B，A 那一轮继续跑到 done，事
 
 test('切回正在跑的会话：ready 报 runningSession + runningStep，界面据此显示运行中', async () => {
   const { host, llm } = await boot([
-    { toolCalls: [{ id: 'c1', name: 'write', args: { path: 'b.txt', content: 'y\n' } }] },
+    { reasoning: '先思考怎么写文件', toolCalls: [{ id: 'c1', name: 'write', args: { path: 'b.txt', content: 'y\n' } }] },
     { text: '完成' },
   ])
   try {
@@ -165,6 +165,17 @@ test('切回正在跑的会话：ready 报 runningSession + runningStep，界面
     const readyA = await host.next('ready')
     assert.equal(String(readyA.runningSession), aId)
     assert.ok(Number(readyA.runningStep) >= 1, '要带上跑到第几步')
+    const rt = readyA.runningTurn as {
+      reasoning?: string
+      tools?: Array<{ name: string; status: string }>
+      steps?: Array<{ reasoning: string; tools: Array<{ name: string }> }>
+    }
+    assert.ok(rt, '切回运行中会话要带上完整 runningTurn 快照')
+    assert.match(String(rt.reasoning ?? ''), /先思考怎么写文件/, '切回后思考内容不能丢失')
+    assert.equal(rt.tools?.length, 1, '切回后正在执行的工具步骤不能隐藏')
+    assert.equal(rt.tools?.[0]?.name, 'write')
+    assert.equal(rt.steps?.length, 1)
+    assert.match(rt.steps?.[0]?.reasoning ?? '', /先思考怎么写文件/)
 
     host.send({ cmd: 'approve', reqId: String(ap.reqId), decision: 'allowed-once' })
     const end = await host.next('turn-end')

@@ -3,6 +3,7 @@
 轻量单机 Agent：读文件、跑命令、改代码，带审批、审计、撤销、续跑。
 
 零依赖、零构建：Node ≥ 22.18 直接跑 TypeScript，不需要 `npm install`，不需要打包器。
+唯一的第三方库是 `server-ops` 技能要用的 `ssh2`，它以 vendor 形式躺在 `src/skills/server-ops/node_modules/` 里随包入库，所以装机、clone 之后都不用再联网装依赖。
 
 ```bash
 node src/cli.ts doctor     # 先自检：node / shell / 数据目录 / 端点 / 模型
@@ -11,9 +12,9 @@ npm run demo               # 离线 demo，不需要 API Key
 
 - 命令行：单次执行 / 交互模式 / 审计 / 撤销 / 会话列表 / 性能报告
 - 桌面窗口：`pl gui`，WebView2 + React（C# 壳，系统自带 WebView2 运行时），没有 web 服务、不监听端口；旧 WPF/PowerShell 界面保留为 `pl gui --ps`
-- 28 个工具 = 23 个内置 + 5 个技能插件工具（Archery / JumpServer / EO 部署 / DevOps / DBX）；技能插件启用即免审批，修改类操作逐条确认
+- 29 个工具 = 23 个内置 + 6 个技能插件工具（Archery / JumpServer / EO 部署 / DevOps / 服务器运维 SSH / DBX）；技能插件启用即免审批，修改类操作逐条确认
 - 跨会话记忆（`remember`，按工作目录分文件，界面上可撤销）、截图验证（`screenshot` / `view_image`）、会话分叉、跨会话全文搜索
-- 安装包：2.74 MB 自解压 exe + 871 KB 便携版，不含 Node 运行时
+- 安装包：12.5 MB 自解压 exe + 3.1 MB 便携版，不含 Node 运行时（大头是 `server-ops` 技能 vendor 的 `ssh2` 及其原生模块的编译中间产物）
 
 ---
 
@@ -28,7 +29,7 @@ turn → step → tool batch，事件全量落盘，`--max-steps` 保护（命�
 - **插话队列**：运行中发来的消息进队列，在步骤边界插进上下文，不打断正在跑的工具。
 - **缓存安全的运行时上下文**：工作目录 / 权限档 / 记忆 / 已启用技能变化时追加一条 `context/snapshot` 事件（带 hash，hash 没变就不追加），不去改 system 提示词前缀，Prompt Cache 不失效。
 
-### 28 个工具
+### 29 个工具
 
 | 类别 | 工具 |
 |---|---|
@@ -38,7 +39,7 @@ turn → step → tool batch，事件全量落盘，`--max-steps` 保护（命�
 | 便签（1） | `todo_write`（界面画成「执行方案」清单，反复写就原地更新进度） |
 | 交互（1） | `ask`（向用户提一个选择题，界面画成选项卡） |
 | 记忆（1） | `remember`（写进 `<数据目录>/memory/<cwd 指纹>.jsonl`，下一轮起进系统提示；界面上带「撤销」） |
-| 技能插件（5） | `archery` `jumpserver` `eo` `devops` `dbx`（见下节） |
+| 技能插件（6） | `archery` `jumpserver` `eo` `devops` `server-ops` `dbx`（见下节） |
 
 几个值得知道的细节：
 
@@ -51,7 +52,7 @@ turn → step → tool batch，事件全量落盘，`--max-steps` 保护（命�
 
 只读工具（`permission: 'read'`）在同一批里并行跑，写类工具独占执行；落盘顺序仍按模型给的顺序，保证 `tool` 消息和 `tool_calls` 对齐。
 
-### 技能插件（5 个）
+### 技能插件（6 个）
 
 | 技能 id | 工具名 | 干什么 | 权限 |
 |---|---|---|---|
@@ -59,6 +60,7 @@ turn → step → tool batch，事件全量落盘，`--max-steps` 保护（命�
 | `jumpserver` | `jumpserver` | 堡垒机执行命令：默认 koko 网页终端（作业中心被关也能用），备用 AccessKey 作业中心 | write |
 | `eo-deploy` | `eo` | EO 部署（Jenkins + GitLab）：`list` / `branches` 只读探路，`build` / `deploy` / `redeploy` / `merge` 需确认，prod 单独确认 | write |
 | `devops` | `devops` | DevOps（Redmine）问题查询与流转：指派给我的 / 我报告的 / 搜索 / 详情 / 可选状态 | write |
+| `server-ops` | `server-ops` | 开发（10.1.10.125）/ 测试（10.1.10.147）服务器直连 SSH 看后端服务状态与日志：`run` / `services` / `logs` / `disk`；线上生产走 `jumpserver`，绝不直连 | write |
 | `dbx-mcp` | `dbx` | 通过 `@dbx-app/mcp-server` 访问 DBX 配置的内部开发 / 测试库：列连接 / 库 / 表、查结构、执行查询、添加连接 | write |
 
 - 每个技能 = 一份 `SKILL.md`（用法与纪律，设置面板可看全文）+ 零依赖 Node.js 脚本；脚本作为独立进程跑，复用 PackLeader 自己的 Node。
@@ -67,7 +69,7 @@ turn → step → tool batch，事件全量落盘，`--max-steps` 保护（命�
 - **修改类操作另有门禁**：模型必须先向用户展示「目标资产 + 完整命令 / SQL + 影响」并得到本次明确同意，再带 `allowMutating=true` 重发；没带就拒绝执行（退出码 3）。同意过 A 不代表同意 B，逐条确认。
 - 未启用时调用直接返回「去 设置 → 技能插件 里打开它」，不启动子进程；缺凭据时给配置指引。工具 schema 始终在清单里，不随启用状态增删（避免改动 system 前缀影响缓存）。
 - 入口：标题栏的插件图标打开独立的「技能插件」面板（启停 / 凭据 / `SKILL.md` 全文）。
-- 超时：`archery` / `devops` / `dbx` 120s，`jumpserver` 的 `run` 300s、其余动作 90s，`eo` 600s。`dbx` 的参数经 `--args-file` 临时文件传递（Windows shell 会剥掉 JSON 里的引号）。
+- 超时：`archery` / `devops` / `server-ops` / `dbx` 120s，`jumpserver` 的 `run` 300s、其余动作 90s，`eo` 600s。`dbx` 的参数经 `--args-file` 临时文件传递（Windows shell 会剥掉 JSON 里的引号）。
 
 ### 三档权限 + 审批
 
@@ -108,6 +110,8 @@ turn → step → tool batch，事件全量落盘，`--max-steps` 保护（命�
 
 本轮只要有 `write` / `edit` 成功落盘，收尾前自动跑一遍项目测试：认 `package.json` 的 `scripts.test`（按 lockfile 选 npm / pnpm / yarn）、`Cargo.toml`、`go.mod`、`pyproject.toml` / `pytest.ini` / `setup.cfg` / `tox.ini`；认不出就跳过并说明。失败输出回灌给模型让它自己修，默认只重试 1 轮（`maxVerifyRounds`），超时 180s。关掉用 `--no-verify`，指定命令用 `--verify "node --test"`。
 
+两个容易踩的坑已经处理掉了：Windows 上包管理器要写成 `npm.cmd` / `pnpm.cmd` / `yarn.cmd`（PowerShell 会把 `npm` 解析成 `npm.ps1`，Restricted 执行策略下永远 exit 1，`Verifier.command` 存真正执行的命令名，`npm test` 只用于展示）；输出全是绿字但退出码非 0（进程被外部中断）时只发一条提醒、不重试，不把假失败回灌给模型去改本来对的代码。
+
 ### 性能日志与卡顿定位
 
 启动慢、用着卡、一轮没反应——光靠界面运行日志（每次启动清空、只有启动打点和异常）没法复盘。所以另有一套结构化的 perf 日志：
@@ -135,6 +139,8 @@ node ui-web/scripts/bridge.mjs --session <id>   # dev 时把浏览器接到 host
 - host 的每条事件带单调 `seq`；界面发现断档会发 `resync` 重新对齐。流式正文在 host 侧按 40ms 合批，IPC 行数降一个数量级。
 - **排队消息条**：一轮跑着的时候直接回车，消息进队列而不是打断当前轮；本轮正常结束（不是取消 / 出错）后自动发队首。队列里的每条可以编辑、删除，或点「立即发送」改成插话（直接进当前上下文）。
 - **斜杠命令**：`/compact` `/undo [轮次]` `/new` `/cost` `/mode <档位>` `/model <模型名>` `/help`，输入 `/` 出补全菜单。
+- **思考等级**：模型名右侧的档位选择器（跟随模型 / 快速 / 标准 / 深入），切完立刻生效并写回 `config.json`；`auto` 表示请求里连 `reasoning_effort` 键都不出现，免得兼容端点遇到不认识的取值直接 400。host 侧命令 `set-reasoning`、回推事件 `reasoning-level`。
+- **打开历史会话直接看最新内容**：进会话 / 切轮时先贴底，直到内容高度连续稳定约 300ms；用户自己滚一下、点一下或碰触屏就把滚动权交还，另有 4s 兜底超时，不会把人往上翻的时候硬拽回去。
 - 审批卡三个按钮：允许一次 / 本会话允许 / 拒绝；提问卡支持选项 + 自定义补充回答 + 跳过。
 - 附件：`＋ 附件`（系统文件框）、拖文件入窗、`Ctrl+V` 贴图；路径由壳拿（WebView2 的 `AdditionalObjects`），界面不碰文件系统。
 - 会话：右键或 `⋯` 支持重命名 / 移到分组 / 取消分组 / 删除，也支持把会话直接拖到分组头上移组；侧栏搜索框跨会话全文搜索；后台运行的会话带圆点；轮卡上有「分叉」；记忆卡片可「撤销」。
@@ -168,6 +174,7 @@ OpenAI 兼容流式适配器：`tool_calls` 按 index 分片聚合、`reasoning_
   "baseURL": "http://127.0.0.1:19790/v1",
   "apiKey": "sk-...",
   "model": "deepseek-flash",
+  "reasoningEffort": "auto",
   "vision": true,
   "firstByteSecs": 120,
   "idleSecs": 180,
@@ -180,6 +187,7 @@ OpenAI 兼容流式适配器：`tool_calls` 按 index 分片聚合、`reasoning_
 | `mode` | 权限档：`read-only` / `guarded` / `full`；界面上切过一次就记下来 | `guarded` |
 | `verify` | 验证命令；留空＝自动识别 | 空 |
 | `vision` | 模型能不能看图（开了才把图片作为 image part 发过去） | `true` |
+| `reasoningEffort` | 思考等级：`auto`（不发 `reasoning_effort`，由服务端默认）/ `low` / `medium` / `high`；界面上在模型名右侧切，命令行从这份配置读 | `auto` |
 | `firstByteSecs` | 请求发出到收到第一个字节（取值 5–3600） | 120 秒 |
 | `idleSecs` | 流式输出中两段数据之间最长间隔（取值 5–3600） | 180 秒 |
 | `requestSecs` | 单次请求整体上限（取值 30–7200） | 900 秒 |
@@ -228,7 +236,7 @@ OpenAI 兼容流式适配器：`tool_calls` 按 index 分片聚合、`reasoning_
 ├─ ckpt/<session>/<turn>-<step>-<call>/   # 写前快照 + manifest
 ├─ files/<会话id>/                 # 附件副本
 ├─ memory/<cwd 指纹>.jsonl         # 长期记忆，按工作目录分文件
-├─ skills/<id>/                   # 物化后的技能插件（SKILL.md + 脚本）
+├─ skills/<id>/                   # 物化后的技能插件（SKILL.md + 脚本；server-ops 还带 vendor 的 ssh2）
 ├─ skills/.cred/*.json            # 技能凭据（只存本机，不进日志明文）
 ├─ shots/                          # 截图 PNG
 ├─ spill/<ts>-<sha>.log           # 被截断的完整输出
@@ -238,7 +246,7 @@ OpenAI 兼容流式适配器：`tool_calls` 按 index 分片聚合、`reasoning_
 
 ### 已知没做
 
-diff 预览、全屏 TUI、内置 ripgrep、SEA 单文件分发；启动器的 perf 日志目录还没跟 `~/.packleader/logs` 统一。
+全屏 TUI、内置 ripgrep、SEA 单文件分发；启动器的 perf 日志目录还没跟 `~/.packleader/logs` 统一。
 
 ---
 
@@ -295,13 +303,13 @@ dist\PackLeader-Setup-0.1.0.exe --uninstall /S # 静默卸载
 
 | 产物 | 大小 | 说明 |
 |---|---|---|
-| `dist/PackLeader-Setup-0.1.0.exe` | 2.74 MB | 安装包：自解压 + 开始菜单 / 桌面快捷方式 + 开机自启选项 + 注册卸载项，带安装界面，支持 `/S` 静默 |
-| `dist/PackLeader-0.1.0-portable.zip` | 871 KB | 便携版：解压即用，双击 `PackLeader.exe` 开窗口 |
+| `dist/PackLeader-Setup-0.1.0.exe` | 12.47 MB | 安装包：自解压 + 开始菜单 / 桌面快捷方式 + 开机自启选项 + 注册卸载项，带安装界面，支持 `/S` 静默 |
+| `dist/PackLeader-0.1.0-portable.zip` | 3.09 MB | 便携版：解压即用，双击 `PackLeader.exe` 开窗口 |
 
-负载（`dist/stage`）62 个文件 / 2.67 MB，**不含 Node 运行时**，复用系统 Node。
+负载（`dist/stage`）134 个文件 / 12.39 MB，**不含 Node 运行时**，复用系统 Node。体积里约 9 MB 是 `server-ops` 技能 vendor 的 `ssh2` 里 node-gyp 留下的编译中间产物（`lib/protocol/crypto/build/` 下的 `.pdb` / `.obj` / `.iobj` / `.lib`），运行时不靠它们，目前还没从负载里剔掉。
 
 - 构建脚本：`scripts/build-dist.ps1`（壳用 `scripts/build-desk.ps1`），只用系统自带的东西——`csc.exe`（.NET Framework 4.8）编译启动器 / WebView2 壳 / 安装包，图标脚本现画，负载用自定义容器（`payload.bin`，不压缩，省一个 Compression 引用）嵌进安装包，**不需要 NSIS / Inno / WiX**。
-- 负载只带运行时需要的东西：`package.json` `README.md` `src/`（含 `src/skills/`）`ui/` `desk/`（壳的 4 个文件）+ 编译好的 `ui-web/dist/`；`*.bak` / `*.orig` / `*.rej` / `*.map` / `*.log` / `*.pyc` / `__pycache__` 这类备份与调试残留会被跳过，不进包。
+- 负载只带运行时需要的东西：`package.json` `README.md` `src/`（含 `src/skills/`，连 `server-ops` vendor 的 `node_modules/` 一起）`ui/` `desk/`（壳的 4 个文件）+ 编译好的 `ui-web/dist/`；`*.bak` / `*.orig` / `*.rej` / `*.map` / `*.log` / `*.pyc` / `__pycache__` 这类备份与调试残留会被跳过，不进包。
 - 安装包的行为：先关掉正在运行的旧实例（否则覆盖安装 `IOException`）、文件被占用时改名再写、写 `HKCU` 卸载项、建开始菜单 / 桌面快捷方式、勾了自启就写 `--tray` 启动项。
 - 卸载：应用和功能、开始菜单右键、或双击安装目录里的 `Uninstall.exe`（按「文件名 + 参数」识别，弹出的是卸载界面）。默认保留会话记录和 `config.json`，勾选「同时删除会话记录和配置」才清 `%USERPROFILE%\.packleader` + `%LOCALAPPDATA%\PackLeader`；自删除交给一个旁观 `Wait-Process` 的进程做。
 
@@ -309,9 +317,11 @@ dist\PackLeader-Setup-0.1.0.exe --uninstall /S # 静默卸载
 
 | 方案 | 安装包 | 前提 |
 |---|---|---|
-| 启动器 + 系统 Node（当前） | 2.74 MB | 需 Node ≥ 22.18 |
+| 启动器 + 系统 Node（当前） | 12.5 MB | 需 Node ≥ 22.18 |
 | Node SEA 单文件 | 30–33 MB | 无 |
 | Rust / Tauri 重写引擎 | 9–12 MB | 无 |
+
+当前这 12.5 MB 里约 9 MB 是 `ssh2` 的构建残留（`.pdb` / `.obj` 这些），把 `lib/protocol/crypto/build/` 从负载里剔掉就能回到 3 MB 出头的量级——这是后面最容易做的一笔瘦身，还没做。
 
 ---
 

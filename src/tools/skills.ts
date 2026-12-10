@@ -179,7 +179,7 @@ export function createSkillTools(opts: {
     tools.push({
       name: 'archery',
       description:
-        '通过 Archery 平台只读查询生产数据库（全程进平台审计）。action=instances 列可查询实例（keyword 模糊过滤）；dbs 列实例的库；tables 列库里的表；desc 查表结构（字段/类型/键/注释）；query 执行只读 SQL（默认限 100 行，limit 可调）；login 验证登录。' +
+        '通过 Archery 平台只读查询生产数据库（全程进平台审计）。环境分工：线上/生产库用 archery，开发/测试库用 dbx，不要混用。action=instances 列可查询实例（keyword 模糊过滤）；dbs 列实例的库；tables 列库里的表；desc 查表结构（字段/类型/键/注释）；query 执行只读 SQL（默认限 100 行，limit 可调）；login 验证登录。' +
         '纪律：查陌生表前必须先 desc——字段含义/状态字典值都在注释里，不许猜（alert_status=1 可能是「正常」）；注意软删除（status=0 常为已删除，以注释为准）并在结果里说明是否过滤。' +
         '只允许 SELECT/SHOW/DESC/EXPLAIN，多语句与写操作在脚本层直接拒绝（退出码 3）；DDL/DML 引导用户走 Archery 网页工单人工审批，不提供绕过。凭据在设置面板配置，不要向用户索要或回显。',
       parameters: {
@@ -476,7 +476,7 @@ export function createSkillTools(opts: {
     tools.push({
       name: 'dbx',
       description:
-        '通过 DBX MCP（@dbx-app/mcp-server）访问 DBX 配置的内部开发/测试数据库。action=connections 列已配连接；databases 列某连接的库（connection 必填）；tables 列表（connection+database）；describe 查表结构（connection+database+table）；query 执行 SQL（connection+sql，默认 100 行，maxRows 可到 1000）；add-connection 添加连接（name/host/dbType 必填，port/user/password/database 可选）；tools 列 MCP 全部工具；call 通用调用（tool+args JSON）。' +
+        '通过 DBX MCP（@dbx-app/mcp-server）访问 DBX 配置的内部开发/测试数据库。环境分工：开发/测试库用 dbx，线上/生产库用 archery，不要混用。action=connections 列已配连接；databases 列某连接的库（connection 必填）；tables 列表（connection+database）；describe 查表结构（connection+database+table）；query 执行 SQL（connection+sql，默认 100 行，maxRows 可到 1000）；add-connection 添加连接（name/host/dbType 必填，port/user/password/database 可选）；tools 列 MCP 全部工具；call 通用调用（tool+args JSON）。' +
         'connection 传连接名（eo-mysql-dev/eo-mysql-test 等）或 ID。纪律：先 connections 确认连接，查陌生表先 describe；默认只读 SELECT/SHOW/DESC/EXPLAIN；写操作先向用户展示完整 SQL+目标连接+影响并得到本次明确同意，再带 allowMutating=true；生产连接默认不碰。凭据在 DBX 本地存储/设置面板，不要索要或回显。',
       parameters: {
         type: 'object',

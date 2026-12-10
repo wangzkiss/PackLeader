@@ -817,11 +817,11 @@ async function main(): Promise<void> {
       if (def.id === 'archery') {
         lines.push(
           `- archery：Archery 只读数据库查询已启用（地址 ${cfg.url || 'http://10.1.10.129'}）。` +
-            '查生产库用它，不要用 shell 直连数据库；查陌生表先 desc 看注释再写 SQL；写操作走网页工单，不要尝试绕过。',
+            '环境分工：线上/生产库用 archery，开发/测试库用 dbx——不要混用。不要用 shell 直连数据库；查陌生表先 desc 看注释再写 SQL；写操作走网页工单，不要尝试绕过。',
         )
       } else if (def.id === 'dbx-mcp') {
         lines.push(
-          '- dbx：DBX MCP 数据库连接已启用（内部开发/测试环境）。先 connections 确认连接名（eo-mysql-dev/eo-mysql-test 等），查陌生表先 describe；默认只读，写操作先征得用户同意再带 allowMutating=true；生产连接默认不碰。',
+          '- dbx：DBX MCP 数据库连接已启用。环境分工：开发/测试库用 dbx，线上/生产库用 archery——不要混用。先 connections 确认连接名（eo-mysql-dev/eo-mysql-test 等），查陌生表先 describe；默认只读，写操作先征得用户同意再带 allowMutating=true；生产连接默认不碰。',
         )
       } else if (def.id === 'eo-deploy') {
         lines.push(

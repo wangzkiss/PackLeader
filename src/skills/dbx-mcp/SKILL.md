@@ -3,6 +3,12 @@
 通过 `@dbx-app/mcp-server`（stdio MCP）访问 DBX 里配置的数据库连接。
 桥接脚本 `dbx_mcp_bridge.cjs`（本目录）：拉起 MCP 服务 → initialize → tools/call → 退出。
 
+## 环境分工（硬性，先读这条）
+
+- **开发环境 / 测试环境数据库 → 用本技能（dbx）查询**，不要用 archery，也不要用 shell 直连。
+- **线上（生产）环境数据库 → 用 archery 技能查询**（只读、进平台审计），不要用 dbx 连生产。
+- 判断依据：连接名/实例名带 dev/test/开发/测试 的走 dbx；带 prod/现网/生产 的走 archery。拿不准先问用户是哪个环境。
+
 ## 前置
 
 - 已安装：`npm install -g @dbx-app/mcp-server`（命令 `dbx-mcp-server`）。

@@ -5,6 +5,12 @@ description: Query production databases read-only through Archery (v1.8.5) with 
 
 # Archery 只读数据库查询
 
+## 环境分工（硬性，先读这条）
+
+- **线上（生产）环境数据库 → 用本技能（archery）查询**，只读、全程进平台审计。
+- **开发环境 / 测试环境数据库 → 用 dbx 技能（DBX MCP）查询**，不要用 archery 查开发/测试库。
+- 判断依据：实例名带 prod/现网/生产 的走 archery；带 dev/test/开发/测试 的走 dbx。拿不准先问用户是哪个环境。
+
 通过 Archery（v1.8.5，`http://10.1.10.129`）执行**只读** SQL 查询。Session 认证模拟网页内部接口调用（REST API 白名单管理员未批，本技能走 `/query/` 等网页内部接口），查询全程进 Archery 审计。写操作在脚本层直接拒绝，须走网页工单人工审批。
 
 ## 环境与文件

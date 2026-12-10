@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, stat, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { dayStamp, newRunId, parsePerfLine, PerfLog, perfDir, logsDir, prunePerfDir } from '../src/core/perf.ts'
+import {
+  dayStamp,
+  newRunId,
+  parsePerfLine,
+  PerfLog,
+  perfDir,
+  logsDir,
+  prunePerfDir,
+  shouldEmitResSample,
+  type ResThrottleState,
+} from '../src/core/perf.ts'
 import { adviceOf, analyze, loadPerfRecords, renderPerfReport } from '../src/core/perfreport.ts'
 import { loadSettings, saveSettings } from '../src/core/settings.ts'
 
@@ -245,4 +255,72 @@ test('perfreport: 支持 WebView2 新壳的 desk 日志与启动分段', async (
   const report = renderPerfReport(views, { dir }).join('\n')
   assert.match(report, /WebView2 210ms/)
   assert.match(report, /前端就绪 380ms/)
+})
+
+test('perf & perfreport: 支持 logs/perf/desk-*.jsonl 子目录读取与清理，以及 host point:res/loop-lag 和 desk res.fps', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pl-perf-sub-'))
+  const perfSub = join(dir, 'perf')
+  await mkdir(perfSub, { recursive: true })
+  const today = dayStamp()
+
+  // 写入根目录 host-*.jsonl（采用实际 point:res / point:loop-lag 格式）
+  const hostLines = [
+    JSON.stringify({ v: 1, src: 'host', run: 'r-merge', ts: 1000, mono: 100, type: 'point', name: 'start' }),
+    JSON.stringify({ v: 1, src: 'host', run: 'r-merge', ts: 1100, mono: 200, type: 'point', name: 'loop-lag', lag_ms: 260, busy: true }),
+    JSON.stringify({ v: 1, src: 'host', run: 'r-merge', ts: 1200, mono: 300, type: 'point', name: 'res', cpu: 1.2, rss_mb: 75, heap_mb: 15, busy: true }),
+    JSON.stringify({ v: 1, src: 'host', run: 'r-merge', ts: 1300, mono: 400, type: 'point', name: 'res', cpu: 0.4, rss_mb: 98, heap_mb: 19, busy: false }),
+  ]
+  await writeFile(join(dir, `host-${today}.jsonl`), `${hostLines.join('\n')}\n`, 'utf8')
+
+  // 写入 perf/ 子目录 desk-*.jsonl（含 res.fps）与一个过旧的 desk 文件
+  const deskLines = [
+    JSON.stringify({ v: 1, src: 'desk', run: 'r-merge', ts: 900, mono: 0, type: 'start', name: 'desk' }),
+    JSON.stringify({ v: 1, src: 'desk', run: 'r-merge', ts: 1150, mono: 250, type: 'span', name: 'web-ready', dur_ms: 250 }),
+    JSON.stringify({ v: 1, src: 'desk', run: 'r-merge', ts: 1250, mono: 350, type: 'res', cpu: 0.5, rss_mb: 90, fps: 28, jank: 1 }),
+  ]
+  await writeFile(join(perfSub, `desk-${today}.jsonl`), `${deskLines.join('\n')}\n`, 'utf8')
+  const oldDesk = join(perfSub, 'desk-20200101.jsonl')
+  await writeFile(oldDesk, '{}\n', 'utf8')
+  await utimes(oldDesk, new Date('2020-01-01T00:00:00Z'), new Date('2020-01-01T00:00:00Z'))
+
+  const recs = await loadPerfRecords(dir, { days: 2 })
+  const views = analyze(recs)
+  assert.equal(views.length, 1, 'logs/host 与 logs/perf/desk 的同 run 记录应合并')
+  const v = views[0]!
+  assert.equal(v.startup.webReady, 250)
+  assert.equal(v.loopLagCount, 1, 'host 的 point:loop-lag(lag_ms) 必须被统计')
+  assert.equal(v.loopLagMax, 260)
+  assert.equal(v.fpsMin, 28, 'desk 的 res.fps 必须纳入帧率统计')
+  assert.equal(v.fpsSamples, 1)
+  assert.equal(v.resFirst?.rss_mb, 75)
+  assert.equal(v.resLast?.rss_mb, 90)
+
+  const removed = await prunePerfDir(dir, Date.now())
+  assert.deepEqual(removed, ['perf/desk-20200101.jsonl'])
+  assert.equal(await exists(oldDesk), false, '过旧的 perf/desk-*.jsonl 应被清理')
+  assert.equal(await exists(join(perfSub, `desk-${today}.jsonl`)), true, '当天的 desk 日志不能删')
+})
+
+test('perf: shouldEmitResSample 空闲心跳降频到 60s，活跃或波动立即放行', () => {
+  const st: ResThrottleState = { lastWriteAt: 0, lastRss: -1, lastBusy: null }
+  // 首次采样必写
+  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 70, busy: false }, 10_000), true)
+  // 5s 后仍然空闲且无变化：跳过
+  assert.equal(shouldEmitResSample(st, { cpu: 0.1, rssMb: 71, busy: false }, 15_000), false)
+  // 30s 后内存波动 ≥5MB：立即写
+  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: false }, 40_000), true)
+  // 5s 后空闲无变化：跳过
+  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: false }, 45_000), false)
+  // CPU ≥0.5：立即写
+  assert.equal(shouldEmitResSample(st, { cpu: 0.8, rssMb: 76, busy: false }, 50_000), true)
+  // 满 60s 空闲心跳：写一条
+  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: false }, 110_000), true)
+  // 进入忙碌状态：立即写
+  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: true }, 115_000), true)
+  // 忙碌中每次 5s 都写
+  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: true }, 120_000), true)
+  // 从忙碌切回空闲：立即写一次状态切换
+  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: false }, 125_000), true)
+  // 之后继续空闲无变化：跳过
+  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: false }, 130_000), false)
 })

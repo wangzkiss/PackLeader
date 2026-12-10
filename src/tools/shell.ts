@@ -142,7 +142,15 @@ export function runShell(
     const child = spawn(shell.file, shell.args(command), {
       cwd: opts.cwd,
       windowsHide: true,
-      env: { ...process.env, NO_COLOR: '1', PAGER: 'cat', GIT_PAGER: 'cat' },
+      env: {
+        ...process.env,
+        NO_COLOR: '1',
+        PAGER: 'cat',
+        GIT_PAGER: 'cat',
+        // 中文 Windows 上 Python 管道默认走 GBK，不设这两项会把中文输出变成乱码
+        PYTHONIOENCODING: 'utf-8',
+        PYTHONUTF8: '1',
+      },
     })
 
     const finish = (exitCode: number) => {
@@ -159,7 +167,12 @@ export function runShell(
     const killTree = () => {
       if (isWin && child.pid) {
         try {
-          spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
+          const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore',
+          })
+          killer.on('error', () => undefined)
+          killer.unref?.()
         } catch {
           child.kill()
         }
@@ -240,9 +253,10 @@ export function createShellTools(opts: { cwd: string; timeoutMs?: number }): Too
     permission: 'write',
     async run(ctx, args) {
       const command = needString(args, 'command')
+      const timeoutMs = optNumber(args, 'timeout_ms') ?? opts.timeoutMs ?? 300_000
       const r = await runShell(command, {
         cwd: opts.cwd,
-        timeoutMs: optNumber(args, 'timeout_ms') ?? opts.timeoutMs ?? 300_000,
+        timeoutMs,
         signal: ctx.signal,
         shell,
       })

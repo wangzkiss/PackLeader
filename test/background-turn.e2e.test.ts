@@ -209,3 +209,61 @@ test('正在跑的会话被删掉：先停下来再删，不留半轮', async ()
     await llm.close()
   }
 })
+
+test('多会话并发：A 跑着时切到 B 也能同时发起任务，审批/事件/停止彼此隔离', async () => {
+  const { host, llm } = await boot([
+    { reasoning: 'A 先写 a.txt', toolCalls: [{ id: 'ca', name: 'write', args: { path: 'a.txt', content: 'from-a\n' } }] },
+    { reasoning: 'B 先写 b.txt', toolCalls: [{ id: 'cb', name: 'write', args: { path: 'b.txt', content: 'from-b\n' } }] },
+    { text: 'B 完成' },
+  ])
+  try {
+    const aId = String((await host.next('ready')).session)
+    host.send({ cmd: 'new-session' })
+    const bId = String((await host.next('ready')).session)
+
+    // 1) 在 A 里开一轮，停在审批上
+    host.send({ cmd: 'load-session', id: aId })
+    await host.next('ready')
+    host.send({ cmd: 'task', text: 'A 任务' })
+    const tsA = await host.next('turn-start')
+    assert.equal(String(tsA.session), aId)
+    const apA = await host.next('approval')
+    assert.equal(String(apA.session), aId)
+
+    // 2) 切到 B，直接发新任务——不应被「上一轮还没结束」拦住
+    host.send({ cmd: 'load-session', id: bId })
+    await host.next('ready')
+    host.send({ cmd: 'task', text: 'B 任务' })
+    const tsB = await host.next('turn-start')
+    assert.equal(String(tsB.session), bId)
+    const apB = await host.next('approval')
+    assert.equal(String(apB.session), bId)
+    assert.deepEqual(host.errors(), [], '并发启动第二个会话不应报错')
+
+    // 3) 切回 A：ready 必须同时报出两个运行中会话，且挂起审批只回 A 自己的那条
+    host.send({ cmd: 'load-session', id: aId })
+    const readyA = await host.next('ready')
+    const runList = (readyA.runningSessions as string[]) ?? []
+    assert.ok(runList.includes(aId) && runList.includes(bId), `runningSessions 应同时包含 A 和 B，实际：${JSON.stringify(runList)}`)
+    assert.equal((readyA.pendingApproval as { reqId?: string })?.reqId, apA.reqId)
+
+    // 4) 只停 A，不影响 B 继续跑完
+    host.send({ cmd: 'abort', session: aId })
+    const endA = await host.next('turn-end')
+    assert.equal(String(endA.session), aId)
+    assert.equal(String(endA.reason), 'cancelled')
+
+    // 5) 放行 B 的审批，B 正常完成
+    host.send({ cmd: 'load-session', id: bId })
+    const readyB = await host.next('ready')
+    assert.equal((readyB.pendingApproval as { reqId?: string })?.reqId, apB.reqId, '停 A 不应取消 B 的挂起审批')
+    host.send({ cmd: 'approve', reqId: String(apB.reqId), decision: 'allowed-once' })
+    const endB = await host.next('turn-end')
+    assert.equal(String(endB.session), bId)
+    assert.equal(String(endB.reason), 'done')
+    assert.deepEqual(host.errors(), [])
+  } finally {
+    await host.close()
+    await llm.close()
+  }
+})

@@ -4,7 +4,7 @@ import type { SearchHit, SessionItem } from '../types'
 interface Props {
   sessions: SessionItem[]
   activeId: string
-  runningSession: string | null
+  runningSessions: string[]
   searchQuery: string
   searchHits: SearchHit[] | null
   onSearch: (q: string) => void
@@ -48,7 +48,7 @@ interface MenuState {
 function SidebarView({
   sessions,
   activeId,
-  runningSession,
+  runningSessions,
   searchQuery,
   searchHits,
   onSearch,
@@ -103,6 +103,8 @@ function SidebarView({
   }
 
   const searching = Boolean(searchQuery.trim())
+  const runningSet = new Set(runningSessions)
+  const bgRunningCount = runningSessions.filter((id) => id !== activeId).length
 
   return (
     <aside className="sidebar" style={{ width }}>
@@ -136,12 +138,12 @@ function SidebarView({
             {(searchHits ?? []).map((h) => (
               <div
                 key={h.id}
-                className={`session-row${h.id === activeId ? ' active' : ''}${h.id === runningSession ? ' running' : ''}`}
+                className={`session-row${h.id === activeId ? ' active' : ''}${runningSet.has(h.id) ? ' running' : ''}`}
                 onClick={() => onPick(h.id)}
               >
                 <div className="session-main">
                   <div className="session-title" title={h.title || '新对话'}>
-                    {h.id === runningSession && <span className="session-run-dot" title="运行中" />}
+                    {runningSet.has(h.id) && <span className="session-run-dot" title="运行中" />}
                     {h.title || '新对话'}
                   </div>
                   {h.snippet && <div className="search-snippet">{h.snippet}</div>}
@@ -216,7 +218,7 @@ function SidebarView({
                           setDragId(null)
                           setDropGroup(null)
                         }}
-                        className={`session-row${s.id === activeId ? ' active' : ''}${s.id === runningSession ? ' running' : ''}`}
+                        className={`session-row${s.id === activeId ? ' active' : ''}${runningSet.has(s.id) ? ' running' : ''}`}
                         onClick={() => onPick(s.id)}
                         onContextMenu={(e) => {
                           e.preventDefault()
@@ -225,7 +227,7 @@ function SidebarView({
                       >
                         <div className="session-main">
                           <div className="session-title" title={s.title || '新对话'}>
-                            {s.id === runningSession && <span className="session-run-dot" title="运行中" />}
+                            {runningSet.has(s.id) && <span className="session-run-dot" title="运行中" />}
                             {s.title || '新对话'}
                           </div>
                           <div className="session-meta">
@@ -251,7 +253,15 @@ function SidebarView({
           </>
         )}
       </div>
-      <div className="side-foot">{busy ? '运行中…' : runningSession ? '后台会话运行中…' : '就绪'}</div>
+      <div className="side-foot">
+        {busy && bgRunningCount > 0
+          ? `运行中 · 另有 ${bgRunningCount} 个后台会话`
+          : busy
+            ? '运行中…'
+            : bgRunningCount > 0
+              ? `${bgRunningCount} 个后台会话运行中…`
+              : '就绪'}
+      </div>
 
       {menu && (
         <div className="ctx-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()}>

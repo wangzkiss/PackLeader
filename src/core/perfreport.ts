@@ -70,7 +70,7 @@ export interface Advice {
   text: string
 }
 
-/** 读目录里最近几天的 perf 文件（默认 7 天，和保留期一致） */
+/** 读目录里最近几天的 perf 文件（含 logs/ 与 logs/perf/ 子目录，默认 7 天） */
 export async function loadPerfRecords(
   dir: string,
   opts: { days?: number; now?: number } = {},
@@ -79,32 +79,36 @@ export async function loadPerfRecords(
   const now = opts.now ?? Date.now()
   // 多放宽一天：跨零点时「今天」那份的日期戳会比 now 小一天
   const cutoff = now - (days + 1) * 86_400_000
-  let names: string[]
-  try {
-    names = await readdir(dir)
-  } catch {
-    return []
-  }
   const out: PerfRecord[] = []
-  for (const n of names) {
-    if (!FILE_RE.test(n)) continue
-    const m = /-(\d{8})\.jsonl$/.exec(n)
-    if (m) {
-      const y = Number(m[1]!.slice(0, 4))
-      const mo = Number(m[1]!.slice(4, 6)) - 1
-      const d = Number(m[1]!.slice(6, 8))
-      if (new Date(y, mo, d).getTime() < cutoff) continue
-    }
+  const scan = async (targetDir: string): Promise<void> => {
+    let names: string[]
     try {
-      const text = await readFile(join(dir, n), 'utf8')
-      for (const line of text.split('\n')) {
-        const r = parsePerfLine(line)
-        if (r) out.push(r)
-      }
+      names = await readdir(targetDir)
     } catch {
-      /* 读不到（被杀毒锁着之类）就跳过，不让一份坏文件毁掉整份报告 */
+      return
+    }
+    for (const n of names) {
+      if (!FILE_RE.test(n)) continue
+      const m = /-(\d{8})\.jsonl$/.exec(n)
+      if (m) {
+        const y = Number(m[1]!.slice(0, 4))
+        const mo = Number(m[1]!.slice(4, 6)) - 1
+        const d = Number(m[1]!.slice(6, 8))
+        if (new Date(y, mo, d).getTime() < cutoff) continue
+      }
+      try {
+        const text = await readFile(join(targetDir, n), 'utf8')
+        for (const line of text.split('\n')) {
+          const r = parsePerfLine(line)
+          if (r) out.push(r)
+        }
+      } catch {
+        /* 读不到（被杀毒锁着之类）就跳过，不让一份坏文件毁掉整份报告 */
+      }
     }
   }
+  await scan(dir)
+  await scan(join(dir, 'perf'))
   return out
 }
 
@@ -220,13 +224,20 @@ function viewOf(run: string, recs: PerfRecord[]): PerfRunView {
       v.eventCount++
       const prev = slowEvt.get(name)
       if (prev === undefined || dur > prev) slowEvt.set(name, dur)
-    } else if (type === 'loop-lag') {
+    } else if (type === 'loop-lag' || (type === 'point' && name === 'loop-lag')) {
+      const lag = num(r.lag_ms) || dur
       v.loopLagCount++
-      if (dur > v.loopLagMax) v.loopLagMax = dur
-    } else if (type === 'res') {
+      if (lag > v.loopLagMax) v.loopLagMax = lag
+    } else if (type === 'res' || (type === 'point' && name === 'res')) {
       const res = resOf(r)
       if (!v.resFirst) v.resFirst = res
       v.resLast = res
+      // WebView2 桌面壳（desk-*.jsonl）把帧率记在 res.fps 里，一并纳入帧率统计
+      const fps = num(r.fps)
+      if (fps > 0) {
+        v.fpsSamples += num(r.n) || 1
+        if (v.fpsMin === null || fps < v.fpsMin) v.fpsMin = fps
+      }
     }
   }
   v.slowEvents = [...slowEvt.entries()]

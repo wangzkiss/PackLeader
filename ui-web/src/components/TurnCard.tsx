@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from 'react'
-import { buildDetailTimeline, buildSummaryTimeline } from '../timeline'
+import { buildDetailTimeline, buildSummaryTimeline, type TextBlock } from '../timeline'
 import type { RawEvent, SessionTurn, TodoItem } from '../types'
+import { Markdown } from './Markdown'
 import { TodoCard } from './TodoCard'
 import { TurnTimelineFlow } from './TurnTimelineFlow'
 
@@ -66,16 +67,25 @@ function TurnCardView({
   fileUrls?: Record<string, string>
   onPreview?: (path: string) => void
 }) {
+  const [open, setOpen] = useState(false)
   const [openMap, setOpenMap] = useState<Record<string, boolean>>({})
 
   const model = useMemo(
     () => (events ? buildDetailTimeline(events) : buildSummaryTimeline(t)),
     [events, t],
   )
-  const processBlocks = useMemo(
-    () => model.blocks.filter((b) => b.kind === 'process'),
-    [model.blocks],
-  )
+  const { finalBlock, traceBlocks } = useMemo(() => {
+    let pickedFinal: TextBlock | null = null
+    for (let i = model.blocks.length - 1; i >= 0; i--) {
+      const b = model.blocks[i]!
+      if (b.kind === 'text' && b.isFinal) {
+        pickedFinal = b
+        break
+      }
+    }
+    const trace = pickedFinal ? model.blocks.filter((b) => b !== pickedFinal) : model.blocks
+    return { finalBlock: pickedFinal, traceBlocks: trace }
+  }, [model.blocks])
 
   let totalMs = 0
   let failed = 0
@@ -88,18 +98,21 @@ function TurnCardView({
   const sum = [...counts.entries()].map(([n, c]) => `${n} ×${c}`).join(' · ')
   const todo = (t.todo ?? []) as TodoItem[]
   const steps = t.steps || 1
+  const hasTrace = traceBlocks.length > 0
+  const finalText = finalBlock?.text ?? (!hasTrace ? t.finalText : '')
 
-  const allProcessOpen =
-    processBlocks.length > 0 && processBlocks.every((b) => openMap[b.id] === true)
-  const anyProcessOpen = processBlocks.some((b) => openMap[b.id] === true)
-
-  const toggleAll = () => {
-    if (!processBlocks.length) return
-    const nextOpen = !allProcessOpen
-    const next: Record<string, boolean> = {}
-    for (const b of processBlocks) next[b.id] = nextOpen
-    setOpenMap(next)
-    if (nextOpen && !events) onEnsureDetail(t.turn)
+  const toggleTurn = () => {
+    if (!hasTrace) return
+    const nextOpen = !open
+    setOpen(nextOpen)
+    if (nextOpen) {
+      if (!events) onEnsureDetail(t.turn)
+      // 没有中间结论、仅有一个过程组时，点一次顶部栏直接展开明细，避免二次点击
+      if (traceBlocks.length === 1 && traceBlocks[0]!.kind === 'process') {
+        const onlyId = traceBlocks[0]!.id
+        setOpenMap((prev) => (prev[onlyId] === undefined ? { ...prev, [onlyId]: true } : prev))
+      }
+    }
   }
 
   const toggleBlock = (id: string) => {
@@ -112,7 +125,7 @@ function TurnCardView({
     <div className="turn">
       <UserBubble text={t.userText} files={t.files} />
       <div className="turn-head-row">
-        <button className={`turn-head${processBlocks.length ? '' : ' static'}`} onClick={toggleAll}>
+        <button className={`turn-head${hasTrace ? '' : ' static'}`} onClick={toggleTurn}>
           <span className="turn-status-line">
             <span className={`turn-dot ${t.status}`} />
             <span className="turn-verb">{statusText(t.status)}</span>
@@ -120,11 +133,13 @@ function TurnCardView({
           </span>
           <span className="turn-sum-line">
             <span className="turn-sum-left">
-              {processBlocks.length > 0 ? (allProcessOpen ? '▾ ' : '▸ ') : ''}
+              {hasTrace ? (open ? '▾ ' : '▸ ') : ''}
               {t.toolCount} 次工具调用
               {totalMs > 0 ? ` · 共 ${(totalMs / 1000).toFixed(1)}s` : ''}
               {steps > 0 ? ` · ${steps} 步` : ''}
-              {model.stageCount > 0 ? ` · ${model.stageCount} 条阶段结论` : ''}
+              {model.stageCount > 0 && (
+                <span className="turn-stage-badge"> · 含 {model.stageCount} 条阶段结论</span>
+              )}
             </span>
             <span className="turn-sum-right">
               {sum}
@@ -143,25 +158,33 @@ function TurnCardView({
         )}
       </div>
 
-      <TurnTimelineFlow
-        blocks={model.blocks}
-        openMap={openMap}
-        onToggleBlock={toggleBlock}
-        loadingDetail={loading && !events}
-        fileUrls={fileUrls}
-        onPreview={onPreview}
-      />
-
-      {anyProcessOpen && model.memories.length > 0 && (
-        <div className="turn-memories">
-          {model.memories.map((m, i) => (
-            <div key={`m-${i}`} className="memory-line">
-              ✎ {m}
+      {open && hasTrace && (
+        <div className="turn-process">
+          <TurnTimelineFlow
+            blocks={traceBlocks}
+            openMap={openMap}
+            onToggleBlock={toggleBlock}
+            loadingDetail={loading && !events}
+            fileUrls={fileUrls}
+            onPreview={onPreview}
+          />
+          {model.memories.length > 0 && (
+            <div className="turn-memories">
+              {model.memories.map((m, i) => (
+                <div key={`m-${i}`} className="memory-line">
+                  ✎ {m}
+                </div>
+              ))}
             </div>
-          ))}
+          )}
         </div>
       )}
 
+      {finalText && (
+        <div className="final-conclusion">
+          <Markdown text={finalText} />
+        </div>
+      )}
       <TodoCard items={todo} />
     </div>
   )

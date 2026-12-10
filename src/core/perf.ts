@@ -39,8 +39,41 @@ export interface PerfRecord {
 /** 单文件封顶 20MB、保留 7 天；超了删整个文件（一天的明细，删掉比写爆磁盘好） */
 export const PERF_MAX_BYTES = 20 * 1024 * 1024
 export const PERF_KEEP_DAYS = 7
+/** 空闲且无显著变化时的资源心跳间隔（毫秒） */
+export const IDLE_RES_INTERVAL_MS = 60_000
 
-const FILE_RE = /^(launcher|ui|host|node)-\d{8}\.jsonl$/
+export interface ResThrottleState {
+  lastWriteAt: number
+  lastRss: number
+  lastBusy: boolean | null
+}
+
+/**
+ * 资源心跳降频判断：活跃期 / 状态切换 / CPU 偏高 / 内存波动 ≥5MB 立即落盘；
+ * 完全空闲且无变化时降频到 idleIntervalMs（默认 60s）记一条，避免日志被 97% 重复空行淹没。
+ */
+export function shouldEmitResSample(
+  state: ResThrottleState,
+  sample: { cpu: number; rssMb: number; busy: boolean },
+  now: number,
+  idleIntervalMs: number = IDLE_RES_INTERVAL_MS,
+): boolean {
+  const emit =
+    state.lastWriteAt === 0 ||
+    sample.busy ||
+    state.lastBusy !== sample.busy ||
+    sample.cpu >= 0.5 ||
+    Math.abs(sample.rssMb - state.lastRss) >= 5 ||
+    now - state.lastWriteAt >= idleIntervalMs
+  if (emit) {
+    state.lastWriteAt = now
+    state.lastRss = sample.rssMb
+    state.lastBusy = sample.busy
+  }
+  return emit
+}
+
+const FILE_RE = /^(launcher|ui|desk|host|node)-\d{8}\.jsonl$/
 
 /** 20261127 这种按天分文件用的日期戳（本机时区） */
 export function dayStamp(d: Date = new Date()): string {
@@ -95,35 +128,39 @@ export function parsePerfLine(line: string): PerfRecord | null {
   }
 }
 
-/** 清理过期/超大的 perf 文件，返回删掉的文件名（给测试和 `pl perf` 用） */
+/** 清理过期/超大的 perf 文件（含 logs/ 与 logs/perf/ 子目录），返回删掉的相对文件名 */
 export async function prunePerfDir(dir: string, now: number = Date.now()): Promise<string[]> {
   const removed: string[] = []
-  let names: string[]
-  try {
-    names = await readdir(dir)
-  } catch {
-    return removed
-  }
-  for (const n of names) {
-    if (!FILE_RE.test(n)) continue
-    const full = join(dir, n)
-    let old = false
-    let big = false
+  const scan = async (targetDir: string, prefix: string): Promise<void> => {
+    let names: string[]
     try {
-      const st = await stat(full)
-      old = now - st.mtimeMs > PERF_KEEP_DAYS * 86_400_000
-      big = st.size > PERF_MAX_BYTES
+      names = await readdir(targetDir)
     } catch {
-      continue
+      return
     }
-    if (!old && !big) continue
-    try {
-      await unlink(full)
-      removed.push(n)
-    } catch {
-      /* 别的进程正占着，下次启动再删 */
+    for (const n of names) {
+      if (!FILE_RE.test(n)) continue
+      const full = join(targetDir, n)
+      let old = false
+      let big = false
+      try {
+        const st = await stat(full)
+        old = now - st.mtimeMs > PERF_KEEP_DAYS * 86_400_000
+        big = st.size > PERF_MAX_BYTES
+      } catch {
+        continue
+      }
+      if (!old && !big) continue
+      try {
+        await unlink(full)
+        removed.push(prefix ? `${prefix}/${n}` : n)
+      } catch {
+        /* 别的进程正占着，下次启动再删 */
+      }
     }
   }
+  await scan(dir, '')
+  await scan(join(dir, 'perf'), 'perf')
   return removed
 }
 

@@ -15,10 +15,15 @@ import { join } from 'node:path'
 import { runShell } from '../tools/shell.ts'
 
 export interface Verifier {
-  /** 人类可读的命令，直接拿去 shell 跑 */
+  /** 人类可读的命令（界面与日志里显示这个）；没给 command 时也拿它去 shell 跑 */
   label: string
   /** 从哪认出来的（写进日志，方便解释为什么跑了这个） */
   reason: string
+  /**
+   * 真正拿去执行命令。只有「显示名」和「可执行名」不一致时才需要：
+   * Windows 上 npm/pnpm/yarn 得写成 npm.cmd（见 detectVerifier 里的注释）。
+   */
+  command?: string
 }
 
 /**
@@ -39,7 +44,16 @@ export function detectVerifier(root: string): Verifier | null {
           : existsSync(join(root, 'yarn.lock'))
             ? 'yarn'
             : 'npm'
-        return { label: `${pm} test`, reason: 'package.json 的 test script' }
+        // Windows 上验证命令是在 PowerShell 里跑的，而 PATH 里的 npm 会被解析成 npm.ps1：
+        // 机器执行策略是 Restricted（默认）时直接拒绝执行脚本，于是「npm test」永远 exit 1。
+        // 后果不是"少验证一次"，而是把假的失败输出回灌给模型让它去改本来对的代码。
+        // 走 .cmd 批处理 shim 才能真跑起来；显示名仍写 npm，别让日志里出现 npm.cmd。
+        const exe = process.platform === 'win32' ? `${pm}.cmd` : pm
+        return {
+          label: `${pm} test`,
+          reason: 'package.json 的 test script',
+          command: `${exe} test`,
+        }
       }
     } catch {
       // package.json 坏了就当没有；真坏了模型自己会发现
@@ -75,7 +89,7 @@ export async function runVerifier(
   v: Verifier,
   opts: { root: string; timeoutMs?: number; signal?: AbortSignal },
 ): Promise<VerifyResult> {
-  const r = await runShell(v.label, {
+  const r = await runShell(v.command ?? v.label, {
     cwd: opts.root,
     timeoutMs: opts.timeoutMs ?? 180_000,
     signal: opts.signal,

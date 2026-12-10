@@ -54,6 +54,25 @@ test('verify: 认 npm / pnpm / yarn / cargo / go / pytest，认不出就返回 n
   assert.equal(detectVerifier(empty), null)
 })
 
+test('verify: Windows 上真正执行的是 npm.cmd（npm 会解析成 npm.ps1，被执行策略拦住）', async () => {
+  const win = process.platform === 'win32'
+  const root = await tmp()
+  await writeJson(join(root, 'package.json'), { scripts: { test: 'node --test' } })
+
+  const npm = detectVerifier(root)
+  // 显示名保持 npm：日志、界面、回灌给模型的提示里不该出现 .cmd
+  assert.equal(npm?.label, 'npm test')
+  assert.equal(npm?.command, win ? 'npm.cmd test' : 'npm test')
+
+  await writeFile(join(root, 'pnpm-lock.yaml'), '', 'utf8')
+  assert.equal(detectVerifier(root)?.command, win ? 'pnpm.cmd test' : 'pnpm test')
+
+  const yarn = await tmp()
+  await writeJson(join(yarn, 'package.json'), { scripts: { test: 'jest' } })
+  await writeFile(join(yarn, 'yarn.lock'), '', 'utf8')
+  assert.equal(detectVerifier(yarn)?.command, win ? 'yarn.cmd test' : 'yarn test')
+})
+
 test('verify: package.json 带 BOM 也要认（PowerShell 写出来的就带）', async () => {
   const root = await tmp()
   // 真跑 demo 时踩到的坑：Set-Content -Encoding UTF8 会写 BOM，JSON.parse 直接抛，

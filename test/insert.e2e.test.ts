@@ -278,3 +278,127 @@ test('insert: 没在跑的时候发 insert，等同于正常发一轮', async ()
     await llm.close()
   }
 })
+
+test('insert: 插话落在 LLM 推理在途期间，必须排在本步 assistant/tool 之后，绝不因果倒置', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pl-insert-inflight-ws-'))
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-insert-inflight-data-'))
+  await import('node:fs/promises').then((fs) => fs.writeFile(join(root, 'foo.txt'), 'hello\n', 'utf8'))
+  // 模拟真实线上场景：step 1 的 llm.chat() 正在等待模型返回（延迟 350ms），用户此刻插话
+  const llm = await startFakeLlm([
+    {
+      delayMs: 350,
+      toolCalls: [{ id: 'c1', name: 'read', args: { path: 'foo.txt' } }],
+    },
+    { text: '好的，已按补充指令调整' },
+  ])
+  const host = new HostProc([
+    '--cwd', root,
+    '--data-dir', dataDir,
+    '--base-url', llm.url,
+    '--api-key', 'sk-x',
+    '--model', 'demo-model',
+  ])
+
+  try {
+    await host.next('ready')
+    const sessionId = String(host.seen.find((e) => e.type === 'ready')!.session)
+    host.send({ cmd: 'task', text: '查一下 foo.txt' })
+    await host.next('step')
+    // 稍等片刻确保 step 1 的 llm.chat() 已经发出且仍在途
+    await new Promise((r) => setTimeout(r, 80))
+
+    host.send({ cmd: 'insert', text: '开发环境不要使用archery 连接数据库' })
+    assert.match(String((await host.next('notice')).text), /已插话/)
+
+    await host.next('tool-end')
+    const turn = await host.next('turn-end')
+    assert.equal(turn.reason, 'done')
+    assert.equal(llm.requests.length, 2, '应有两步 LLM 请求')
+
+    // 1) 第二步请求里，插话必须在最后，且严格排在 step 1 的 assistant(toolCalls) 与 tool 结果之后
+    const msgs = (llm.requests[1] as { messages: Array<{ role: string; content: string }> }).messages
+    const lastMsg = msgs[msgs.length - 1]!
+    assert.equal(lastMsg.role, 'user', '第二步请求的最后一条必须是用户的插话消息')
+    assert.match(lastMsg.content, /开发环境不要使用archery 连接数据库/)
+    const toolIdx = msgs.findIndex((m) => m.role === 'tool')
+    assert.ok(toolIdx >= 0 && msgs.length - 1 > toolIdx, '插话必须排在 tool 结果之后')
+
+    // 2) session.jsonl 里也必须保序：step/end(1) 之后才落 user/message（不能插在 step 1 的 assistant 前面）
+    const raw = await import('node:fs/promises').then((fs) =>
+      fs.readFile(join(dataDir, 'sessions', sessionId, 'session.jsonl'), 'utf8'),
+    )
+    const events = raw.split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>)
+    const step1EndIdx = events.findIndex((e) => e.kind === 'step/end' && e.step === 1)
+    const insertIdx = events.findIndex(
+      (e) => e.kind === 'user/message' && String(e.text ?? '').includes('开发环境不要使用archery'),
+    )
+    assert.ok(step1EndIdx >= 0 && insertIdx > step1EndIdx, `插话应落在 step 1 结束后，实际 step1End@${step1EndIdx} insert@${insertIdx}`)
+  } finally {
+    await host.close()
+    await llm.close()
+  }
+})
+
+test('insert: 插话落在最后一步（无工具调用）在途期间，不吞掉插话，自动继续下一步响应', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pl-insert-final-ws-'))
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-insert-final-data-'))
+  const llm = await startFakeLlm([
+    { delayMs: 300, text: '先给一个初步回答' },
+    { text: '已响应你的补充要求' },
+  ])
+  const host = new HostProc([
+    '--cwd', root,
+    '--data-dir', dataDir,
+    '--base-url', llm.url,
+    '--api-key', 'sk-x',
+    '--model', 'demo-model',
+  ])
+
+  try {
+    await host.next('ready')
+    host.send({ cmd: 'task', text: '简单回答一下' })
+    await host.next('step')
+    await new Promise((r) => setTimeout(r, 80))
+
+    host.send({ cmd: 'insert', text: '补充要求：顺便确认一下细节' })
+    assert.match(String((await host.next('notice')).text), /已插话/)
+
+    const turn = await host.next('turn-end')
+    assert.equal(turn.reason, 'done')
+    assert.equal(turn.text, '已响应你的补充要求')
+    assert.equal(host.count('turn-start'), 1, '仍在同一轮内继续响应')
+    assert.equal(llm.requests.length, 2, '收到在途插话后必须继续发起第二步，不能直接结束')
+    const msgs = (llm.requests[1] as { messages: Array<{ role: string; content: string }> }).messages
+    assert.match(msgs[msgs.length - 1]!.content, /补充要求：顺便确认一下细节/)
+  } finally {
+    await host.close()
+    await llm.close()
+  }
+})
+
+test('deriveMessages: 兼容旧日志里落在 step/start 与 assistant 之间的插话，投影时排到该步结束之后', async () => {
+  const { Session } = await import('../src/core/session.ts')
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-insert-legacy-'))
+  const s = await Session.create(dataDir, { cwd: dataDir, model: 'm', baseURL: 'http://x', mode: 'full', version: '0.1.0' })
+  await s.append({ kind: 'turn/start', turn: 1 })
+  await s.append({ kind: 'user/message', text: '原问题' })
+  await s.append({ kind: 'step/start', turn: 1, step: 1 })
+  // 复现旧版本因果倒置日志：user/message 落在 step/start 与 assistant/message 之间
+  await s.append({ kind: 'user/message', text: '不要再用 archery' })
+  await s.append({
+    kind: 'assistant/message',
+    text: '',
+    reasoning: '',
+    toolCalls: [{ id: 'call_1', name: 'archery', args: { sql: 'SELECT 1' } }],
+    ms: 100,
+    finish: 'tool_calls',
+  })
+  await s.append({ kind: 'tool/result', callId: 'call_1', name: 'archery', ok: true, content: 'ok', ms: 10 })
+  await s.append({ kind: 'step/end', turn: 1, step: 1, toolCalls: 1 })
+
+  const msgs = s.deriveMessages()
+  const toolIdx = msgs.findIndex((m) => m.role === 'tool')
+  const interjectIdx = msgs.findIndex((m) => m.role === 'user' && m.content.includes('不要再用 archery'))
+  assert.ok(toolIdx >= 0 && interjectIdx > toolIdx, `旧日志插话也应投影到 tool 之后，实际 tool@${toolIdx} interject@${interjectIdx}`)
+  assert.equal(interjectIdx, msgs.length - 1, '插话应位于投影消息列表末尾')
+})

@@ -14,7 +14,7 @@ import {
   sendCmd,
   sendFiles,
 } from './bridge'
-import { initialState, reducer } from './store'
+import { initialState, reducer, type QueuedMessage } from './store'
 import type { HostEvent, Mode, SessionItem } from './types'
 import { TitleBar } from './components/TitleBar'
 import { Sidebar } from './components/Sidebar'
@@ -81,6 +81,11 @@ export default function App() {
   const wasRunning = useRef(false)
   const [activeIdx, setActiveIdx] = useState(0)
   const [loadingTurns, setLoadingTurns] = useState<number[]>([])
+  const [composerDraft, setComposerDraft] = useState<{ id: number; text: string } | null>(null)
+  const queuedBySessionRef = useRef(state.queuedBySession)
+  queuedBySessionRef.current = state.queuedBySession
+  const sessionIdRef = useRef(state.sessionId)
+  sessionIdRef.current = state.sessionId
 
   useEffect(() => {
     const off = onHostLine((line) => {
@@ -91,6 +96,22 @@ export default function App() {
         return
       }
       dispatch({ type: 'event', e })
+      if (e.type === 'turn-end') {
+        const sid = String(e.session ?? sessionIdRef.current)
+        const reason = String(e.reason ?? 'done')
+        if (sid && reason !== 'cancelled' && reason !== 'error') {
+          const list = queuedBySessionRef.current[sid] ?? []
+          const head = list[0]
+          if (head) {
+            queuedBySessionRef.current = { ...queuedBySessionRef.current, [sid]: list.slice(1) }
+            dispatch({ type: 'dequeue-message', sessionId: sid, id: head.id })
+            const files = head.files.map((f) => f.path)
+            window.setTimeout(() => {
+              void sendCmd({ cmd: 'task', session: sid, text: head.text, ...(files.length ? { files } : {}) })
+            }, 0)
+          }
+        }
+      }
     })
     const offShell = onShellMessage((m) => {
       if (m.t === 'files' && Array.isArray(m.paths)) {
@@ -395,11 +416,62 @@ export default function App() {
           return
         }
       }
-      const cmd = state.running ? 'insert' : 'task'
-      void sendCmd({ cmd, text, ...(files.length ? { files } : {}) })
+      if (state.running && state.sessionId) {
+        const item: QueuedMessage = {
+          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          text,
+          files: [...state.pendingFiles],
+          at: Date.now(),
+        }
+        dispatch({ type: 'enqueue-message', sessionId: state.sessionId, item })
+        if (state.pendingFiles.length) dispatch({ type: 'clear-files' })
+        return
+      }
+      void sendCmd({ cmd: 'task', text, ...(files.length ? { files } : {}) })
       if (files.length) dispatch({ type: 'clear-files' })
     },
-    [state.running, state.pendingFiles, state.usage, newChat],
+    [state.running, state.sessionId, state.pendingFiles, state.usage, newChat],
+  )
+
+  const currentQueued = useMemo(
+    () => (state.sessionId ? state.queuedBySession[state.sessionId] ?? [] : []),
+    [state.sessionId, state.queuedBySession],
+  )
+
+  const sendQueuedNow = useCallback(
+    (id: string) => {
+      const sid = state.sessionId
+      if (!sid) return
+      const item = (state.queuedBySession[sid] ?? []).find((x) => x.id === id)
+      if (!item) return
+      dispatch({ type: 'dequeue-message', sessionId: sid, id })
+      const files = item.files.map((f) => f.path)
+      const cmd = state.running ? 'insert' : 'task'
+      void sendCmd({ cmd, session: sid, text: item.text, ...(files.length ? { files } : {}) })
+    },
+    [state.sessionId, state.queuedBySession, state.running],
+  )
+
+  const editQueued = useCallback(
+    (id: string) => {
+      const sid = state.sessionId
+      if (!sid) return
+      const item = (state.queuedBySession[sid] ?? []).find((x) => x.id === id)
+      if (!item) return
+      dispatch({ type: 'dequeue-message', sessionId: sid, id })
+      if (item.files.length) dispatch({ type: 'set-files', files: item.files })
+      setComposerDraft({ id: Date.now(), text: item.text })
+    },
+    [state.sessionId, state.queuedBySession],
+  )
+
+  const deleteQueued = useCallback(
+    (id: string) => {
+      const sid = state.sessionId
+      if (!sid) return
+      dispatch({ type: 'dequeue-message', sessionId: sid, id })
+    },
+    [state.sessionId],
   )
 
   const ensureTurnDetail = useCallback(
@@ -669,6 +741,11 @@ export default function App() {
               contextLabel={contextPct}
               onContext={(rect) => openMenu('context', rect)}
               usageText={usageText}
+              queuedMessages={currentQueued}
+              onSendQueuedNow={sendQueuedNow}
+              onEditQueued={editQueued}
+              onDeleteQueued={deleteQueued}
+              draft={composerDraft}
             />
           </div>
         </main>

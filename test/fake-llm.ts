@@ -19,6 +19,8 @@ export interface ScriptStep {
   toolCalls?: ScriptToolCall[]
   usage?: { prompt: number; completion: number; cacheRead?: number }
   error?: { status: number; body: string }
+  /** 模拟 LLM 首字节延迟（毫秒），用于测试在途插话等时序场景 */
+  delayMs?: number
 }
 
 export interface FakeLlm {
@@ -47,6 +49,9 @@ export async function startFakeLlm(steps: ScriptStep[]): Promise<FakeLlm> {
     headers.push({ ...req.headers })
 
     const step = queue.shift() ?? { text: '（脚本已用尽）' }
+    if (step.delayMs && step.delayMs > 0) {
+      await new Promise((r) => setTimeout(r, step.delayMs))
+    }
     if (step.error) {
       res.writeHead(step.error.status, { 'content-type': 'application/json' }).end(step.error.body)
       return

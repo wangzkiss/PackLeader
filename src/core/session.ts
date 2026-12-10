@@ -615,6 +615,8 @@ export class Session {
     const minSeq = lastSummary ? lastSummary.throughSeq : 0
     const pendingPaths: string[] = []
     const pendingImages: ImagePart[] = []
+    const stepInterjections: LlmMessage[] = []
+    let inStep = false
     const flushShots = (): void => {
       if (!pendingPaths.length) return
       const paths = pendingPaths.splice(0).join('、')
@@ -625,9 +627,24 @@ export class Session {
         ...(images.length ? { images } : {}),
       })
     }
+    const flushStepInterjections = (): void => {
+      if (!stepInterjections.length) return
+      flushShots()
+      out.push(...stepInterjections.splice(0))
+    }
     for (const e of this.events) {
       if (e.seq <= minSeq) continue
       if (e.kind === 'compaction/summary') continue
+      if (e.kind === 'step/start') {
+        if (inStep) flushStepInterjections()
+        inStep = true
+        continue
+      }
+      if (e.kind === 'step/end' || e.kind === 'turn/end' || e.kind === 'turn/start') {
+        inStep = false
+        flushStepInterjections()
+        continue
+      }
       if (e.kind === 'tool/result') {
         out.push({
           role: 'tool',
@@ -667,13 +684,25 @@ export class Session {
               }
             })
             .filter((x): x is { mime: string; dataBase64: string } => x !== null)
-          out.push({ role: 'user', content: e.text, ...(images.length ? { images } : {}) })
+          const isInterjection = Boolean(e.interjection || inStep)
+          const content = isInterjection
+            ? `[用户中途补充指令，请优先响应并按此调整后续步骤]\n${e.text}`
+            : e.text
+          const msg: LlmMessage = { role: 'user', content, ...(images.length ? { images } : {}) }
+          if (inStep) {
+            // 兼容旧日志：插话若落在 step/start 与 step/end 之间（例如正在等 LLM 返回时直接写入），
+            // 投影时推迟到该步结束后，防止被旧的 assistant/tool 盖在后面造成因果倒置
+            stepInterjections.push(msg)
+          } else {
+            out.push(msg)
+          }
         } else if (e.kind === 'assistant/message') {
           out.push({ role: 'assistant', content: e.text, toolCalls: (e.toolCalls ?? []).length ? e.toolCalls : undefined })
         }
       }
     }
     flushShots()
+    flushStepInterjections()
     // 插话（界面上的「插一句」）是在某一轮跑到一半时 append 进日志的，落点常常正好在
     // assistant(tool_calls) 与它的 tool/result 之间。带 tool_calls 的 assistant 后面必须
     // 紧跟对应的 tool 消息，中间夹一条 user 会让服务端把整批工具结果判为无效 ——

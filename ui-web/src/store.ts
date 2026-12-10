@@ -36,6 +36,13 @@ export interface PendingFile {
   name: string
 }
 
+export interface QueuedMessage {
+  id: string
+  text: string
+  files: PendingFile[]
+  at: number
+}
+
 export interface DialogState {
   kind: 'rename' | 'group' | 'delete'
   session: SessionItem
@@ -92,6 +99,8 @@ export interface State {
   skills: SkillItem[]
   /** 下一条消息要带的附件（路径由壳给，界面只显示文件名） */
   pendingFiles: PendingFile[]
+  /** 每个会话的待发送消息队列（运行中按 Enter 入队，轮次结束后自动发送，也可点 → 立即插话） */
+  queuedBySession: Record<string, QueuedMessage[]>
   dialog: DialogState | null
 }
 
@@ -149,6 +158,7 @@ export const initialState = (): State => ({
   settings: { baseURL: '', apiKey: '', model: '' },
   skills: [],
   pendingFiles: [],
+  queuedBySession: {},
   dialog: null,
 })
 
@@ -163,7 +173,10 @@ export type Action =
   | { type: 'clear-question' }
   | { type: 'add-files'; paths: string[] }
   | { type: 'remove-file'; path: string }
+  | { type: 'set-files'; files: PendingFile[] }
   | { type: 'clear-files' }
+  | { type: 'enqueue-message'; sessionId: string; item: QueuedMessage }
+  | { type: 'dequeue-message'; sessionId: string; id: string }
   | { type: 'open-dialog'; kind: DialogState['kind']; session: SessionItem }
   | { type: 'dialog-value'; value: string }
   | { type: 'close-dialog' }
@@ -788,8 +801,26 @@ export function reducer(s: State, a: Action): State {
     }
     case 'remove-file':
       return { ...s, pendingFiles: s.pendingFiles.filter((f) => f.path !== a.path) }
+    case 'set-files':
+      return { ...s, pendingFiles: a.files }
     case 'clear-files':
       return { ...s, pendingFiles: [] }
+    case 'enqueue-message': {
+      const sid = a.sessionId
+      if (!sid) return s
+      const cur = s.queuedBySession[sid] ?? []
+      return { ...s, queuedBySession: { ...s.queuedBySession, [sid]: [...cur, a.item] } }
+    }
+    case 'dequeue-message': {
+      const sid = a.sessionId
+      const cur = s.queuedBySession[sid]
+      if (!cur?.length) return s
+      const nextList = cur.filter((x) => x.id !== a.id)
+      const nextMap = { ...s.queuedBySession }
+      if (nextList.length) nextMap[sid] = nextList
+      else delete nextMap[sid]
+      return { ...s, queuedBySession: nextMap }
+    }
     case 'open-dialog':
       return {
         ...s,

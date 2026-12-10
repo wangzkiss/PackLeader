@@ -12,7 +12,7 @@ import type { Attachment, Decision, ImageRef, ToolCall } from './types.ts'
 export type EventPayload =
   | { kind: 'session/start'; id: string; cwd: string; model: string; baseURL: string; mode: string; version: string }
   | { kind: 'turn/start'; turn: number }
-  | { kind: 'user/message'; text: string; files?: Attachment[] }
+  | { kind: 'user/message'; text: string; files?: Attachment[]; interjection?: boolean }
   | { kind: 'step/start'; turn: number; step: number }
   | { kind: 'assistant/message'; text: string; reasoning: string; toolCalls: ToolCall[]; ms: number; finish: string | null }
   | { kind: 'tool/call'; turn: number; step: number; call: ToolCall }

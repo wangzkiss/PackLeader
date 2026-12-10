@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import type { Mode } from '../types'
-import type { PendingFile } from '../store'
+import type { PendingFile, QueuedMessage } from '../store'
+import { QueuedMessagesBar } from './QueuedMessagesBar'
 
 interface Props {
   running: boolean
@@ -21,6 +22,11 @@ interface Props {
   contextLabel: string
   onContext: (rect: DOMRect) => void
   usageText: string
+  queuedMessages: QueuedMessage[]
+  onSendQueuedNow: (id: string) => void
+  onEditQueued: (id: string) => void
+  onDeleteQueued: (id: string) => void
+  draft?: { id: number; text: string } | null
 }
 
 const MODE_LABEL: Record<Mode, string> = {
@@ -77,10 +83,28 @@ export function ComposerView({
   contextLabel,
   onContext,
   usageText,
+  queuedMessages,
+  onSendQueuedNow,
+  onEditQueued,
+  onDeleteQueued,
+  draft,
 }: Props) {
   const [text, setText] = useState('')
   const [slashIdx, setSlashIdx] = useState(0)
   const taRef = useRef<HTMLTextAreaElement>(null)
+  const lastDraftId = useRef(0)
+
+  useEffect(() => {
+    if (!draft || draft.id === lastDraftId.current) return
+    lastDraftId.current = draft.id
+    setText(draft.text)
+    requestAnimationFrame(() => {
+      const el = taRef.current
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(draft.text.length, draft.text.length)
+    })
+  }, [draft])
 
   const slashPrefix = text.startsWith('/') && !text.includes('\n') && !text.includes(' ') ? text.toLowerCase() : ''
   const slashMatches = slashPrefix ? SLASH_COMMANDS.filter((c) => c.cmd.startsWith(slashPrefix)) : []
@@ -131,6 +155,13 @@ export function ComposerView({
           ))}
         </div>
       )}
+      <QueuedMessagesBar
+        items={queuedMessages}
+        running={running}
+        onSendNow={onSendQueuedNow}
+        onEdit={onEditQueued}
+        onDelete={onDeleteQueued}
+      />
       <div className="composer">
         {files.length > 0 && (
           <div className="attachments">
@@ -155,7 +186,11 @@ export function ComposerView({
         <textarea
           ref={taRef}
           value={text}
-          placeholder={running ? '这一轮还在跑：Enter 发送就是插话…' : '说点什么…（Enter 发送 · Shift+Enter 换行 · 输入 / 用斜杠命令）'}
+          placeholder={
+            running
+              ? '这一轮还在跑：Enter 加入待发送队列（可点 → 立即插话）…'
+              : '说点什么…（Enter 发送 · Shift+Enter 换行 · 输入 / 用斜杠命令）'
+          }
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (slashMatches.length > 0) {
@@ -221,7 +256,12 @@ export function ComposerView({
               停止
             </button>
           )}
-          <button className="send-btn" onClick={submit} disabled={!text.trim() && files.length === 0} title={running ? '插话（Enter）' : '发送（Enter）'}>
+          <button
+            className="send-btn"
+            onClick={submit}
+            disabled={!text.trim() && files.length === 0}
+            title={running ? '加入待发送队列（Enter）' : '发送（Enter）'}
+          >
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
               <path d="M2 8.2 14 2 9.6 14l-1.9-4.1L2 8.2Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
             </svg>

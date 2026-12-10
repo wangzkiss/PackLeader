@@ -23,6 +23,13 @@ import type { Attachment, Decision, LlmMessage, ToolCall, ToolResult } from './t
 import { detectVerifier, runVerifier, type VerifyResult } from './verify.ts'
 import { LlmError, type OpenAiClient } from '../llm/openai.ts'
 
+export interface PendingInsert {
+  text: string
+  displayText?: string
+  files?: Attachment[]
+  at: number
+}
+
 export interface Renderer {
   onTurnStart?(turn: number, text: string, files?: Attachment[]): void
   onStepStart?(step: number): void
@@ -34,6 +41,7 @@ export interface Renderer {
   onToolEnd?(call: ToolCall, result: ToolResult): void
   onVerifyStart?(label: string, round: number): void
   onVerifyEnd?(r: VerifyResult, round: number): void
+  onUserInsert?(text: string, files?: Attachment[]): void
   onNotice?(text: string): void
 }
 
@@ -71,6 +79,8 @@ export interface AgentOptions {
   ask?: Asker
   /** 模型能不能看图（关掉时截图只给路径、不读 base64），默认开 */
   vision?: boolean
+  /** 轮内待注入的插话队列（由宿主推入，循环在步骤边界统一落盘，避免与在途 LLM/工具调用因果倒置） */
+  insertQueue?: PendingInsert[]
 }
 
 export interface TurnResult {
@@ -166,6 +176,7 @@ function headOfDup(s: string, max = 200): string {
 
 export class Agent {
   private opts: AgentOptions
+  private insertQueue: PendingInsert[]
   private pendingApproval: string | null = null
   /** 本会话内已授权「同类操作不再问」的 key（tool:目标） */
   private readonly sessionAllowed = new Set<string>()
@@ -175,6 +186,32 @@ export class Agent {
   constructor(opts: AgentOptions) {
     this.opts = opts
     this.signal = opts.signal
+    this.insertQueue = opts.insertQueue ?? []
+  }
+
+  enqueueInsert(item: PendingInsert): void {
+    this.insertQueue.push(item)
+  }
+
+  private hasPendingInserts(): boolean {
+    return this.insertQueue.length > 0
+  }
+
+  /** 将轮内排队的插话在安全步骤边界落盘并通知渲染器，确保严格排在已完成步骤之后 */
+  private async flushInserts(): Promise<number> {
+    if (!this.insertQueue.length) return 0
+    const { session, renderer } = this.opts
+    const items = this.insertQueue.splice(0)
+    for (const item of items) {
+      await session.append({
+        kind: 'user/message',
+        text: item.text,
+        ...(item.files?.length ? { files: item.files } : {}),
+        interjection: true,
+      })
+      renderer?.onUserInsert?.(item.displayText ?? item.text, item.files)
+    }
+    return items.length
   }
 
   get session(): Session {
@@ -579,6 +616,9 @@ export class Agent {
             break
           }
           // 中途插话（user/message 增加）后清零重复护栏计数
+          if ((await this.flushInserts()) > 0) {
+            repeatGuard.reset()
+          }
           const curUserMsgs = session.events.filter((e) => e.kind === 'user/message').length
           if (curUserMsgs !== userMsgCount) {
             userMsgCount = curUserMsgs
@@ -685,6 +725,13 @@ export class Agent {
 
         if (!res.toolCalls.length) {
           await session.append({ kind: 'step/end', turn, step, toolCalls: 0 })
+          // 最后一步在途期间若收到了插话，不能直接结束本轮把插话吞掉：立刻落盘并继续下一步响应
+          const injected = await this.flushInserts()
+          if (injected > 0 && i < maxSteps && !this.signal?.aborted) {
+            userMsgCount = session.events.filter((e) => e.kind === 'user/message').length
+            repeatGuard.reset()
+            continue
+          }
           break
         }
 
@@ -699,7 +746,31 @@ export class Agent {
           else batches.push({ parallel: readonly, calls: [call] })
         }
 
-        for (const batch of batches) {
+        for (let b = 0; b < batches.length; b++) {
+          const batch = batches[b]!
+          // 若在执行完前一批工具期间收到了用户插话，跳过后续尚未开始的批次，尽快把控制权交回模型响应新指令
+          if (b > 0 && this.hasPendingInserts()) {
+            for (const call of batch.calls) {
+              totalCalls++
+              await session.append({ kind: 'tool/call', turn, step, call })
+              renderer?.onToolStart?.(call)
+              const skipped: ToolResult = {
+                ok: false,
+                content: '[已跳过：用户中途插入了新指令，请先阅读并响应用户的最新指令]',
+                ms: 0,
+              }
+              await session.append({
+                kind: 'tool/result',
+                callId: call.id,
+                name: call.name,
+                ok: false,
+                content: skipped.content,
+                ms: 0,
+              })
+              renderer?.onToolEnd?.(call, skipped)
+            }
+            continue
+          }
           // 重复判断要在执行前按顺序算好：批里出现两个相同调用时，后一个要被告知
           const dupOfs: Array<number | undefined> = []
           for (const call of batch.calls) {
@@ -753,6 +824,12 @@ export class Agent {
           }
         }
         await session.append({ kind: 'step/end', turn, step, toolCalls: res.toolCalls.length })
+        // 步骤收口后立刻把期间排队的插话落盘：严格排在本步 assistant + tool/result 之后，
+        // 下一轮 LLM 请求的末尾就是用户的最新指令，彻底避免因果倒置
+        if ((await this.flushInserts()) > 0) {
+          userMsgCount = session.events.filter((e) => e.kind === 'user/message').length
+          repeatGuard.reset()
+        }
 
         if (i === maxSteps) {
           reason = 'max-steps'

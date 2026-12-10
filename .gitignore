@@ -1,4 +1,7 @@
 node_modules/
+# æŠ€èƒ½æ’ä»¶ vendor çš„ä¾èµ–ï¼ˆå¦‚ server-ops çš„ ssh2ï¼‰æ˜¯éšåŒ…èµ„æºï¼Œå¿…é¡»å…¥åº“
+!src/skills/**/node_modules/
+!src/skills/**/node_modules/**
 *.log
 .DS_Store
 .packleader/
@@ -23,5 +26,5 @@ ui/*.orig
 
 __pycache__/
 
-# Íâ²¿¹¤¾ßµÄ±¾µØ²úÎï£¨¼ÇÒä/»º´æ£©£¬²»Èë¿â
+# ï¿½â²¿ï¿½ï¿½ï¿½ßµÄ±ï¿½ï¿½Ø²ï¿½ï¿½ï£¨ï¿½ï¿½ï¿½ï¿½/ï¿½ï¿½ï¿½æ£©ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 .workbuddy/

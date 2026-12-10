@@ -833,6 +833,11 @@ async function main(): Promise<void> {
           `- devops：DevOps（Redmine）问题管理已启用（地址 ${cfg.url || 'http://devops.lab.everhomes.com'}）。` +
             '查/流转公司 DevOps 问题用它；mine 查指派给我的问题，改状态前先 statuses 看可选状态；update/comment 逐条征得用户同意后带 allowMutating=true。',
         )
+      } else if (def.id === 'server-ops') {
+        lines.push(
+          `- server-ops：开发/测试服务器 SSH 查看已启用（开发 ${cfg.devHost || '10.1.10.125'} / 测试 ${cfg.testHost || '10.1.10.147'}，账号 ${cfg.username || 'everhomes'}）。` +
+            '看后端服务状态/日志：开发/测试用 server-ops（env=dev/test），线上生产用 jumpserver 堡垒机——不要直连生产。修改类命令先征得用户同意再带 allowMutating=true。',
+        )
       } else if (def.id === 'jumpserver') {
         lines.push(
           `- jumpserver：JumpServer 堡垒机已启用（地址 ${cfg.url || 'http://js.everhomes.com'}，默认 koko 通道）。` +

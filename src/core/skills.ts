@@ -9,7 +9,7 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { registerSecret } from './redact.ts'
@@ -124,6 +124,21 @@ export const SKILL_DEFS: SkillDef[] = [
     ],
   },
   {
+    id: 'server-ops',
+    title: '服务器运维查看（开发/测试 SSH）',
+    summary: '开发(10.1.10.125)/测试(10.1.10.147)服务器直连 SSH 看后端服务状态与日志；线上生产走 jumpserver 堡垒机，不直连。',
+    tool: 'server-ops',
+    files: ['SKILL.md', 'ssh_exec.mjs'],
+    entry: 'ssh_exec.mjs',
+    fields: [
+      { key: 'devHost', label: '开发环境服务器', placeholder: '10.1.10.125', defaultValue: '10.1.10.125' },
+      { key: 'testHost', label: '测试环境服务器', placeholder: '10.1.10.147', defaultValue: '10.1.10.147' },
+      { key: 'username', label: 'SSH 账号', placeholder: 'everhomes', defaultValue: 'everhomes' },
+      { key: 'password', label: 'SSH 密码', secret: true, placeholder: '只存本机数据目录，不回显' },
+      { key: 'node', label: 'Node 路径（可选）', placeholder: '留空 = PATH 上的 node' },
+    ],
+  },
+  {
     id: 'dbx-mcp',
     title: 'DBX MCP 数据库连接',
     summary: '通过 @dbx-app/mcp-server 访问 DBX 配置的内部开发/测试数据库：列连接/库/表、查结构、执行查询、添加连接。',
@@ -201,6 +216,11 @@ export async function materializeSkill(dataDir: string, def: SkillDef): Promise<
       /* 目标不存在 */
     }
     if (!same) await writeFile(dst, data)
+  }
+  // vendor 依赖目录（如 server-ops 的 ssh2）：整目录同步到物化目录，脚本才能 require 到
+  const vendorSrc = join(BUILTIN_ROOT, def.id, 'node_modules')
+  if (existsSync(vendorSrc)) {
+    await cp(vendorSrc, join(dir, 'node_modules'), { recursive: true })
   }
   return dir
 }
@@ -302,6 +322,8 @@ export async function skillRuntime(dataDir: string, def: SkillDef, st: SkillStat
     env.RM_URL = cfg.url || 'http://devops.lab.everhomes.com'
     if (cfg.username) env.RM_USERNAME = cfg.username
     if (cfg.password) env.RM_PASSWORD = cfg.password
+  } else if (def.id === 'server-ops') {
+    if (cfg.password) env.SERVER_SSH_PASSWORD = cfg.password
   } else if (def.id === 'jumpserver') {
     if (cfg.url) env.JS_URL = cfg.url
     if (cfg.username) env.JS_USERNAME = cfg.username

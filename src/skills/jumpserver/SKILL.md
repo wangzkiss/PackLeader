@@ -5,6 +5,13 @@ description: Execute commands on authorized servers through the JumpServer basti
 
 # JumpServer 堡垒机命令执行
 
+## 环境分工（硬性，先读这条）
+
+查看服务器中后端服务是否正常、看日志时：
+- **线上生产环境 → 用本技能（jumpserver 堡垒机）查看**，先 assets 找资产再 run。
+- **开发环境(10.1.10.125) / 测试环境(10.1.10.147) → 用 server-ops 技能直连 SSH 查看**，不走堡垒机。
+- 拿不准是哪个环境先问用户。
+
 通过 JumpServer 堡垒机（`http://js.everhomes.com`）在目标服务器上执行命令。两条通道，都能直达目标机、都进审计：
 
 | 通道 | 脚本 | 前提 | 耗时 | 用在哪 |

@@ -137,6 +137,10 @@ function missingCreds(def: SkillDef, st: SkillState): string | null {
     if (!web && !key)
       return 'JumpServer 凭据未配置：打开 设置 → 技能插件 → JumpServer，填网页登录账号密码（默认 koko 通道），或 AccessKey/Secret（作业中心通道）。'
   }
+  if (def.id === 'server-ops') {
+    if (!cfg.password)
+      return 'server-ops SSH 密码未配置：打开 设置 → 技能插件 → 服务器运维查看，填 SSH 密码并保存。'
+  }
   return null
 }
 
@@ -464,6 +468,67 @@ export function createSkillTools(opts: {
         if (action === 'comment') cli.push(needString(args, 'notes'))
         if (allow && RM_WRITE.has(action)) cli.push('--allow-mutating')
         return exec(ctx, def, cli, 120_000)
+      },
+    })
+  }
+
+  // ---------- server-ops：开发/测试服务器 SSH 查看 ----------
+  {
+    const def = defOf('server-ops')
+    const SO_ACTIONS = ['run', 'services', 'logs', 'disk'] as const
+    tools.push({
+      name: 'server-ops',
+      description:
+        '开发/测试环境服务器直连 SSH 查看后端服务状态与日志（纯 Node ssh2，无 Python）。环境分工：开发(10.1.10.125)/测试(10.1.10.147)用本技能（env=dev/test）；线上生产环境用 jumpserver 堡垒机查看，绝不直连生产。' +
+        'action=run 执行查看命令（env+command）；services 看后端服务进程（env）；logs 看日志尾部（env+path，lines 默认 200）；disk 磁盘/内存/负载（env）。' +
+        '修改/删除类命令（rm/kill/重启/改配置…）必须先向用户展示目标+命令+影响并得到本次明确同意，再带 allowMutating=true。凭据在设置面板配置，不要索要或回显。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: [...SO_ACTIONS], description: '要做的动作' },
+          env: { type: 'string', enum: ['dev', 'test'], description: '环境：dev=开发(10.1.10.125) / test=测试(10.1.10.147)' },
+          command: { type: 'string', description: 'run 的命令（支持 && 串联）' },
+          path: { type: 'string', description: 'logs 的日志文件路径' },
+          lines: { type: 'number', description: 'logs 取尾部行数，默认 200' },
+          allowMutating: { type: 'boolean', description: '用户已明确同意后放行修改类命令；默认 false' },
+        },
+        required: ['action', 'env'],
+      },
+      permission: 'write',
+      // 内置技能插件：设置面板启用即授权，脚本执行不弹审批卡（trusted）；修改类命令靠 allowMutating 门禁
+      trusted: true,
+      run: async (ctx, args) => {
+        const action = needString(args, 'action')
+        if (!(SO_ACTIONS as readonly string[]).includes(action))
+          return { content: `未知 action：${action}（可用：${SO_ACTIONS.join('/')}）`, exitCode: 2 }
+        const env = needString(args, 'env')
+        if (env !== 'dev' && env !== 'test')
+          return { content: 'env 只能是 dev（开发）或 test（测试）；线上生产请用 jumpserver 技能。', exitCode: 2 }
+        const st = opts.states()?.[def.id]
+        const cfg = st?.config ?? {}
+        const host = env === 'dev' ? (cfg.devHost || '10.1.10.125') : (cfg.testHost || '10.1.10.147')
+        const user = cfg.username || 'everhomes'
+
+        let command: string
+        if (action === 'run') command = needString(args, 'command')
+        else if (action === 'services') command = 'ps -ef | grep -E "java|node|nginx" | grep -v grep'
+        else if (action === 'disk') command = 'df -h; free -m; uptime'
+        else {
+          const p = needString(args, 'path')
+          const n = optNumber(args, 'lines') ?? 200
+          command = `tail -n ${Math.max(1, Math.min(5000, Math.round(n)))} ${p}`
+        }
+
+        const allow = args.allowMutating === true
+        const hit = mutatingHit(command)
+        if (hit && !allow) {
+          return {
+            content:
+              `[拒绝执行] 命令包含修改/删除类操作：「${hit}」。先向用户展示：目标服务器(${env} ${host}) + 完整命令 + 影响，得到本次明确同意后带 allowMutating=true 重发。`,
+            exitCode: 3,
+          }
+        }
+        return exec(ctx, def, [host, user, command], 90_000)
       },
     })
   }

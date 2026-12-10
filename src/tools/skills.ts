@@ -127,6 +127,10 @@ function missingCreds(def: SkillDef, st: SkillState): string | null {
     const miss = ['username', 'password'].filter((k) => !cfg[k])
     if (miss.length) return `Archery 凭据未配置（缺 ${miss.join('/')}）：打开 设置 → 技能插件 → Archery，填好账号密码并保存。`
   }
+  if (def.id === 'devops') {
+    const miss = ['username', 'password'].filter((k) => !cfg[k])
+    if (miss.length) return `DevOps 凭据未配置（缺 ${miss.join('/')}）：打开 设置 → 技能插件 → DevOps，填好账号密码并保存。`
+  }
   if (def.id === 'jumpserver') {
     const web = cfg.username && cfg.password
     const key = cfg.accessKey && cfg.secret
@@ -380,6 +384,88 @@ export function createSkillTools(opts: {
           cli.push('--concurrency', String(Math.max(1, Math.min(16, Math.round(conc)))))
         }
         return exec(ctx, def, cli, 600_000)
+      },
+    })
+  }
+
+  // ---------- devops：Redmine 问题查询与流转 ----------
+  {
+    const def = defOf('devops')
+    const RM_ACTIONS = ['login', 'mine', 'reported', 'search', 'issue', 'statuses', 'update', 'comment'] as const
+    const RM_WRITE = new Set(['update', 'comment'])
+    tools.push({
+      name: 'devops',
+      description:
+        '公司 DevOps 平台（Redmine）问题管理。action=mine 指派给我的问题（默认只列未关闭，status=closed/all 可切，limit 默认 50）；reported 我报告的；search 按标题关键词搜（keyword 必填）；issue 看详情+最近备注（id 必填，comments 默认 5）；statuses 列该问题当前可切换的状态（id 必填）；update 改状态/指派/优先级/完成度/附备注（id + status/assignee/priority/done/notes 至少一项）；comment 只加备注（id+notes）；login 验证登录。' +
+        '纪律：改状态前先 statuses——Redmine 工作流只允许部分跳转，不要猜状态名；status/priority/assignee 可写名称（唯一模糊匹配）或数字 id，assignee=me 表示指派给我。' +
+        'update/comment 是修改类操作：先向用户展示 问题号+要改的字段+新值+影响，得到本次明确同意后带 allowMutating=true 重发；同意过 A 不代表同意 B，逐条确认。凭据在设置面板配置，不要索要或回显。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: [...RM_ACTIONS], description: '要做的动作' },
+          id: { type: 'number', description: '问题编号（issue/statuses/update/comment 必填）' },
+          keyword: { type: 'string', description: 'search 的标题关键词' },
+          status: { type: 'string', description: 'mine/reported/search：open(默认)/closed/all；update：目标状态名或 id' },
+          assignee: { type: 'string', description: 'update 的指派人（姓名/用户 id/me）' },
+          priority: { type: 'string', description: 'update 的优先级名或 id' },
+          done: { type: 'number', description: 'update 的完成度百分比（0-100）' },
+          notes: { type: 'string', description: 'update 附带的备注 / comment 的正文' },
+          comments: { type: 'number', description: 'issue 显示最近几条备注，默认 5' },
+          limit: { type: 'number', description: '列表条数上限，默认 50（单页最多 100）' },
+          allowMutating: { type: 'boolean', description: '用户已逐条明确同意后放行修改类操作；默认 false' },
+        },
+        required: ['action'],
+      },
+      permission: 'write',
+      // 内置技能插件：设置面板启用即授权（trusted）；修改类仍由 allowMutating 门禁把关
+      trusted: true,
+      run: async (ctx, args) => {
+        const action = needString(args, 'action')
+        if (!(RM_ACTIONS as readonly string[]).includes(action))
+          return { content: `未知 action：${action}（可用：${RM_ACTIONS.join('/')}）`, exitCode: 2 }
+        const allow = args.allowMutating === true
+        if (RM_WRITE.has(action) && !allow) {
+          return {
+            content:
+              `[拒绝执行] ${action} 是修改类操作。先向用户展示：问题号 + 要改的字段 + 新值 + 影响，得到本次明确同意后带 allowMutating=true 重发。改状态前先 statuses 看可选状态。`,
+            exitCode: 3,
+          }
+        }
+        const needId = (): string => {
+          const n = optNumber(args, 'id')
+          if (n === undefined || !Number.isInteger(n) || n <= 0) throw new Error('缺少参数 id（问题编号，正整数）')
+          return String(n)
+        }
+        const cli: string[] = [action]
+        if (action === 'search') cli.push(needString(args, 'keyword'))
+        if (action === 'issue' || action === 'statuses' || action === 'update' || action === 'comment') cli.push(needId())
+        if (action === 'mine' || action === 'reported' || action === 'search') {
+          const s = optString(args, 'status')
+          if (s) cli.push('--status', s)
+          const limit = optNumber(args, 'limit')
+          if (limit !== undefined) cli.push('--limit', String(Math.max(1, Math.min(100, Math.round(limit)))))
+        }
+        if (action === 'issue') {
+          const c = optNumber(args, 'comments')
+          if (c !== undefined) cli.push('--comments', String(Math.max(0, Math.round(c))))
+        }
+        if (action === 'update') {
+          const status = optString(args, 'status')
+          const assignee = optString(args, 'assignee')
+          const priority = optString(args, 'priority')
+          const done = optNumber(args, 'done')
+          const notes = optString(args, 'notes')
+          if (!status && !assignee && !priority && done === undefined && !notes)
+            return { content: 'update 至少要给一个改动：status/assignee/priority/done/notes', exitCode: 2 }
+          if (status) cli.push('--status', status)
+          if (assignee) cli.push('--assignee', assignee)
+          if (priority) cli.push('--priority', priority)
+          if (done !== undefined) cli.push('--done', String(Math.max(0, Math.min(100, Math.round(done)))))
+          if (notes) cli.push('--notes', notes)
+        }
+        if (action === 'comment') cli.push(needString(args, 'notes'))
+        if (allow && RM_WRITE.has(action)) cli.push('--allow-mutating')
+        return exec(ctx, def, cli, 120_000)
       },
     })
   }

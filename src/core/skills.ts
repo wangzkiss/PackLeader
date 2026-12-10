@@ -114,6 +114,20 @@ export const SKILL_DEFS: SkillDef[] = [
     ],
   },
   {
+    id: 'devops',
+    title: 'DevOps（Redmine）问题管理',
+    summary: '公司 DevOps 平台问题查询与流转：指派给我的/我报告的/搜索/详情/可选状态；改状态、指派、加备注需逐条确认。',
+    tool: 'devops',
+    files: ['SKILL.md', 'devops.py'],
+    entry: 'devops.py',
+    fields: [
+      { key: 'url', label: 'DevOps 地址', placeholder: 'http://devops.lab.everhomes.com', defaultValue: 'http://devops.lab.everhomes.com' },
+      { key: 'username', label: '登录账号', placeholder: 'DevOps 网页登录用户名' },
+      { key: 'password', label: '登录密码', secret: true, placeholder: '只存本机数据目录，不回显' },
+      { key: 'python', label: 'Python 路径（可选）', placeholder: '留空 = 自动探测（py -3 / python）' },
+    ],
+  },
+  {
     id: 'weekly-report',
     title: '能效周报生成（DOCX）',
     summary: '按固定版式生成能效项目组周报 Word 文档；内容用 data JSON 传入，依赖 python-docx，不访问网络。',
@@ -277,6 +291,10 @@ export async function skillRuntime(dataDir: string, def: SkillDef, st: SkillStat
     if (cfg.jenkinsToken) env.JENKINS_TOKEN = cfg.jenkinsToken
     if (cfg.gitlabUrl) env.GITLAB_URL = cfg.gitlabUrl
     if (cfg.gitlabToken) env.GITLAB_TOKEN = cfg.gitlabToken
+  } else if (def.id === 'devops') {
+    env.RM_URL = cfg.url || 'http://devops.lab.everhomes.com'
+    if (cfg.username) env.RM_USERNAME = cfg.username
+    if (cfg.password) env.RM_PASSWORD = cfg.password
   } else if (def.id === 'jumpserver') {
     if (cfg.url) env.JS_URL = cfg.url
     if (cfg.username) env.JS_USERNAME = cfg.username

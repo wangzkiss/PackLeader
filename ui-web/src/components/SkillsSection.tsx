@@ -81,7 +81,7 @@ export function SkillsSection({ skills, onLoad, onSave }: Props) {
         </button>
       </div>
       <div className="settings-hint">
-        内嵌技能：启用后对应工具（archery / jumpserver）出现在工具清单里；凭据只存本机数据目录，日志与界面都只给掩码。
+        内嵌技能：启用后对应工具（archery / jumpserver / eo / devops / weekly-report）出现在工具清单里；凭据只存本机数据目录，日志与界面都只给掩码。
       </div>
 
       {skills.map((s) => {

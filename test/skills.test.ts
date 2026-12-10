@@ -84,14 +84,26 @@ test('skills: jumpserver 修改类命令未带 allowMutating 直接拒绝', asyn
   assert.equal(js.dangerOf, undefined)
 })
 
-test('skills: 四个内置技能工具都是 trusted（免审批卡）', () => {
+test('skills: 五个内置技能工具都是 trusted（免审批卡）', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pl-skills-'))
   const tools = createSkillTools({ dataDir: dir, states: () => undefined })
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ['archery', 'eo', 'jumpserver', 'weekly-report'],
+    ['archery', 'devops', 'eo', 'jumpserver', 'weekly-report'],
   )
   for (const t of tools) assert.equal(t.trusted, true, `${t.name} 应为 trusted`)
+})
+
+test('skills: devops 修改类操作未带 allowMutating 直接拒绝', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pl-skills-'))
+  const states = { devops: { enabled: true, config: { username: 'u', password: 'p' } } }
+  const tools = createSkillTools({ dataDir: dir, states: () => states })
+  const rm = tools.find((t) => t.name === 'devops')!
+  const r = await rm.run(ctx(), { action: 'update', id: 194462, status: '已解决' })
+  assert.equal(r.exitCode, 3)
+  assert.match(r.content, /拒绝执行/)
+  const c = await rm.run(ctx(), { action: 'comment', id: 194462, notes: 'x' })
+  assert.equal(c.exitCode, 3)
 })
 
 test('skills: 物化落盘 + publicSkills 凭据只给掩码', async () => {

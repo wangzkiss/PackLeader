@@ -28,7 +28,9 @@ if (-not (Test-Path $coreDll)) {
   $url = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$Version/microsoft.web.webview2.$Version.nupkg"
   Invoke-WebRequest -Uri $url -OutFile $nupkg -UseBasicParsing
   if (Test-Path $sdk) { Get-ChildItem $sdk -Force | Remove-Item -Recurse -Force }
-  Expand-Archive -Path $nupkg -DestinationPath $sdk -Force
+  # nupkg 就是 zip，但 Expand-Archive 只认 .zip 扩展名，走 .NET 解压
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [System.IO.Compression.ZipFile]::ExtractToDirectory($nupkg, $sdk)
 }
 
 New-Item -ItemType Directory -Force -Path $out | Out-Null

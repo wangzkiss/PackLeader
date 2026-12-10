@@ -9,6 +9,7 @@ export interface Provider {
   apiKeyMasked?: string
   hasKey?: boolean
   contextWindow?: number | null
+  modelContextWindows?: Record<string, number> | null
 }
 
 export interface Usage {

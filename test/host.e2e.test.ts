@@ -659,10 +659,41 @@ test('host: 读模型 history-index / history-turn / resync 与多供应商增�
     const switched = await host.next('config')
     assert.equal(switched.activeProvider, p1Id)
 
-    host.send({ cmd: 'config-active', id: p1Id, name: '改名网关', model: 'demo-m2', vision: true })
+    host.send({
+      cmd: 'config-active',
+      id: p1Id,
+      name: '改名网关',
+      model: 'demo-m2',
+      models: ['demo-m2', 'demo-long'],
+      modelContextWindows: { 'demo-m2': 262144, 'demo-long': 1000000 },
+      contextWindow: null,
+      vision: true,
+    })
     const edited = await host.next('config')
     assert.equal(edited.model, 'demo-m2')
     assert.equal(edited.vision, true)
+    assert.equal(edited.contextWindow, 262144, '按模型表的上下文窗口立即生效')
+    const editedProv = (edited.providers as Array<{ id: string; models?: string[]; modelContextWindows?: Record<string, number> | null }>).find(
+      (x) => x.id === p1Id,
+    )
+    assert.deepEqual(editedProv?.models, ['demo-m2', 'demo-long'])
+    assert.deepEqual(editedProv?.modelContextWindows, { 'demo-m2': 262144, 'demo-long': 1000000 })
+
+    // 清空 modelContextWindows 时，旧覆盖应被删除并回落默认 200k
+    host.send({
+      cmd: 'config-active',
+      id: p1Id,
+      model: 'demo-m2',
+      models: ['demo-m2'],
+      modelContextWindows: {},
+      contextWindow: null,
+    })
+    const cleared = await host.next('config')
+    assert.equal(cleared.contextWindow, 200000)
+    const clearedProv = (cleared.providers as Array<{ id: string; modelContextWindows?: Record<string, number> | null }>).find(
+      (x) => x.id === p1Id,
+    )
+    assert.equal(clearedProv?.modelContextWindows, null)
 
     host.send({ cmd: 'provider-remove', id: p2Id })
     const removed = await host.next('config')

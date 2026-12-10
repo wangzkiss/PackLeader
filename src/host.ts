@@ -1299,15 +1299,24 @@ async function main(): Promise<void> {
       case 'provider-add': {
         const url = String(cmd.baseURL ?? '').trim()
         if (!url) { send({ type: 'error', message: '端点地址不能为空' }); break }
+        const rawModels = Array.isArray(cmd.models)
+          ? cmd.models.map((x) => String(x ?? '').trim()).filter(Boolean)
+          : []
+        const dedupModels = rawModels.filter((m, idx) => rawModels.indexOf(m) === idx)
         const p: Provider = {
           id: `p-${Date.now().toString(36)}`,
           name: String(cmd.name ?? '').trim(),
           baseURL: url,
           apiKey: String(cmd.apiKey ?? '').trim(),
-          model: String(cmd.model ?? '').trim() || 'deepseek-chat',
+          model: String(cmd.model ?? '').trim() || dedupModels[0] || 'deepseek-chat',
         }
+        if (dedupModels.length) p.models = modelsOf({ ...p, models: dedupModels })
         const cw = Number(cmd.contextWindow)
         if (Number.isSafeInteger(cw) && cw > 0) p.contextWindow = cw
+        if (Object.prototype.hasOwnProperty.call(cmd, 'modelContextWindows')) {
+          const overrides = cleanContextOverrides(cmd.modelContextWindows)
+          if (overrides) p.modelContextWindows = overrides
+        }
         providerList = [...providerList, p]
         registerSecret(p.apiKey)
         applyProvider(p)
@@ -1435,10 +1444,27 @@ async function main(): Promise<void> {
           if (Number.isSafeInteger(cw) && cw > 0) p.contextWindow = cw
           else delete p.contextWindow
         }
+        if (Object.prototype.hasOwnProperty.call(cmd, 'modelContextWindows')) {
+          const overrides = cleanContextOverrides(cmd.modelContextWindows)
+          if (overrides) p.modelContextWindows = overrides
+          else delete p.modelContextWindows
+        }
+        if (Array.isArray(cmd.models)) {
+          const cleaned = cmd.models
+            .map((x) => String(x ?? '').trim())
+            .filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx)
+          if (cleaned.length) {
+            if (!p.model) p.model = cleaned[0]!
+            p.models = modelsOf({ ...p, models: cleaned })
+          } else {
+            p.models = modelsOf({ ...p, models: undefined })
+          }
+        } else {
+          p.models = modelsOf(p)
+        }
         if (typeof cmd.verify === 'string') opts.verify = cmd.verify.trim()
         if (typeof cmd.vision === 'boolean') opts.vision = cmd.vision
         const logsDirInput = typeof cmd.logsDir === 'string' ? cmd.logsDir.trim() : undefined
-        p.models = modelsOf(p)
         applyProvider(p)
         for (const x of providerList) registerSecret(x.apiKey)
         try {

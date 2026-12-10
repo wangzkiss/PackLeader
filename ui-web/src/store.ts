@@ -79,6 +79,8 @@ export interface State {
   models: string[]
   /** 最近一次拉取结果属于哪家（'all' = 全部） */
   modelsOwner: string
+  /** 每家供应商从上游 /models 拉回来的候选清单（不覆盖已保存的模型表，供设置里点选秒加） */
+  upstreamModels: Record<string, string[]>
   verify: string
   vision: boolean
   logsDir: string
@@ -134,6 +136,7 @@ export const initialState = (): State => ({
   resyncAt: 0,
   models: [],
   modelsOwner: '',
+  upstreamModels: {},
   verify: '',
   vision: true,
   logsDir: '',
@@ -558,18 +561,25 @@ const applyEvent = (s: State, e: HostEvent): State => {
       const byProvider = e.byProvider as Array<{ id?: string; error?: string; items?: string[] }> | undefined
       const owner = String(e.providerId ?? (Array.isArray(byProvider) ? 'all' : '__new__'))
       let providers = baseProviders
+      const upstreamModels = { ...s.upstreamModels }
       if (Array.isArray(byProvider)) {
         providers = baseProviders.map((p) => {
           const row = byProvider.find((r) => r.id === p.id)
-          return row && !row.error && Array.isArray(row.items) && row.items.length ? { ...p, models: row.items } : p
+          if (row && !row.error && Array.isArray(row.items) && row.items.length) {
+            upstreamModels[p.id] = row.items
+            return { ...p, models: p.models?.length ? p.models : row.items }
+          }
+          return p
         })
-      } else if (owner && owner !== 'all' && owner !== '__new__' && Array.isArray(e.items)) {
-        providers = baseProviders.map((p) => (p.id === owner ? { ...p, models: e.items as string[] } : p))
+      } else if (owner && owner !== 'all' && Array.isArray(e.items)) {
+        // 单家「重新获取」只更新上游候选清单，不覆盖已保存的模型表（点保存才落盘）
+        upstreamModels[owner] = e.items as string[]
       }
       return {
         ...next,
         models: (Array.isArray(e.items) ? e.items : s.models) as string[],
         modelsOwner: owner || s.modelsOwner,
+        upstreamModels,
         providers,
         activeProvider: String(e.activeProvider ?? s.activeProvider),
       }

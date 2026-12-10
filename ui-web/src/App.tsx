@@ -421,6 +421,9 @@ export default function App() {
         baseURL: p.baseURL,
         apiKey: p.apiKey,
         model: p.model,
+        models: p.models,
+        modelContextWindows: p.modelContextWindows,
+        contextWindow: null,
         vision: p.vision,
         verify: p.verify,
         logsDir: p.logsDir,
@@ -433,6 +436,9 @@ export default function App() {
         baseURL: p.baseURL,
         apiKey: p.apiKey,
         model: p.model,
+        models: p.models,
+        modelContextWindows: p.modelContextWindows,
+        contextWindow: null,
         vision: p.vision,
         verify: p.verify,
         logsDir: p.logsDir,
@@ -679,6 +685,7 @@ export default function App() {
           activeProvider={state.activeProvider}
           models={state.models}
           modelsOwner={state.modelsOwner}
+          upstreamModels={state.upstreamModels}
           verify={state.verify}
           vision={state.vision}
           logsDir={state.logsDir}

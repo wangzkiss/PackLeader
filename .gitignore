@@ -20,3 +20,5 @@ scripts/_*
 ui/*.bak
 ui/*.orig
 *.err
+
+__pycache__/

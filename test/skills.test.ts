@@ -79,10 +79,19 @@ test('skills: jumpserver 修改类命令未带 allowMutating 直接拒绝', asyn
   const r = await js.run(ctx(), { action: 'run', assets: 'id1', account: 'root', command: 'rm -rf /data/x' })
   assert.equal(r.exitCode, 3)
   assert.match(r.content, /拒绝执行/)
-  // dangerOf：带了 allowMutating 也要进审批卡（loop 层逐条确认）
-  const d = js.dangerOf!({ action: 'run', command: 'rm -rf /data/x', allowMutating: true })
-  assert.ok(d)
-  assert.equal(js.dangerOf!({ action: 'run', command: 'ls -la' }), null)
+  // trusted：内置技能插件免审批卡（设置面板启用即授权）；修改类命令靠 allowMutating 门禁
+  assert.equal(js.trusted, true)
+  assert.equal(js.dangerOf, undefined)
+})
+
+test('skills: 四个内置技能工具都是 trusted（免审批卡）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pl-skills-'))
+  const tools = createSkillTools({ dataDir: dir, states: () => undefined })
+  assert.deepEqual(
+    tools.map((t) => t.name).sort(),
+    ['archery', 'eo', 'jumpserver', 'weekly-report'],
+  )
+  for (const t of tools) assert.equal(t.trusted, true, `${t.name} 应为 trusted`)
 })
 
 test('skills: 物化落盘 + publicSkills 凭据只给掩码', async () => {

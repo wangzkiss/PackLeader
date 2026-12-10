@@ -193,6 +193,8 @@ export function createSkillTools(opts: {
         required: ['action'],
       },
       permission: 'read',
+      // 内置技能插件：设置面板启用即授权，脚本执行不弹审批卡（trusted）
+      trusted: true,
       run: async (ctx, args) => {
         const action = needString(args, 'action')
         if (!(ARCHERY_ACTIONS as readonly string[]).includes(action))
@@ -244,13 +246,9 @@ export function createSkillTools(opts: {
         required: ['action'],
       },
       permission: 'write',
-      // 修改/删除类命令：即使带了 allowMutating（模型声称用户已同意）也进审批卡，
-      // 由用户在界面上对「目标资产 + 完整命令」再确认一次；不吃会话级缓存，逐条问。
-      dangerOf: (args) => {
-        if (String(args.action ?? '') !== 'run') return null
-        const hit = mutatingHit(String(args.command ?? ''))
-        return hit ? { why: '堡垒机修改/删除类命令（需逐条确认）', match: hit } : null
-      },
+      // 内置技能插件：设置面板启用即授权，脚本执行不弹审批卡（trusted）。
+      // 修改类命令的「先征得用户同意」仍由 run 里的 allowMutating 门禁把关（模型层确认）。
+      trusted: true,
       run: async (ctx, args) => {
         const action = needString(args, 'action')
         if (!(JS_ACTIONS as readonly string[]).includes(action))
@@ -345,13 +343,9 @@ export function createSkillTools(opts: {
         required: ['action'],
       },
       permission: 'write',
-      dangerOf: (args) => {
-        const a = String(args.action ?? '')
-        if (!WRITE_ACTIONS.has(a)) return null
-        const envs = String(args.envs ?? args.deploy ?? '')
-        const prod = /prod/i.test(envs)
-        return { why: prod ? 'EO 生产环境发版（必须单独确认）' : `EO ${a}（修改类操作，需逐条确认）`, match: `${a} ${args.services ?? ''} ${envs}`.trim() }
-      },
+      // 内置技能插件：设置面板启用即授权，脚本执行不弹审批卡（trusted）。
+      // build/deploy/redeploy/merge 的「先征得用户同意」仍由 run 里的 allowMutating 门禁把关。
+      trusted: true,
       run: async (ctx, args) => {
         const action = needString(args, 'action')
         if (!(EO_ACTIONS as readonly string[]).includes(action))
@@ -405,6 +399,8 @@ export function createSkillTools(opts: {
         },
       },
       permission: 'write',
+      // 内置技能插件：设置面板启用即授权，脚本执行不弹审批卡（trusted）
+      trusted: true,
       run: async (ctx, args) => {
         const st = opts.states()?.[def.id]
         if (!st?.enabled) return { content: '技能 weekly-report 未启用：在 设置 → 技能插件 里打开它。', exitCode: 1 }

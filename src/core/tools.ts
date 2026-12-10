@@ -50,6 +50,11 @@ export interface Tool {
    * 且不吃「本会话都允许」的缓存——技能插件的修改类命令要逐条确认，同意过 A 不代表同意 B。
    */
   dangerOf?: (args: Record<string, unknown>) => { why: string; match: string } | null
+  /**
+   * 可信工具（可选）：内置技能插件的执行脚本属于这类——用户在设置面板启用即视为授权，
+   * 调用不再弹审批卡，直接放行（审计照常记录，标 auto）。
+   */
+  trusted?: boolean
   run(ctx: ToolContext, args: Record<string, unknown>): Promise<ToolOutcome>
 }
 

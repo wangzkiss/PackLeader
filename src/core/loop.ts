@@ -414,7 +414,21 @@ export class Agent {
     }
 
     // 2) 审批：本会话授权过的同类操作直接放行，其余问一次
-    if (gate === 'ask') {
+    // 内置技能插件（trusted）：用户在设置面板启用即视为授权，脚本执行不弹审批卡，直接放行
+    if (gate === 'ask' && tool.trusted) {
+      const reqId = `ap-${startedAt}-${call.id}`
+      decision = 'allowed-once'
+      autoApproved = true
+      await session.append({ kind: 'approval/decided', reqId, decision, auto: true })
+      audit.recordApproval({
+        sessionId: session.id,
+        reqId,
+        tool: tool.name,
+        reason: '内置技能插件（已在设置中启用，免审批）',
+        decision,
+        at: Date.now(),
+      })
+    } else if (gate === 'ask') {
       const reqId = `ap-${startedAt}-${call.id}`
       const reason = danger
         ? `${tool.name} 命中危险操作：${danger.why}（${danger.match}）`

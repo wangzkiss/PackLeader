@@ -28,6 +28,7 @@ import { Agent } from './core/loop.ts'
 import { Policy } from './core/policy.ts'
 import { Session } from './core/session.ts'
 import { llmTimeoutsOf, loadSettingsSync, providersOf } from './core/settings.ts'
+import { registerSkillSecrets } from './core/skills.ts'
 import { PERF_MODES } from './core/settings.ts'
 import type { PerfMode } from './core/settings.ts'
 import { PerfLog, newRunId, logsDir, resolveLogsDir, perfDir } from './core/perf.ts'
@@ -572,7 +573,10 @@ async function main(): Promise<void> {
   const { Audit } = await import('./core/audit.ts')
   const audit = await Audit.open(join(cfg.dataDir, 'audit.sqlite'), { logsDir: cfg.logsDir })
   const checkpoints = new Checkpoints(join(cfg.dataDir, 'ckpt'))
-  const tools = createDefaultTools({ root: cfg.root, dataDir: cfg.dataDir })
+  // 技能插件：启动时读一次配置（CLI 改配置要重启，与端点/Key 同一语义）
+  const skillStates = loadSettingsSync(cfg.dataDir).skills
+  registerSkillSecrets(skillStates)
+  const tools = createDefaultTools({ root: cfg.root, dataDir: cfg.dataDir, skills: () => skillStates })
   const llm = new OpenAiClient({ baseURL: cfg.baseURL, apiKey: cfg.apiKey, model: cfg.model, ...cfg.llmTimeouts })
   const policy = new Policy(cfg.root, cfg.mode)
 

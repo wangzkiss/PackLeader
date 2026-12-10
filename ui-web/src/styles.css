@@ -741,29 +741,61 @@ pre,
   margin: 0 0 6px;
   background: var(--card);
   border: 1px solid rgba(255, 255, 255, 0.045);
-  border-radius: 16px;
+  border-radius: 12px;
   overflow: hidden;
+}
+
+.think-bar.live {
+  border-color: rgba(143, 166, 255, 0.22);
+  background: linear-gradient(180deg, rgba(28, 33, 46, 0.9), rgba(25, 28, 36, 0.95));
 }
 
 .think-head {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   width: 100%;
-  padding: 10px 12px;
+  padding: 8px 11px;
   text-align: left;
   color: #a8b0be;
+}
+
+.think-head:hover {
+  background: rgba(255, 255, 255, 0.02);
 }
 
 .think-icon {
   display: inline-flex;
   color: #a8b0be;
+  flex: 0 0 auto;
+}
+
+.think-icon.pulse {
+  color: #8fa6ff;
+  animation: breath 0.95s ease-in-out infinite alternate;
 }
 
 .think-label {
   color: var(--text-2);
   font-size: 11.5px;
   font-weight: 600;
+  white-space: nowrap;
+}
+
+.think-dur {
+  color: #7c8595;
+  font-size: 10.5px;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  white-space: nowrap;
+}
+
+.think-step {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.045);
+  color: #7c8595;
+  font-size: 10px;
+  white-space: nowrap;
 }
 
 .think-summary {
@@ -786,15 +818,296 @@ pre,
   font-size: 10px;
 }
 
+.think-live-preview {
+  margin: 0;
+  padding: 2px 12px 10px 35px;
+  color: #9aa5ba;
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 76px;
+  overflow: hidden;
+  cursor: pointer;
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.28) 0%, #000 32%, #000 100%);
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.28) 0%, #000 32%, #000 100%);
+}
+
 .think-body {
   margin: 0;
-  padding: 0 14px 12px 39px;
+  padding: 0 14px 12px 35px;
   color: #9aa1ac;
   font-size: 12px;
   line-height: 1.65;
   white-space: pre-wrap;
-  max-height: 320px;
+  word-break: break-word;
+  max-height: 360px;
   overflow: auto;
+}
+
+/* ---------------- 分段交错时间线 ---------------- */
+.timeline-flow {
+  margin: 4px 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.proc-group {
+  background: var(--card);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 12px;
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+
+.proc-group.active {
+  border-color: rgba(143, 166, 255, 0.2);
+}
+
+.proc-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 11px;
+  text-align: left;
+  color: var(--dim);
+  font-size: 11.5px;
+}
+
+.proc-head:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.proc-chev {
+  width: 12px;
+  flex: 0 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fainter);
+  font-size: 10px;
+}
+
+.proc-title {
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.proc-right {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-size: 10.5px;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+}
+
+.proc-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #7c8595;
+}
+
+.proc-tools-sum {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.proc-run {
+  color: #8fa6ff;
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+
+.proc-fail {
+  color: #f87171;
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+
+.proc-body {
+  padding: 2px 8px 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.proc-body .think-bar {
+  margin: 4px 0;
+  background: rgba(255, 255, 255, 0.02);
+  border-radius: 9px;
+}
+
+.proc-tools {
+  padding: 2px 0;
+}
+
+.proc-loading {
+  padding: 8px 10px;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+/* ---------------- 阶段性中间结论 ---------------- */
+.stage-conclusion {
+  display: flex;
+  align-items: stretch;
+  gap: 11px;
+  margin: 2px 0;
+  padding: 2px 2px 2px 4px;
+}
+
+.stage-rail {
+  width: 2px;
+  flex: 0 0 2px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.28);
+  margin: 4px 0;
+}
+
+.stage-conclusion.streaming .stage-rail {
+  background: rgba(96, 165, 250, 0.65);
+}
+
+.stage-content {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.stage-md {
+  overflow: hidden;
+}
+
+.stage-md .md {
+  color: #d6dae3;
+  font-size: 13px;
+  line-height: 1.62;
+  margin: 0;
+}
+
+.stage-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 24px;
+  height: 46px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, rgba(19, 21, 26, 0), var(--window) 92%);
+}
+
+.stage-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: #9db2ff;
+  font-size: 11px;
+}
+
+.stage-toggle:hover {
+  background: rgba(96, 165, 250, 0.12);
+  border-color: rgba(96, 165, 250, 0.28);
+}
+
+.final-conclusion {
+  margin-top: 2px;
+}
+
+/* ---------------- 中途补充指令（插话） ---------------- */
+.interjection-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 2px 0;
+  padding: 7px 11px;
+  background: rgba(59, 130, 246, 0.09);
+  border: 1px solid rgba(59, 130, 246, 0.22);
+  border-radius: 10px;
+}
+
+.interjection-tag {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.interjection-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.interjection-text {
+  color: #e6ecf8;
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ---------------- 验证详情行 ---------------- */
+.verify-row {
+  margin: 3px 0;
+}
+
+.verify-row .line-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 4px 8px;
+  margin: 0;
+  border-radius: 7px;
+  text-align: left;
+}
+
+.verify-row .line-chip.clickable:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.verify-row .line-chip:disabled {
+  cursor: default;
+}
+
+.verify-chev {
+  color: var(--fainter);
+  font-size: 10px;
+}
+
+.verify-out {
+  margin: 4px 8px 6px 20px;
+  padding: 8px 10px;
+  max-height: 220px;
+  overflow: auto;
+  background: #0f1116;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.turn-memories {
+  margin: 4px 0;
 }
 
 /* ---------------- 工具组 ---------------- */
@@ -1680,6 +1993,124 @@ pre,
   color: var(--fainter);
   font-size: 10.5px;
   line-height: 1.55;
+}
+
+/* ---------- 技能插件（设置面板） ---------- */
+.skills-section {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.skills-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.skill-card {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.skill-card.on {
+  border-color: rgba(96, 165, 250, 0.45);
+  background: rgba(96, 165, 250, 0.05);
+}
+
+.skill-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.skill-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.skill-toggle input {
+  accent-color: #60a5fa;
+}
+
+.skill-title {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.skill-tool {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #9aa4b2;
+  font-size: 10.5px;
+}
+
+.skill-summary {
+  margin-top: 6px;
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.skill-doc {
+  margin-top: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 7px;
+  background: #0f1115;
+  overflow: hidden;
+}
+
+.skill-doc-path {
+  padding: 5px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  color: var(--fainter);
+  font-size: 10px;
+  word-break: break-all;
+}
+
+.skill-doc-body {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 320px;
+  overflow: auto;
+  color: #c6ccd4;
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+
+.skill-fields {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 10px;
+}
+
+.skill-field-label {
+  margin-bottom: 4px;
+  color: var(--faint);
+  font-size: 10.5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.skill-secret-set {
+  color: #7fbf8e;
+  font-size: 10px;
 }
 
 .provider-list {

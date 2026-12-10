@@ -1,0 +1,311 @@
+/**
+ * 技能插件工具：archery（只读数据库查询）/ jumpserver（堡垒机命令执行）。
+ *
+ * 每个技能 = 一份 SKILL.md（用法与纪律，设置面板可看全文）+ 内嵌 Python 助手脚本。
+ * 工具只做三件事：拼子命令、把凭据经环境变量/配置文件递进去、把输出带回来。
+ * 只读/修改的安全门禁在脚本层还有一道（退出码 3），这里不重复实现 SQL 检查。
+ */
+
+import { spawn } from 'node:child_process'
+import { StringDecoder } from 'node:string_decoder'
+import type { Tool, ToolContext, ToolOutcome } from '../core/tools.ts'
+import { needString, optNumber, optString } from '../core/tools.ts'
+import {
+  SKILL_DEFS,
+  mutatingHit,
+  resolvePython,
+  skillRuntime,
+  type SkillDef,
+  type SkillState,
+} from '../core/skills.ts'
+
+interface SkillRunResult {
+  stdout: string
+  stderr: string
+  exitCode: number
+  timedOut: boolean
+  aborted: boolean
+  spawnError?: string
+}
+
+function runPython(
+  py: { file: string; pre: string[] },
+  script: string,
+  args: string[],
+  opts: { cwd: string; env: Record<string, string>; timeoutMs: number; signal?: AbortSignal; maxBytes: number },
+): Promise<SkillRunResult> {
+  return new Promise((resolve) => {
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    let aborted = false
+    let settled = false
+    const child = spawn(py.file, [...py.pre, script, ...args], {
+      cwd: opts.cwd,
+      windowsHide: true,
+      env: { ...process.env, ...opts.env, NO_COLOR: '1' },
+    })
+    const finish = (exitCode: number, spawnError?: string) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      opts.signal?.removeEventListener('abort', onAbort)
+      resolve({ stdout, stderr, exitCode, timedOut, aborted, spawnError })
+    }
+    const killTree = () => {
+      if (process.platform === 'win32' && child.pid) {
+        try {
+          spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
+        } catch {
+          child.kill()
+        }
+      } else child.kill()
+      setTimeout(() => finish(-1), 4000).unref?.()
+    }
+    const onAbort = () => {
+      if (settled) return
+      aborted = true
+      killTree()
+    }
+    const timer = setTimeout(() => {
+      if (settled) return
+      timedOut = true
+      killTree()
+    }, opts.timeoutMs)
+    if (opts.signal?.aborted) onAbort()
+    else opts.signal?.addEventListener('abort', onAbort, { once: true })
+
+    const outDec = new StringDecoder('utf8')
+    const errDec = new StringDecoder('utf8')
+    child.stdout?.on('data', (b: Buffer) => {
+      if (stdout.length + b.length <= opts.maxBytes) stdout += outDec.write(b)
+    })
+    child.stderr?.on('data', (b: Buffer) => {
+      if (stderr.length + b.length <= opts.maxBytes) stderr += errDec.write(b)
+    })
+    child.on('error', (e) => {
+      finish(127, e.message)
+    })
+    child.on('close', (code) => {
+      stdout += outDec.end()
+      stderr += errDec.end()
+      finish(code ?? -1)
+    })
+  })
+}
+
+/** 把子进程结果折成工具输出：stderr 的进度行放前面，stdout 正文在后 */
+function outcomeOf(r: SkillRunResult, pyFile: string): ToolOutcome {
+  if (r.spawnError) {
+    return {
+      content:
+        `[无法启动 Python] ${pyFile}\n${r.spawnError}\n` +
+        '在设置 → 技能插件里填 Python 路径（python.exe 的绝对路径），或把 Python 加进 PATH。',
+      exitCode: 127,
+    }
+  }
+  if (r.aborted) return { content: '已取消（用户中止）', exitCode: -1 }
+  if (r.timedOut) return { content: `超时被终止（stdout 已收 ${r.stdout.length} 字符）\n${r.stdout.slice(-2000)}`, exitCode: -1 }
+  const parts: string[] = []
+  const err = r.stderr.trim()
+  const out = r.stdout.trim()
+  if (err) parts.push(err)
+  if (out) parts.push(out)
+  if (!parts.length) parts.push(r.exitCode === 0 ? '（无输出）' : `（无输出，退出码 ${r.exitCode}）`)
+  return { content: parts.join('\n'), exitCode: r.exitCode }
+}
+
+/** 凭据没配齐时的可读提示（不启动子进程） */
+function missingCreds(def: SkillDef, st: SkillState): string | null {
+  const cfg = st.config
+  if (def.id === 'archery') {
+    const miss = ['username', 'password'].filter((k) => !cfg[k])
+    if (miss.length) return `Archery 凭据未配置（缺 ${miss.join('/')}）：打开 设置 → 技能插件 → Archery，填好账号密码并保存。`
+  }
+  if (def.id === 'jumpserver') {
+    const web = cfg.username && cfg.password
+    const key = cfg.accessKey && cfg.secret
+    if (!web && !key)
+      return 'JumpServer 凭据未配置：打开 设置 → 技能插件 → JumpServer，填网页登录账号密码（默认 koko 通道），或 AccessKey/Secret（作业中心通道）。'
+  }
+  return null
+}
+
+const ARCHERY_ACTIONS = ['login', 'instances', 'dbs', 'tables', 'desc', 'query'] as const
+const JS_ACTIONS = ['profile', 'assets', 'accounts', 'run', 'api'] as const
+
+export function createSkillTools(opts: {
+  dataDir: string
+  /** 取当前配置（host 保存后立刻生效，不用重建工具） */
+  states: () => Record<string, SkillState> | undefined
+}): Tool[] {
+  const tools: Tool[] = []
+  const defOf = (id: string): SkillDef => SKILL_DEFS.find((d) => d.id === id)!
+
+  const exec = async (
+    ctx: ToolContext,
+    def: SkillDef,
+    args: string[],
+    timeoutMs: number,
+  ): Promise<ToolOutcome> => {
+    const st = opts.states()?.[def.id]
+    if (!st?.enabled) return { content: `技能 ${def.id} 未启用：在 设置 → 技能插件 里打开它。`, exitCode: 1 }
+    const miss = missingCreds(def, st)
+    if (miss) return { content: miss, exitCode: 1 }
+    const rt = await skillRuntime(opts.dataDir, def, st)
+    const py = resolvePython(st.config.python)
+    if (!py) return { content: '找不到 Python：在设置里填 Python 路径。', exitCode: 1 }
+    const r = await runPython(py, rt.script, args, {
+      cwd: rt.dir,
+      env: rt.env,
+      timeoutMs,
+      signal: ctx.signal,
+      maxBytes: ctx.maxOutputBytes,
+    })
+    return outcomeOf(r, py.file)
+  }
+
+  // ---------- archery：只读查询 ----------
+  {
+    const def = defOf('archery')
+    tools.push({
+      name: 'archery',
+      description:
+        '通过 Archery 平台只读查询生产数据库（全程进平台审计）。action=instances 列可查询实例（keyword 模糊过滤）；dbs 列实例的库；tables 列库里的表；desc 查表结构（字段/类型/键/注释）；query 执行只读 SQL（默认限 100 行，limit 可调）；login 验证登录。' +
+        '纪律：查陌生表前必须先 desc——字段含义/状态字典值都在注释里，不许猜（alert_status=1 可能是「正常」）；注意软删除（status=0 常为已删除，以注释为准）并在结果里说明是否过滤。' +
+        '只允许 SELECT/SHOW/DESC/EXPLAIN，多语句与写操作在脚本层直接拒绝（退出码 3）；DDL/DML 引导用户走 Archery 网页工单人工审批，不提供绕过。凭据在设置面板配置，不要向用户索要或回显。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: [...ARCHERY_ACTIONS], description: '要做的查询动作' },
+          instance: { type: 'string', description: '实例名（dbs/tables/desc/query 必填；中文名直接传）' },
+          db: { type: 'string', description: '库名（tables/desc/query 必填）' },
+          table: { type: 'string', description: '表名（desc 必填）' },
+          sql: { type: 'string', description: '只读 SQL（query 必填）' },
+          keyword: { type: 'string', description: 'instances 的模糊搜索词' },
+          limit: { type: 'number', description: 'query 返回行数上限，默认 100' },
+        },
+        required: ['action'],
+      },
+      permission: 'read',
+      run: async (ctx, args) => {
+        const action = needString(args, 'action')
+        if (!(ARCHERY_ACTIONS as readonly string[]).includes(action))
+          return { content: `未知 action：${action}（可用：${ARCHERY_ACTIONS.join('/')}）`, exitCode: 2 }
+        const cli: string[] = [action]
+        if (action === 'instances') {
+          const kw = optString(args, 'keyword')
+          if (kw) cli.push(kw)
+        } else if (action === 'dbs') {
+          cli.push(needString(args, 'instance'))
+        } else if (action === 'tables') {
+          cli.push(needString(args, 'instance'), needString(args, 'db'))
+        } else if (action === 'desc') {
+          cli.push(needString(args, 'instance'), needString(args, 'db'), needString(args, 'table'))
+        } else if (action === 'query') {
+          cli.push(needString(args, 'instance'), needString(args, 'db'), needString(args, 'sql'))
+          const limit = optNumber(args, 'limit')
+          if (limit !== undefined) cli.push('--limit', String(Math.max(1, Math.round(limit))))
+        }
+        return exec(ctx, def, cli, 120_000)
+      },
+    })
+  }
+
+  // ---------- jumpserver：堡垒机命令执行 ----------
+  {
+    const def = defOf('jumpserver')
+    tools.push({
+      name: 'jumpserver',
+      description:
+        '通过 JumpServer 堡垒机在已授权服务器上执行命令（全程进审计）。默认走 koko 网页终端（~5s/台，作业中心被禁用时唯一可用）；channel=job 走 AccessKey 作业中心（Ansible 批量并发，需管理员开启命令执行）。' +
+        'action=profile 验证身份；assets 找资产拿 id（keyword 搜索）；accounts 列资产账号（此版本常 404，直接试 root，不行换 everhomes）；run 在资产上执行命令（assets 逗号分隔多台）；api 通用 REST 调用（作业中心通道）。' +
+        '命令纪律：koko 逐行发进终端，cd 等状态不跨行保留，写 cd /x && ls 一条做完；标签用 === xxx === 别用 >>>；命令里不要出现 {{ }}。节点 ACL 只放行白名单（ls/cat/grep/docker/kubectl/curl 等），echo/df/gzip/sed 单独一行会被拦——被拦是节点 ACL 不是权限问题，别换账号重试，探路用 ls /。' +
+        '修改/删除类命令（rm/mv/重启/kill/改权限/装软件/kubectl delete/docker rm…）必须先向用户展示目标资产+完整命令+影响并得到本次明确同意，然后带 allowMutating=true 重发；同意过 A 不代表同意 B，逐条确认。凭据在设置面板配置，不要索要或回显。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: [...JS_ACTIONS], description: '要做的动作' },
+          keyword: { type: 'string', description: 'assets 的搜索词' },
+          assets: { type: 'string', description: '资产 id，逗号分隔多台（run/accounts 必填）' },
+          account: { type: 'string', description: '登录账号（run 必填；先试 root）' },
+          command: { type: 'string', description: '要执行的命令（run 必填；多行会逐行执行）' },
+          channel: { type: 'string', enum: ['koko', 'job'], description: '通道：koko 网页终端（默认）/ job 作业中心' },
+          allowMutating: { type: 'boolean', description: '用户已逐条明确同意后放行修改/删除类命令；默认 false' },
+          method: { type: 'string', description: 'api 的 HTTP 方法（GET/POST/…）' },
+          path: { type: 'string', description: 'api 的路径，以 /api/ 开头' },
+          body: { type: 'string', description: 'api 的 JSON 请求体（可选）' },
+        },
+        required: ['action'],
+      },
+      permission: 'write',
+      // 修改/删除类命令：即使带了 allowMutating（模型声称用户已同意）也进审批卡，
+      // 由用户在界面上对「目标资产 + 完整命令」再确认一次；不吃会话级缓存，逐条问。
+      dangerOf: (args) => {
+        if (String(args.action ?? '') !== 'run') return null
+        const hit = mutatingHit(String(args.command ?? ''))
+        return hit ? { why: '堡垒机修改/删除类命令（需逐条确认）', match: hit } : null
+      },
+      run: async (ctx, args) => {
+        const action = needString(args, 'action')
+        if (!(JS_ACTIONS as readonly string[]).includes(action))
+          return { content: `未知 action：${action}（可用：${JS_ACTIONS.join('/')}）`, exitCode: 2 }
+        const st = opts.states()?.[def.id]
+        const channel = optString(args, 'channel') === 'job' ? 'job' : 'koko'
+        const allow = args.allowMutating === true
+        // 修改类命令未获同意：这里直接拦（脚本层还有一道），提示模型先征得用户同意
+        if (action === 'run') {
+          const command = needString(args, 'command')
+          const hit = mutatingHit(command)
+          if (hit && !allow) {
+            return {
+              content:
+                `[拒绝执行] 命令包含修改/删除类操作：「${hit}」。\n` +
+                '先向用户展示：目标资产 + 完整命令 + 影响说明，得到本次明确同意后，带 allowMutating=true 重发（界面还会弹审批卡再确认一次）。' +
+                '「随便跑」「你看着办」不算授权，逐条确认。',
+              exitCode: 3,
+            }
+          }
+        }
+        const useJob = channel === 'job' || action === 'api'
+        const cli: string[] = []
+        if (action === 'api') {
+          cli.push(needString(args, 'method').toUpperCase(), needString(args, 'path'))
+          const body = optString(args, 'body')
+          if (body) cli.push(body)
+        } else if (action === 'run') {
+          cli.push('run', needString(args, 'assets'), needString(args, 'account'), needString(args, 'command'))
+        } else if (action === 'accounts') {
+          if (useJob) return { content: 'accounts 只在 koko 通道可用（作业中心脚本没有这个子命令）；去掉 channel=job 重试。', exitCode: 2 }
+          cli.push('accounts', needString(args, 'assets'))
+        } else {
+          cli.push(action)
+          const kw = optString(args, 'keyword')
+          if (action === 'assets' && kw) cli.push(kw)
+        }
+        // --allow-mutating 只有 koko_exec.py 认识；js_api.py 没有这个开关（门禁在上面的工具层已做）
+        if (allow && !useJob) cli.push('--allow-mutating')
+        // run 可能多台串行 + 轮询，给足超时
+        const timeoutMs = action === 'run' ? 300_000 : 90_000
+        if (useJob) {
+          // 作业中心通道：换入口脚本，且不让 koko_exec 的自动降级逻辑掺和
+          const jobDef: SkillDef = { ...def, entry: 'js_api.py' }
+          const rt = await skillRuntime(opts.dataDir, jobDef, st ?? { enabled: true, config: {} })
+          const py = resolvePython(st?.config.python)
+          if (!py) return { content: '找不到 Python：在设置里填 Python 路径。', exitCode: 1 }
+          const r = await runPython(py, rt.script, cli, {
+            cwd: rt.dir,
+            env: rt.env,
+            timeoutMs,
+            signal: ctx.signal,
+            maxBytes: ctx.maxOutputBytes,
+          })
+          return outcomeOf(r, py.file)
+        }
+        return exec(ctx, def, cli, timeoutMs)
+      },
+    })
+  }
+
+  return tools
+}

@@ -78,6 +78,7 @@ export default function App() {
   const lastSessionRef = useRef('')
   const wasRunning = useRef(false)
   const [activeIdx, setActiveIdx] = useState(0)
+  const [loadingTurns, setLoadingTurns] = useState<number[]>([])
 
   useEffect(() => {
     const off = onHostLine((line) => {
@@ -155,6 +156,7 @@ export default function App() {
     if (lastSessionRef.current !== state.sessionId) {
       lastSessionRef.current = state.sessionId
       requestedTurns.current.clear()
+      setLoadingTurns([])
       setActiveIdx(0)
     }
     void sendCmd({ cmd: 'history-index', session: state.sessionId, requestId: ++reqRef.current })
@@ -294,7 +296,18 @@ export default function App() {
     return () => cancelAnimationFrame(raf)
   }, [items.length, totalSize, syncActiveIdx])
 
-  const liveLen = (state.live?.text.length ?? 0) + (state.live?.reasoning.length ?? 0) + (state.live?.tools.length ?? 0) * 7
+  const liveLen = state.live
+    ? state.live.steps.reduce(
+        (acc, st) =>
+          acc +
+          st.text.length +
+          st.reasoning.length +
+          st.tools.length * 7 +
+          (st.verifies?.length ?? 0) * 5 +
+          (st.interjections?.length ?? 0) * 11,
+        0,
+      )
+    : 0
   useEffect(() => {
     const el = scrollRef.current
     if (!el || !state.live) return
@@ -387,18 +400,17 @@ export default function App() {
     [state.running, state.pendingFiles, state.usage, newChat],
   )
 
-  const toggleTurn = useCallback(
+  const ensureTurnDetail = useCallback(
     (turn: number) => {
-      dispatch({ type: 'toggle-turn', turn })
-      if (!state.openTurns.includes(turn) && !state.detail[turn]) {
-        const key = `${state.sessionId}:${turn}`
-        if (!requestedTurns.current.has(key)) {
-          requestedTurns.current.add(key)
-          void sendCmd({ cmd: 'history-turn', session: state.sessionId, turn, requestId: ++reqRef.current })
-        }
+      if (state.detail[turn]) return
+      const key = `${state.sessionId}:${turn}`
+      if (!requestedTurns.current.has(key)) {
+        requestedTurns.current.add(key)
+        setLoadingTurns((prev) => (prev.includes(turn) ? prev : [...prev, turn]))
+        void sendCmd({ cmd: 'history-turn', session: state.sessionId, turn, requestId: ++reqRef.current })
       }
     },
-    [state.openTurns, state.detail, state.sessionId],
+    [state.detail, state.sessionId],
   )
 
   const openMenu = useCallback(
@@ -503,7 +515,12 @@ export default function App() {
   }
 
   const runningTool = state.live ? [...state.live.tools].reverse().find((t) => t.status === 'run') : undefined
-  const verb = runningTool ? `执行 ${runningTool.name}` : state.live?.text ? '回答中' : '思考中'
+  const lastLiveStep = state.live?.steps[state.live.steps.length - 1]
+  const verb = runningTool
+    ? `执行 ${runningTool.name}`
+    : lastLiveStep?.text && !lastLiveStep.textDone
+      ? '回答中'
+      : '思考中'
   const elapsed = state.live ? Math.max(0, Math.floor((state.live.startedAt ? Date.now() - state.live.startedAt : state.live.ms) / 1000)) : 0
   const contextPct = state.contextWindow
     ? `${Math.min(100, Math.round((state.usage.latestPrompt / state.contextWindow) * 100))}%`
@@ -584,10 +601,9 @@ export default function App() {
                           return (
                             <TurnCard
                               t={t}
-                              open={state.openTurns.includes(t.turn)}
                               events={state.detail[t.turn]}
-                              loading={state.openTurns.includes(t.turn) && !state.detail[t.turn]}
-                              onToggle={toggleTurn}
+                              loading={loadingTurns.includes(t.turn) && !state.detail[t.turn]}
+                              onEnsureDetail={ensureTurnDetail}
                               onFork={onForkTurn}
                               fileUrls={fileUrls}
                               onPreview={setPreview}
@@ -700,6 +716,9 @@ export default function App() {
               ...(req.apiKey ? { apiKey: req.apiKey } : {}),
             })
           }
+          skills={state.skills}
+          onSkillsLoad={() => void sendCmd({ cmd: 'skills-list' })}
+          onSkillsSave={(skills) => void sendCmd({ cmd: 'skills-save', skills })}
           onClose={() => setSettingsOpen(false)}
         />
       )}

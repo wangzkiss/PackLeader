@@ -1,0 +1,314 @@
+/**
+ * 技能插件：把「一份 SKILL.md + 几个助手脚本」作为一个可启停、可配置的插件内嵌进来。
+ *
+ * 资源随源码放在 src/skills/<id>/（打包时跟着 src 走），运行时物化到
+ * <dataDir>/skills/<id>/ ——脚本要作为独立 Python 进程运行，必须有真实文件路径。
+ *
+ * 配置存 config.json 的 skills 字段：{ <id>: { enabled, config: {字段: 值} } }。
+ * 凭据只进「子进程环境变量 / 数据目录里的配置文件」，不进命令行参数、不回传前端明文。
+ */
+
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { registerSecret } from './redact.ts'
+
+/** 设置面板上的一个可填字段 */
+export interface SkillField {
+  key: string
+  label: string
+  /** 密码类：界面用 password 输入框，回传只给掩码 */
+  secret?: boolean
+  placeholder?: string
+  /** 留空时脚本用的默认值（仅提示，不代填） */
+  defaultValue?: string
+}
+
+export interface SkillDef {
+  id: string
+  title: string
+  /** 一句话说明（列表行显示） */
+  summary: string
+  /** 注册出来的工具名（启用即出现在工具清单里） */
+  tool: string
+  /** 随包资源目录里的文件（相对 src/skills/<id>/） */
+  files: string[]
+  /** 入口脚本（相对技能目录） */
+  entry: string
+  fields: SkillField[]
+}
+
+export interface SkillState {
+  enabled: boolean
+  config: Record<string, string>
+}
+
+/** 给界面看的技能行：凭据只给掩码 + 是否已设置 */
+export interface PublicSkill {
+  id: string
+  title: string
+  summary: string
+  tool: string
+  enabled: boolean
+  fields: SkillField[]
+  /** 非敏感字段的当前值 */
+  values: Record<string, string>
+  /** 敏感字段：是否已设置 + 掩码（明文永不回传） */
+  secrets: Record<string, { set: boolean; masked: string }>
+  /** SKILL.md 全文（界面「查看说明」用） */
+  doc: string
+  /** 物化后的技能目录（说明里的 <skill-directory> 按它解析） */
+  dir: string
+}
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+/** 随包资源根：src/core/skills.ts → src/skills */
+const BUILTIN_ROOT = join(HERE, '..', 'skills')
+
+export const SKILL_DEFS: SkillDef[] = [
+  {
+    id: 'archery',
+    title: 'Archery 只读数据库查询',
+    summary: '通过 Archery 平台查生产库：列实例/库/表、desc 表结构、只读 SELECT/SHOW/DESC/EXPLAIN，写操作一律拒绝。',
+    tool: 'archery',
+    files: ['SKILL.md', 'archery_api.py'],
+    entry: 'archery_api.py',
+    fields: [
+      { key: 'url', label: 'Archery 地址', placeholder: 'http://10.1.10.129', defaultValue: 'http://10.1.10.129' },
+      { key: 'username', label: '登录账号', placeholder: 'Archery 网页登录用户名' },
+      { key: 'password', label: '登录密码', secret: true, placeholder: '只存本机数据目录，不回显' },
+      { key: 'python', label: 'Python 路径（可选）', placeholder: '留空 = 自动探测（py -3 / python）' },
+    ],
+  },
+  {
+    id: 'jumpserver',
+    title: 'JumpServer 堡垒机命令执行',
+    summary: '在已授权服务器上跑命令：默认 koko 网页终端（作业中心被关也能用），备用 AccessKey 作业中心；修改/删除类命令需逐条确认。',
+    tool: 'jumpserver',
+    files: ['SKILL.md', 'koko_exec.py', 'js_api.py'],
+    entry: 'koko_exec.py',
+    fields: [
+      { key: 'url', label: 'JumpServer 地址', placeholder: 'http://js.everhomes.com', defaultValue: 'http://js.everhomes.com' },
+      { key: 'username', label: '网页登录账号', placeholder: 'koko 通道用（默认通道）' },
+      { key: 'password', label: '网页登录密码', secret: true, placeholder: '只存本机数据目录，不回显' },
+      { key: 'accessKey', label: 'AccessKey（可选）', placeholder: '作业中心备用通道用；不用可留空' },
+      { key: 'secret', label: 'AccessKey Secret（可选）', secret: true, placeholder: '与 AccessKey 成对' },
+      { key: 'python', label: 'Python 路径（可选）', placeholder: '留空 = 自动探测（py -3 / python）' },
+    ],
+  },
+]
+
+export const skillDefOf = (id: string): SkillDef | undefined => SKILL_DEFS.find((d) => d.id === id)
+
+/** 净化 config.json / host 命令传来的 skills 字段：认不出的 id 丢掉，值一律转字符串 */
+export function cleanSkills(raw: unknown): Record<string, SkillState> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const out: Record<string, SkillState> = {}
+  for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
+    const def = skillDefOf(id)
+    if (!def || !v || typeof v !== 'object') continue
+    const row = v as Record<string, unknown>
+    const config: Record<string, string> = {}
+    if (row.config && typeof row.config === 'object') {
+      for (const f of def.fields) {
+        const val = (row.config as Record<string, unknown>)[f.key]
+        if (typeof val === 'string' && val.trim()) config[f.key] = val.trim()
+      }
+    }
+    out[id] = { enabled: row.enabled === true, config }
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/** 合并保存：整份替换语义（界面每次发全量）；secret 字段传空串＝保持原值 */
+export function mergeSkills(
+  prev: Record<string, SkillState> | undefined,
+  incoming: Record<string, { enabled?: boolean; config?: Record<string, unknown> }>,
+): Record<string, SkillState> {
+  const out: Record<string, SkillState> = {}
+  for (const def of SKILL_DEFS) {
+    const row = incoming[def.id]
+    if (!row) continue
+    const old = prev?.[def.id]
+    const config: Record<string, string> = { ...(old?.config ?? {}) }
+    for (const f of def.fields) {
+      const v = row.config?.[f.key]
+      if (typeof v !== 'string') continue
+      const t = v.trim()
+      if (t) config[f.key] = t
+      else if (!f.secret) delete config[f.key] // 非敏感字段清空＝真清掉；secret 留空＝不动
+    }
+    out[def.id] = { enabled: row.enabled === true, config }
+  }
+  return out
+}
+
+/** 把随包资源物化到数据目录（内容一致就跳过写盘），返回技能目录 */
+export async function materializeSkill(dataDir: string, def: SkillDef): Promise<string> {
+  const dir = join(dataDir, 'skills', def.id)
+  await mkdir(dir, { recursive: true })
+  for (const name of def.files) {
+    const src = join(BUILTIN_ROOT, def.id, name)
+    const dst = join(dir, name)
+    const data = await readFile(src)
+    let same = false
+    try {
+      same = readFileSync(dst).equals(data)
+    } catch {
+      /* 目标不存在 */
+    }
+    if (!same) await writeFile(dst, data)
+  }
+  return dir
+}
+
+/** SKILL.md 全文（读随包资源；物化前也能看） */
+export function skillDoc(def: SkillDef): string {
+  try {
+    return readFileSync(join(BUILTIN_ROOT, def.id, 'SKILL.md'), 'utf8')
+  } catch {
+    return ''
+  }
+}
+
+const mask = (s: string): string => (s.length <= 8 ? '****' : `${s.slice(0, 3)}…${s.slice(-3)}`)
+
+/** 给界面的技能清单（含物化目录；凭据只给掩码） */
+export async function publicSkills(
+  dataDir: string,
+  states: Record<string, SkillState> | undefined,
+): Promise<PublicSkill[]> {
+  const out: PublicSkill[] = []
+  for (const def of SKILL_DEFS) {
+    const st = states?.[def.id]
+    const dir = await materializeSkill(dataDir, def)
+    const values: Record<string, string> = {}
+    const secrets: PublicSkill['secrets'] = {}
+    for (const f of def.fields) {
+      const v = st?.config[f.key] ?? ''
+      if (f.secret) secrets[f.key] = { set: Boolean(v), masked: v ? mask(v) : '' }
+      else values[f.key] = v
+    }
+    out.push({
+      id: def.id,
+      title: def.title,
+      summary: def.summary,
+      tool: def.tool,
+      enabled: st?.enabled === true,
+      fields: def.fields,
+      values,
+      secrets,
+      doc: skillDoc(def),
+      dir,
+    })
+  }
+  return out
+}
+
+/** 把配置里的凭据登记进脱敏器（日志/审计落盘时按字面遮掉） */
+export function registerSkillSecrets(states: Record<string, SkillState> | undefined): void {
+  for (const def of SKILL_DEFS) {
+    const cfg = states?.[def.id]?.config
+    if (!cfg) continue
+    for (const f of def.fields) if (f.secret) registerSecret(cfg[f.key])
+  }
+}
+
+/**
+ * 一次技能调用的运行环境：入口脚本绝对路径 + 子进程环境变量 + 需要清理的临时凭据文件。
+ * 凭据经环境变量 / 数据目录内的配置文件传给脚本，绝不出现在命令行参数里。
+ */
+export interface SkillRuntime {
+  script: string
+  dir: string
+  env: Record<string, string>
+  /** 跑完要删的临时文件（含凭据的） */
+  cleanup: string[]
+}
+
+export async function skillRuntime(dataDir: string, def: SkillDef, st: SkillState): Promise<SkillRuntime> {
+  const dir = await materializeSkill(dataDir, def)
+  const cfg = st.config
+  const env: Record<string, string> = { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+  const cleanup: string[] = []
+  const credDir = join(dataDir, 'skills', '.cred')
+
+  if (def.id === 'archery') {
+    await mkdir(credDir, { recursive: true })
+    const file = join(credDir, 'archery.json')
+    await writeFile(
+      file,
+      JSON.stringify({ url: cfg.url || 'http://10.1.10.129', username: cfg.username ?? '', password: cfg.password ?? '' }),
+      'utf8',
+    )
+    env.ARCHERY_CONFIG = file
+    // 配置文件常驻（脚本每次调用都读它），不算临时文件；权限靠数据目录本身
+  } else if (def.id === 'jumpserver') {
+    if (cfg.url) env.JS_URL = cfg.url
+    if (cfg.username) env.JS_USERNAME = cfg.username
+    if (cfg.password) env.JS_PASSWORD = cfg.password
+    if (cfg.accessKey && cfg.secret) {
+      await mkdir(credDir, { recursive: true })
+      const file = join(credDir, 'jumpserver-key.json')
+      await writeFile(file, JSON.stringify({ host: cfg.url || '', accessKey: cfg.accessKey, secret: cfg.secret }), 'utf8')
+      env.JS_KEY_FILE = file
+      // js_api.py 读 JS_KEY_ID/JS_KEY_SECRET（koko_exec 读 JS_KEY_FILE），两套都给
+      env.JS_KEY_ID = cfg.accessKey
+      env.JS_KEY_SECRET = cfg.secret
+    }
+  }
+  return { script: join(dir, def.entry), dir, env, cleanup }
+}
+
+/** 探测 Python：配置指定 > py -3 > python3 > python。返回 [file, ...前置参数]；找不到返回 null */
+export function resolvePython(configured?: string): { file: string; pre: string[] } | null {
+  if (configured && existsSync(configured)) return { file: configured, pre: [] }
+  if (process.platform === 'win32') {
+    const sysRoot = process.env.SystemRoot ?? 'C:\\Windows'
+    const py = join(sysRoot, 'py.exe')
+    if (existsSync(py)) return { file: py, pre: ['-3'] }
+  }
+  // PATH 上的 python：spawn 直接给名字，找不到时子进程报 error（工具层转成可读提示）
+  return { file: process.platform === 'win32' ? 'python' : 'python3', pre: [] }
+}
+
+/**
+ * jumpserver 的修改/删除类命令门禁（与内嵌脚本的 MUTATING_PATTERNS 同源精简版）。
+ * 工具层用它决定「这次调用要不要用户确认」：命中且未带 allowMutating 时，
+ * 把命令标成危险操作交给审批卡（full 档也会问）；用户批准后模型再带 allowMutating 重发。
+ */
+const MUTATING_RE = new RegExp(
+  [
+    String.raw`\brm\b`, String.raw`\brmdir\b`, String.raw`\bmv\b`, String.raw`\bcp\b`, String.raw`\bdd\b`,
+    String.raw`\bmkfs\w*\b`, String.raw`\btruncate\b`, String.raw`\bshred\b`, String.raw`\btee\b`,
+    String.raw`\bshutdown\b`, String.raw`\breboot\b`, String.raw`\bpoweroff\b`, String.raw`\bhalt\b`,
+    String.raw`\bsystemctl\s+(start|stop|restart|reload|enable|disable|mask)\b`,
+    String.raw`\bservice\s+\S+\s+(start|stop|restart|reload)\b`,
+    String.raw`\bkill\b`, String.raw`\bkillall\b`, String.raw`\bpkill\b`,
+    String.raw`\bchmod\b`, String.raw`\bchown\b`, String.raw`\bchgrp\b`, String.raw`\bsetfacl\b`,
+    String.raw`\bsed\s+([^|]*\s)?-i\b`,
+    String.raw`\byum\s+(install|remove|erase|update|upgrade)\b`,
+    String.raw`\bapt(-get)?\s+(install|remove|purge|update|upgrade)\b`,
+    String.raw`\bpip3?\s+(install|uninstall)\b`,
+    String.raw`\biptables\b`, String.raw`\bfirewall-cmd\b`, String.raw`\bufw\s+\S+`,
+    String.raw`\buser(add|del|mod)\b`, String.raw`\bgroup(add|del|mod)\b`, String.raw`\bpasswd\b`,
+    String.raw`\bcrontab\s+-[re]\b`,
+    String.raw`\bkubectl\s+(delete|scale|apply|edit|patch|replace|create|rollout\s+(restart|undo|pause))\b`,
+    String.raw`\bhelm\s+(uninstall|install|upgrade|rollback)\b`,
+    String.raw`\bdocker\s+(rm|rmi|stop|kill|restart|create|run|build|push|volume\s+rm|system\s+prune)\b`,
+    String.raw`\bdocker-compose\s+(down|rm|stop|up|build)\b`,
+    String.raw`\bscp\b`, String.raw`\brsync\b`,
+    // 重定向写文件（排除 2>/dev/null、>/dev/null、2>&1 这类丢弃/合并写法）
+    String.raw`(?<![0-9&])>>?\s*(?!/dev/(?:null|stdout|stderr)|&)\S`,
+    String.raw`\b(DROP|TRUNCATE|ALTER)\s+(TABLE|DATABASE|INDEX)\b`,
+    String.raw`\bDELETE\s+FROM\b`, String.raw`\bUPDATE\s+\S+\s+SET\b`, String.raw`\bINSERT\s+INTO\b`,
+  ].join('|'),
+  'i',
+)
+
+/** 命中修改/删除模式时返回命中的片段，否则 null */
+export function mutatingHit(command: string): string | null {
+  const m = MUTATING_RE.exec(command)
+  return m ? m[0] : null
+}

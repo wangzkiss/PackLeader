@@ -45,6 +45,11 @@ export interface Tool {
   permission: Permission
   /** 写类工具声明要快照的绝对路径（缺省则不快照） */
   targets?: (args: Record<string, unknown>) => string[]
+  /**
+   * 工具自己的危险判定（可选）：返回非 null 时这次调用一律进审批卡（full 档也问），
+   * 且不吃「本会话都允许」的缓存——技能插件的修改类命令要逐条确认，同意过 A 不代表同意 B。
+   */
+  dangerOf?: (args: Record<string, unknown>) => { why: string; match: string } | null
   run(ctx: ToolContext, args: Record<string, unknown>): Promise<ToolOutcome>
 }
 

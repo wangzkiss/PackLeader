@@ -39,6 +39,7 @@ import {
 import type { PerfMode, Provider } from './core/settings.ts'
 import { PerfLog, resolveLogsDir } from './core/perf.ts'
 import { registerSecret } from './core/redact.ts'
+import { SKILL_DEFS, publicSkills, registerSkillSecrets, type SkillState } from './core/skills.ts'
 import type { AskRequest } from './core/tools.ts'
 import { MemoryStore } from './core/memory.ts'
 import { ReadModel } from './core/readmodel.ts'
@@ -57,7 +58,7 @@ let eventSession: string | undefined
 // 给它们补上「正在跑的那个会话」会让界面把它们当成别的会话的事件丢掉。
 const TURN_EVENT_TYPES = new Set([
   'turn-start', 'step', 'text', 'reasoning', 'assistant-end', 'tool-start', 'tool-end',
-  'verify-start', 'verify-end',
+  'verify-start', 'verify-end', 'user-insert',
   'approval', 'question', 'usage', 'context-usage', 'turn-end', 'memory-saved', 'memory-undone',
 ])
 
@@ -313,10 +314,13 @@ async function main(): Promise<void> {
   const audit: Audit = await AuditClass.open(join(opts.dataDir, 'audit.sqlite'), { logsDir: logsRoot })
   // 把当前 key 登记进脉教器：日志/审计落盘时按字面遮掉它
   registerSecret(opts.apiKey)
+  // 技能插件配置：取函数给工具层（保存后立刻生效）；凭据同样登记脱敏
+  let skillStates: Record<string, SkillState> | undefined = saved.skills
+  registerSkillSecrets(skillStates)
   const checkpoints = new Checkpoints(join(opts.dataDir, 'ckpt'))
   // 记忆按工作目录分文件；切 cwd 时要重建，否则会往上一个仓库的记忆文件里写
   let memory = new MemoryStore(opts.dataDir, opts.root)
-  let tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory })
+  let tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates })
   const llm = new OpenAiClient({ baseURL: opts.baseURL, apiKey: opts.apiKey, model: opts.model, ...opts.llmTimeouts })
   const policy = new Policy(opts.root, opts.mode)
 
@@ -386,7 +390,7 @@ async function main(): Promise<void> {
     policyOf(session).setRoot(dir)
     // 记忆按目录分文件；工具都相对 root 定位（原来是 cwd 命令里内联写死的，抽出来复用）
     memory = new MemoryStore(opts.dataDir, dir)
-    tools = createDefaultTools({ root: dir, dataDir: opts.dataDir, memory })
+    tools = createDefaultTools({ root: dir, dataDir: opts.dataDir, memory, skills: () => skillStates })
   }
   /** 切会话时调到该会话的目录，并把目录定下来（老会话首次打开就写进 meta.json） */
   const adoptSessionRoot = async (s: Session): Promise<void> => {
@@ -434,7 +438,15 @@ async function main(): Promise<void> {
   // 思考块到这儿为止：记下这一段花了多久（模型是思考→调工具→再思考，一段一段给）
   const closeThought = (): void => {
     if (!reasonT0) return
-    timeline?.closeThought(Date.now() - reasonT0)
+    const ms = Math.max(0, Date.now() - reasonT0)
+    timeline?.closeThought(ms)
+    if (runningTurn) {
+      const cur = runningTurn.steps[runningTurn.steps.length - 1]
+      if (cur) {
+        cur.reasoningMs = (cur.reasoningMs ?? 0) + ms
+        cur.reasoningStartedAt = undefined
+      }
+    }
     reasonT0 = 0
   }
 
@@ -465,11 +477,12 @@ async function main(): Promise<void> {
       send({ type: 'index', session: eventSession ?? session.id, historyCount: session.events.length, questions: questionPositions() })
     },
     onStepStart: (step) => {
+      closeThought()
       runningStep = step
       if (runningTurn) {
         runningTurn.step = step
         const cur = runningTurn.steps[runningTurn.steps.length - 1]
-        if (!cur || cur.reasoning || cur.text || cur.tools.length) {
+        if (!cur || cur.reasoning || cur.text || cur.tools.length || cur.verifies?.length || cur.interjections?.length) {
           runningTurn.steps.push({ n: step, reasoning: '', text: '', tools: [] })
         } else {
           cur.n = step
@@ -482,9 +495,13 @@ async function main(): Promise<void> {
       closeThought()
       timeline?.answer()
       if (runningTurn) {
-        runningTurn.text += delta
         const cur = runningTurn.steps[runningTurn.steps.length - 1]
-        if (cur) cur.text += delta
+        if (cur) {
+          cur.text += delta
+          runningTurn.text = cur.text
+        } else {
+          runningTurn.text += delta
+        }
       }
       if (turnPerf) {
         turnPerf.texts++
@@ -498,7 +515,10 @@ async function main(): Promise<void> {
       if (runningTurn) {
         runningTurn.reasoning += delta
         const cur = runningTurn.steps[runningTurn.steps.length - 1]
-        if (cur) cur.reasoning += delta
+        if (cur) {
+          cur.reasoning += delta
+          if (!cur.reasoningStartedAt) cur.reasoningStartedAt = reasonT0
+        }
       }
       if (turnPerf) {
         turnPerf.deltas++
@@ -511,10 +531,14 @@ async function main(): Promise<void> {
       send({ type: 'reasoning', delta })
     },
     onAssistantEnd: (text) => {
-      if (runningTurn && text) {
-        runningTurn.text = text
+      closeThought()
+      if (runningTurn) {
         const cur = runningTurn.steps[runningTurn.steps.length - 1]
-        if (cur) cur.text = text
+        if (cur) {
+          if (text) cur.text = text
+          cur.textDone = true
+        }
+        if (text) runningTurn.text = text
       }
       send({ type: 'assistant-end', text })
     },
@@ -589,22 +613,45 @@ async function main(): Promise<void> {
     },
     onVerifyStart: (label, round) => {
       if (runningTurn) {
-        runningTurn.verifies.push({ round, label, status: 'running' })
+        const item = { round, label, status: 'running' as const }
+        runningTurn.verifies.push({ ...item })
+        const cur = runningTurn.steps[runningTurn.steps.length - 1]
+        if (cur) {
+          cur.verifies = cur.verifies ?? []
+          cur.verifies.push({ ...item })
+        }
       }
       send({ type: 'verify-start', label, round })
     },
     onVerifyEnd: (r, round) => {
       const out = r.output.slice(0, 3000)
       if (runningTurn) {
-        const hit = runningTurn.verifies.find((v) => v.round === round && v.status === 'running')
-        if (hit) {
+        const patchVerify = (list: LiveTurnSnapshot['verifies']): boolean => {
+          const hit = list.find((v) => v.round === round && v.status === 'running')
+          if (!hit) return false
           hit.label = r.label || hit.label
           hit.status = r.ok ? 'ok' : 'fail'
           hit.ms = r.ms
           hit.exitCode = r.exitCode
           hit.output = out
-        } else {
-          runningTurn.verifies.push({ round, label: r.label, status: r.ok ? 'ok' : 'fail', ms: r.ms, exitCode: r.exitCode, output: out })
+          return true
+        }
+        const doneItem = { round, label: r.label, status: (r.ok ? 'ok' : 'fail') as 'ok' | 'fail', ms: r.ms, exitCode: r.exitCode, output: out }
+        if (!patchVerify(runningTurn.verifies)) runningTurn.verifies.push({ ...doneItem })
+        let patchedStep = false
+        for (let i = runningTurn.steps.length - 1; i >= 0; i--) {
+          const st = runningTurn.steps[i]!
+          if (st.verifies && patchVerify(st.verifies)) {
+            patchedStep = true
+            break
+          }
+        }
+        if (!patchedStep) {
+          const cur = runningTurn.steps[runningTurn.steps.length - 1]
+          if (cur) {
+            cur.verifies = cur.verifies ?? []
+            cur.verifies.push({ ...doneItem })
+          }
         }
       }
       send({
@@ -633,6 +680,28 @@ async function main(): Promise<void> {
     return `当前工作目录已有的记忆（${items.length} 条）：\n${body}${more}`
   }
 
+  /** 已启用技能的使用要点进 runtimeContext（启停变化才更新快照，不碰 system 前缀） */
+  const formatSkillsContext = (): string => {
+    const lines: string[] = []
+    for (const def of SKILL_DEFS) {
+      const st = skillStates?.[def.id]
+      if (!st?.enabled) continue
+      const cfg = st.config
+      if (def.id === 'archery') {
+        lines.push(
+          `- archery：Archery 只读数据库查询已启用（地址 ${cfg.url || 'http://10.1.10.129'}）。` +
+            '查生产库用它，不要用 shell 直连数据库；查陌生表先 desc 看注释再写 SQL；写操作走网页工单，不要尝试绕过。',
+        )
+      } else if (def.id === 'jumpserver') {
+        lines.push(
+          `- jumpserver：JumpServer 堡垒机已启用（地址 ${cfg.url || 'http://js.everhomes.com'}，默认 koko 通道）。` +
+            '在服务器上跑命令用它，不要用 shell 直接 ssh；先 assets 找 id 再 run；修改/删除类命令逐条征得用户同意后带 allowMutating=true。',
+        )
+      }
+    }
+    return lines.length ? `已启用的技能插件：\n${lines.join('\n')}` : ''
+  }
+
   const asker = new HostAsker()
 
   const buildAgent = async (): Promise<Agent> => {
@@ -650,7 +719,8 @@ async function main(): Promise<void> {
       maxSteps: opts.maxSteps,
       verify: opts.noVerify ? null : opts.verify === '' ? undefined : { label: opts.verify },
       systemPrompt: MEMORY_RULE_PROMPT,
-      runtimeContext: async () => formatMemoryContext(await curMemory.all()),
+      runtimeContext: async () =>
+        [formatMemoryContext(await curMemory.all()), formatSkillsContext()].filter(Boolean).join('\n\n'),
       ask: (req) => asker.ask(req),
       // 关掉看图时，截图只给路径、不读 base64
       vision: opts.vision,
@@ -705,8 +775,13 @@ async function main(): Promise<void> {
   interface LiveStepSnapshot {
     n: number
     reasoning: string
+    reasoningMs?: number
+    reasoningStartedAt?: number
     text: string
+    textDone?: boolean
     tools: LiveToolRow[]
+    verifies?: Array<{ round: number; label: string; status: 'running' | 'ok' | 'fail'; ms?: number; exitCode?: number; output?: string }>
+    interjections?: Array<{ text: string; files?: Attachment[]; at?: number }>
   }
   interface LiveTurnSnapshot {
     turn: number
@@ -1049,6 +1124,16 @@ async function main(): Promise<void> {
           const target = session
           const p = await prepare(text, paths, target)
           await target.append({ kind: 'user/message', text: p.text, ...(p.files?.length ? { files: p.files } : {}) })
+          const display = text || p.text
+          const rt = runningTurn as LiveTurnSnapshot | null
+          if (rt) {
+            const cur = rt.steps[rt.steps.length - 1]
+            if (cur) {
+              cur.interjections = cur.interjections ?? []
+              cur.interjections.push({ text: display, ...(p.files?.length ? { files: p.files } : {}), at: Date.now() })
+            }
+          }
+          send({ type: 'user-insert', text: display, files: p.files ?? [] })
           const n = p.files?.length ?? 0
           send({ type: 'notice', text: n ? `已插话（带 ${n} 个附件）：模型下一步就能看到` : '已插话：模型下一步就能看到' })
           // 插话也是一条 user/message，索引里同样多一根白杠
@@ -1385,6 +1470,9 @@ async function main(): Promise<void> {
         applyProvider(providers.find((p) => p.id === active))
         opts.verify = saved.verify ?? ''
         opts.vision = visionFrom(saved)
+        // 技能插件配置同样从磁盘重读（手改 config.json 也能生效）
+        skillStates = saved.skills
+        registerSkillSecrets(skillStates)
         // 超时：文件里删掉了就回到内置默认，不能让上一次调大的值一直粘着
         opts.llmTimeouts = llmTimeoutsOf(saved)
         llm.cfg.firstByteMs = opts.llmTimeouts.firstByteMs ?? LLM_DEFAULT_TIMEOUTS.firstByteMs
@@ -1410,6 +1498,34 @@ async function main(): Promise<void> {
           idleSecs: Math.round((llm.cfg.idleMs ?? LLM_DEFAULT_TIMEOUTS.idleMs) / 1000),
           requestSecs: Math.round((llm.cfg.timeoutMs ?? LLM_DEFAULT_TIMEOUTS.timeoutMs) / 1000),
         })
+        break
+      }
+      case 'skills-list': {
+        // 设置面板「技能插件」区：清单 + SKILL.md 全文 + 凭据掩码（明文永不回传）
+        try {
+          send({ type: 'skills', skills: await publicSkills(opts.dataDir, skillStates) })
+        } catch (e) {
+          send({ type: 'error', message: `读取技能清单失败：${(e as Error).message}` })
+        }
+        break
+      }
+      case 'skills-save': {
+        // 整份提交 { <id>: { enabled, config } }；secret 字段留空＝保持原值（mergeSkills）
+        const raw = cmd.skills
+        if (!raw || typeof raw !== 'object') {
+          send({ type: 'error', message: 'skills-save 需要 skills 对象' })
+          break
+        }
+        try {
+          const merged = await saveSettings(opts.dataDir, {
+            skills: raw as Record<string, { enabled?: boolean; config?: Record<string, unknown> }>,
+          })
+          skillStates = merged.skills
+          registerSkillSecrets(skillStates)
+          send({ type: 'skills', skills: await publicSkills(opts.dataDir, skillStates), saved: true })
+        } catch (e) {
+          send({ type: 'error', message: `保存技能配置失败：${(e as Error).message}` })
+        }
         break
       }
       case 'config-active': {

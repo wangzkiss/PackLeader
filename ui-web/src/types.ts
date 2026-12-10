@@ -41,6 +41,37 @@ export interface TodoItem {
   done: boolean
 }
 
+export type TurnSegment =
+  | {
+      kind: 'process'
+      id: string
+      startStep: number
+      endStep: number
+      thoughtCount: number
+      thoughtChars: number
+      thoughtMs: number
+      thoughtPreview: string
+      toolCount: number
+      toolMs: number
+      toolFailed: number
+      toolNames: Array<{ name: string; count: number }>
+      verifies?: Array<{ round: number; label: string; ok: boolean; ms?: number }>
+    }
+  | {
+      kind: 'text'
+      id: string
+      step: number
+      text: string
+      isFinal?: boolean
+    }
+  | {
+      kind: 'interjection'
+      id: string
+      step: number
+      text: string
+      files?: LiveFile[]
+    }
+
 export interface SessionTurn {
   turn: number
   startSeq: number
@@ -56,6 +87,7 @@ export interface SessionTurn {
   toolCount: number
   tools: Array<{ id?: string; name: string; ok?: boolean; ms?: number }>
   todo?: TodoItem[]
+  segments?: TurnSegment[]
 }
 
 export interface ToolImage {
@@ -96,11 +128,22 @@ export interface LiveFile {
   bytes?: number
 }
 
+export interface LiveInterjection {
+  text: string
+  files?: LiveFile[]
+  at?: number
+}
+
 export interface LiveStep {
   n: number
   reasoning: string
+  reasoningMs?: number
+  reasoningStartedAt?: number
   text: string
+  textDone?: boolean
   tools: ToolRow[]
+  verifies?: VerifyItem[]
+  interjections?: LiveInterjection[]
 }
 
 export interface LiveTurn {
@@ -118,6 +161,28 @@ export interface LiveTurn {
   ms: number
   step: number
   startedAt: number
+}
+
+/** 技能插件（设置面板「技能插件」区）：凭据只给掩码，明文永不回传 */
+export interface SkillField {
+  key: string
+  label: string
+  secret?: boolean
+  placeholder?: string
+  defaultValue?: string
+}
+
+export interface SkillItem {
+  id: string
+  title: string
+  summary: string
+  tool: string
+  enabled: boolean
+  fields: SkillField[]
+  values: Record<string, string>
+  secrets: Record<string, { set: boolean; masked: string }>
+  doc: string
+  dir: string
 }
 
 export interface Approval {

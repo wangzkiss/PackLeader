@@ -359,9 +359,16 @@ export class Agent {
       }
     })()
 
-    // 1) 策略 + 危险命令升级
+    // 1) 策略 + 危险命令升级（工具自己的 dangerOf 优先：技能插件的修改类命令逐条确认）
     const cmdText = String(call.args.command ?? call.args.cmd ?? '')
-    const danger = cmdText ? dangerOf(cmdText) : null
+    const toolDanger = (() => {
+      try {
+        return tool.dangerOf?.(call.args) ?? null
+      } catch {
+        return null
+      }
+    })()
+    const danger = toolDanger ?? (cmdText ? dangerOf(cmdText) : null)
     const allowKey = `${tool.name}:${targets[0] ?? (cmdText.slice(0, 120) || '*')}`
     // 所有 target 都要过边界：一次 move 有 from/to 两个，只看第一个等于没查
     let gate = policy.gate(tool.permission, targets, cmdText)
@@ -412,7 +419,7 @@ export class Agent {
       const reason = danger
         ? `${tool.name} 命中危险操作：${danger.why}（${danger.match}）`
         : `${tool.name} 需要写权限`
-      if (this.sessionAllowed.has(allowKey)) {
+      if (!toolDanger && this.sessionAllowed.has(allowKey)) {
         decision = 'allowed-session'
         autoApproved = true
         await session.append({ kind: 'approval/decided', reqId, decision, auto: autoApproved || undefined })
@@ -428,8 +435,8 @@ export class Agent {
           detail: danger ? `${danger.why}｜${cmdText.slice(0, 300)}` : targets[0] ?? JSON.stringify(call.args).slice(0, 300),
         })
         this.pendingApproval = null
-        // 「本会话都允许」：只对这同一个工具 + 同一个目标生效
-        if (decision === 'allowed-session') this.sessionAllowed.add(allowKey)
+        // 「本会话都允许」：只对这同一个工具 + 同一个目标生效；工具级危险（技能修改类命令）不缓存
+        if (decision === 'allowed-session' && !toolDanger) this.sessionAllowed.add(allowKey)
         await session.append({ kind: 'approval/decided', reqId, decision, auto: autoApproved || undefined })
         audit.recordApproval({ sessionId: session.id, reqId, tool: tool.name, reason, decision, at: Date.now() })
       }

@@ -11,7 +11,9 @@ import { createScreenshotTools } from './screenshot.ts'
 import { createShellTools } from './shell.ts'
 import { createTodoTools } from './todo.ts'
 import { createAskTools } from './ask.ts'
+import { createSkillTools } from './skills.ts'
 import { ToolRegistry } from '../core/tools.ts'
+import type { SkillState } from '../core/skills.ts'
 
 export function createDefaultTools(opts: {
   root: string
@@ -20,6 +22,8 @@ export function createDefaultTools(opts: {
   /** 外部共享的 store（host 用它注入提示、做撤销）；不传就按 dataDir 新建 */
   memory?: MemoryStore
   shellTimeoutMs?: number
+  /** 技能插件配置（取函数而非快照：设置保存后立刻生效） */
+  skills?: () => Record<string, SkillState> | undefined
 }): ToolRegistry {
   const registry = new ToolRegistry()
   for (const t of createFsTools(opts.root)) registry.register(t)
@@ -30,5 +34,9 @@ export function createDefaultTools(opts: {
   for (const t of createAskTools()) registry.register(t)
   const memory = opts.memory ?? (opts.dataDir ? new MemoryStore(opts.dataDir, opts.root) : null)
   if (memory) for (const t of createMemoryTools(memory)) registry.register(t)
+  // 技能插件：注册但按配置启停（未启用时调用返回「去设置里打开」的提示，不占模型注意力）
+  if (opts.dataDir && opts.skills) {
+    for (const t of createSkillTools({ dataDir: opts.dataDir, states: opts.skills })) registry.register(t)
+  }
   return registry
 }

@@ -12,6 +12,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Mode } from './types.ts'
+import { cleanSkills, mergeSkills, type SkillState } from './skills.ts'
 
 /** 三档权限；config.json 里写坏了就当没写 */
 export const MODES = ['read-only', 'guarded', 'full'] as const
@@ -103,6 +104,8 @@ export interface Settings {
   idleSecs?: number
   /** 单次请求整体上限（秒），缺省 900 */
   requestSecs?: number
+  /** 技能插件：{ <id>: { enabled, config } }；凭据只存这里（本机数据目录），不进日志明文 */
+  skills?: Record<string, SkillState>
 }
 
 /** 超时类字段的取值范围（秒）：手改坏了也不会把客户端设成 0 秒或者 100 小时 */
@@ -166,6 +169,8 @@ function coerce(raw: unknown): Settings {
     const [lo, hi] = TIMEOUT_RANGES[k]
     out[k] = Math.min(hi, Math.max(lo, Math.round(v)))
   }
+  const skills = cleanSkills(obj.skills)
+  if (skills) out.skills = skills
   return out
 }
 
@@ -370,7 +375,10 @@ export function loadSettingsSync(dataDir: string): Settings {
 }
 
 /** 合并写入：只覆盖传进来的字段，空字符串视为"不动那个字段"（界面上留空＝保持原值） */
-export async function saveSettings(dataDir: string, patch: Settings): Promise<Settings> {
+export async function saveSettings(
+  dataDir: string,
+  patch: Omit<Settings, 'skills'> & { skills?: Record<string, { enabled?: boolean; config?: Record<string, unknown> }> },
+): Promise<Settings> {
   const merged: Settings = { ...(await loadSettings(dataDir)) }
   // 供应商列表是"整份替换"的语义：界面里删掉一家就得真删掉，
   // 逐项合并做不到「删除」，也会让 id 复用时的覆盖关系变得说不清。
@@ -409,6 +417,10 @@ export async function saveSettings(dataDir: string, patch: Settings): Promise<Se
   for (const k of ['firstByteSecs', 'idleSecs', 'requestSecs'] as const) {
     const v = patch[k]
     if (typeof v === 'number' && Number.isFinite(v)) merged[k] = v
+  }
+  // 技能插件：整份替换（界面每次发全量）；secret 字段留空＝保持原值，在 mergeSkills 里处理
+  if (patch.skills !== undefined) {
+    merged.skills = mergeSkills(merged.skills, patch.skills)
   }
   // 当前供应商：只接列表里存在的 id（界面传错了不至于让下次启动没供应商可用）
   if (patch.activeProvider !== undefined) {

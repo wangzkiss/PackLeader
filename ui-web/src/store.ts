@@ -11,6 +11,7 @@ import type {
   SearchHit,
   SessionItem,
   SessionTurn,
+  SkillItem,
   TodoItem,
   ToolImage,
   ToolRow,
@@ -86,6 +87,8 @@ export interface State {
   logsDir: string
   settingsOpen: boolean
   settings: SettingsForm
+  /** 技能插件清单（skills-list / skills-save 回传） */
+  skills: SkillItem[]
   /** 下一条消息要带的附件（路径由壳给，界面只显示文件名） */
   pendingFiles: PendingFile[]
   dialog: DialogState | null
@@ -142,6 +145,7 @@ export const initialState = (): State => ({
   logsDir: '',
   settingsOpen: false,
   settings: { baseURL: '', apiKey: '', model: '' },
+  skills: [],
   pendingFiles: [],
   dialog: null,
 })
@@ -198,6 +202,16 @@ const updateLastStep = (live: LiveTurn, fn: (cur: LiveStep) => LiveStep): LiveSt
   return [...list.slice(0, -1), fn(last)]
 }
 
+const closeStepThought = (cur: LiveStep, now: number): LiveStep => {
+  if (!cur.reasoningStartedAt) return cur
+  const elapsed = Math.max(0, now - cur.reasoningStartedAt)
+  return {
+    ...cur,
+    reasoningMs: (cur.reasoningMs ?? 0) + elapsed,
+    reasoningStartedAt: undefined,
+  }
+}
+
 const ensureLive = (s: State): LiveTurn | null => {
   if (s.live) return s.live
   if (!s.running) return null
@@ -207,7 +221,7 @@ const ensureLive = (s: State): LiveTurn | null => {
 
 const TURN_TYPES = new Set([
   'turn-start', 'step', 'text', 'reasoning', 'assistant-end', 'tool-start', 'tool-end',
-  'verify-start', 'verify-end',
+  'verify-start', 'verify-end', 'user-insert',
   'approval', 'question', 'usage', 'context-usage', 'turn-end', 'memory-saved', 'memory-undone',
 ])
 
@@ -353,24 +367,33 @@ const applyEvent = (s: State, e: HostEvent): State => {
       const live = ensureLive(s)
       if (!live) return next
       const n = Number(e.step ?? live.step)
+      const now = typeof e.at === 'number' && e.at > 0 ? e.at : Date.now()
       const curList = ensureSteps(live)
-      const tail = curList[curList.length - 1]!
-      const steps =
-        tail.reasoning || tail.text || tail.tools.length
-          ? [...curList, { n, reasoning: '', text: '', tools: [] }]
-          : [...curList.slice(0, -1), { ...tail, n }]
+      const tail = closeStepThought(curList[curList.length - 1]!, now)
+      const hasContent = Boolean(
+        tail.reasoning || tail.text || tail.tools.length || tail.verifies?.length || tail.interjections?.length,
+      )
+      const steps = hasContent
+        ? [...curList.slice(0, -1), tail, { n, reasoning: '', text: '', tools: [] }]
+        : [...curList.slice(0, -1), { ...tail, n }]
       return { ...next, live: { ...live, step: n, steps }, runningStep: n }
     }
     case 'text': {
       const live = ensureLive(s)
       if (!live) return next
       const delta = String(e.delta ?? '')
+      const now = typeof e.at === 'number' && e.at > 0 ? e.at : Date.now()
+      const steps = updateLastStep(live, (cur) => {
+        const closed = closeStepThought(cur, now)
+        return { ...closed, text: closed.text + delta }
+      })
+      const latestText = steps[steps.length - 1]?.text ?? live.text + delta
       return {
         ...next,
         live: {
           ...live,
-          text: live.text + delta,
-          steps: updateLastStep(live, (cur) => ({ ...cur, text: cur.text + delta })),
+          text: latestText,
+          steps,
         },
       }
     }
@@ -378,12 +401,17 @@ const applyEvent = (s: State, e: HostEvent): State => {
       const live = ensureLive(s)
       if (!live) return next
       const delta = String(e.delta ?? '')
+      const now = typeof e.at === 'number' && e.at > 0 ? e.at : Date.now()
       return {
         ...next,
         live: {
           ...live,
           reasoning: live.reasoning + delta,
-          steps: updateLastStep(live, (cur) => ({ ...cur, reasoning: cur.reasoning + delta })),
+          steps: updateLastStep(live, (cur) => ({
+            ...cur,
+            reasoning: cur.reasoning + delta,
+            reasoningStartedAt: cur.reasoningStartedAt ?? now,
+          })),
         },
       }
     }
@@ -391,18 +419,25 @@ const applyEvent = (s: State, e: HostEvent): State => {
       const live = ensureLive(s)
       if (!live) return next
       const text = String(e.text ?? '')
+      const now = typeof e.at === 'number' && e.at > 0 ? e.at : Date.now()
+      const steps = updateLastStep(live, (cur) => {
+        const closed = closeStepThought(cur, now)
+        return { ...closed, text: text || closed.text, textDone: true }
+      })
+      const latestText = text || steps[steps.length - 1]?.text || live.text
       return {
         ...next,
         live: {
           ...live,
-          text: text || live.text,
-          steps: updateLastStep(live, (cur) => ({ ...cur, text: text || cur.text })),
+          text: latestText,
+          steps,
         },
       }
     }
     case 'tool-start': {
       const live = ensureLive(s)
       if (!live) return next
+      const now = typeof e.at === 'number' && e.at > 0 ? e.at : Date.now()
       const row: ToolRow = {
         id: String(e.id ?? ''),
         name: String(e.name ?? ''),
@@ -416,7 +451,10 @@ const applyEvent = (s: State, e: HostEvent): State => {
         live: {
           ...live,
           tools: [...toolOf(live), row],
-          steps: updateLastStep(live, (cur) => ({ ...cur, tools: [...cur.tools, row] })),
+          steps: updateLastStep(live, (cur) => {
+            const closed = closeStepThought(cur, now)
+            return { ...closed, tools: [...closed.tools, row] }
+          }),
         },
       }
     }
@@ -453,7 +491,14 @@ const applyEvent = (s: State, e: HostEvent): State => {
         label: String(e.label ?? ''),
         status: 'running',
       }
-      return { ...next, live: { ...live, verifies: [...live.verifies, item] } }
+      return {
+        ...next,
+        live: {
+          ...live,
+          verifies: [...live.verifies, item],
+          steps: updateLastStep(live, (cur) => ({ ...cur, verifies: [...(cur.verifies ?? []), item] })),
+        },
+      }
     }
     case 'verify-end': {
       const live = ensureLive(s)
@@ -461,39 +506,70 @@ const applyEvent = (s: State, e: HostEvent): State => {
       const round = Number(e.round ?? 0)
       const label = String(e.label ?? '')
       const ok = Boolean(e.ok)
-      const matched = live.verifies.some((v) => v.round === round && v.status === 'running')
-      const verifies: VerifyItem[] = matched
-        ? live.verifies.map((v) =>
-            v.round === round && v.status === 'running'
-              ? {
-                  ...v,
-                  label: label || v.label,
-                  status: ok ? 'ok' : 'fail',
-                  ms: Number(e.ms ?? 0),
-                  exitCode: typeof e.exitCode === 'number' ? e.exitCode : undefined,
-                  output: String(e.output ?? ''),
-                }
-              : v,
-          )
+      const doneItem: VerifyItem = {
+        round,
+        label,
+        status: ok ? 'ok' : 'fail',
+        ms: Number(e.ms ?? 0),
+        exitCode: typeof e.exitCode === 'number' ? e.exitCode : undefined,
+        output: String(e.output ?? ''),
+      }
+      const patchVerifies = (list: VerifyItem[]): { next: VerifyItem[]; hit: boolean } => {
+        let hit = false
+        const out = list.map((v) => {
+          if (!hit && v.round === round && v.status === 'running') {
+            hit = true
+            return { ...doneItem, label: label || v.label }
+          }
+          return v
+        })
+        return { next: out, hit }
+      }
+      const topPatch = patchVerifies(live.verifies)
+      const verifies: VerifyItem[] = topPatch.hit ? topPatch.next : [...live.verifies, doneItem]
+      let stepHit = false
+      const baseSteps = ensureSteps(live)
+      const patchedSteps = baseSteps.map((st) => {
+        if (stepHit || !st.verifies?.length) return st
+        const sp = patchVerifies(st.verifies)
+        if (!sp.hit) return st
+        stepHit = true
+        return { ...st, verifies: sp.next }
+      })
+      const steps = stepHit
+        ? patchedSteps
         : [
-            ...live.verifies,
+            ...patchedSteps.slice(0, -1),
             {
-              round,
-              label,
-              status: ok ? 'ok' : 'fail',
-              ms: Number(e.ms ?? 0),
-              exitCode: typeof e.exitCode === 'number' ? e.exitCode : undefined,
-              output: String(e.output ?? ''),
+              ...patchedSteps[patchedSteps.length - 1]!,
+              verifies: [...(patchedSteps[patchedSteps.length - 1]!.verifies ?? []), doneItem],
             },
           ]
-      return { ...next, live: { ...live, verifies } }
+      return { ...next, live: { ...live, verifies, steps } }
+    }
+    case 'user-insert': {
+      const live = ensureLive(s)
+      if (!live) return next
+      const text = String(e.text ?? '')
+      const files = Array.isArray(e.files) ? (e.files as LiveTurn['files']) : []
+      if (!text.trim() && !files.length) return next
+      const item = { text, ...(files.length ? { files } : {}), at: typeof e.at === 'number' ? e.at : Date.now() }
+      return {
+        ...next,
+        live: {
+          ...live,
+          steps: updateLastStep(live, (cur) => ({ ...cur, interjections: [...(cur.interjections ?? []), item] })),
+        },
+      }
     }
     case 'turn-end': {
       if (!s.live) return { ...next, running: false, runningSession: null, runningStep: 0, historyNonce: s.historyNonce + 1 }
       const status = String(e.reason ?? 'done') as LiveTurn['status']
+      const now = typeof e.at === 'number' && e.at > 0 ? e.at : Date.now()
+      const steps = updateLastStep(s.live, (cur) => closeStepThought(cur, now))
       return {
         ...next,
-        live: { ...s.live, status, ms: Number(e.ms ?? 0), text: s.live.text || String(e.text ?? '') },
+        live: { ...s.live, status, ms: Number(e.ms ?? 0), text: s.live.text || String(e.text ?? ''), steps },
         running: false,
         runningSession: null,
         runningStep: 0,
@@ -617,6 +693,10 @@ const applyEvent = (s: State, e: HostEvent): State => {
         'info',
         e.saved ? '设置已保存' : '设置已生效',
       )
+    case 'skills': {
+      const skills = (Array.isArray(e.skills) ? e.skills : s.skills) as SkillItem[]
+      return e.saved ? toast({ ...next, skills }, 'info', '技能配置已保存') : { ...next, skills }
+    }
     case 'notice':
       return toast(next, 'info', String(e.text ?? ''))
     case 'error':

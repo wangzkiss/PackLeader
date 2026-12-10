@@ -104,6 +104,11 @@ export interface Settings {
   idleSecs?: number
   /** 单次请求整体上限（秒），缺省 900 */
   requestSecs?: number
+  /**
+   * 思考等级：auto（不传参，服务端默认）/ low / medium / high。
+   * 靠 OpenAI 兼容的 `reasoning_effort` 字段透传，见 reasoningExtraBody()。
+   */
+  reasoningEffort?: ReasoningEffort
   /** 技能插件：{ <id>: { enabled, config } }；凭据只存这里（本机数据目录），不进日志明文 */
   skills?: Record<string, SkillState>
 }
@@ -126,6 +131,33 @@ export const DEFAULT_VISION = true
 
 /** 读设置里的视觉开关：没写过这个字段就按默认算，别把 undefined 传下去 */
 export const visionFrom = (s: Settings): boolean => (typeof s.vision === 'boolean' ? s.vision : DEFAULT_VISION)
+
+/**
+ * 思考等级（reasoning effort）。
+ *
+ * `auto` = 不发这个字段，让服务端按自己的默认走。这一点很关键：OpenAI 兼容端点里
+ * 有一部分（vLLM / 自建网关 / 老版本代理）遇到不认识的字段会直接 400，
+ * 所以只有用户明确选了档位才把它塞进请求体。
+ */
+export const REASONING_LEVELS = ['auto', 'low', 'medium', 'high'] as const
+export type ReasoningEffort = (typeof REASONING_LEVELS)[number]
+
+export const DEFAULT_REASONING: ReasoningEffort = 'auto'
+
+/** 读设置里的思考等级；没写过 / 写坏了都按 auto（不传参）算 */
+export const reasoningFrom = (s: Settings): ReasoningEffort =>
+  typeof s.reasoningEffort === 'string' && (REASONING_LEVELS as readonly string[]).includes(s.reasoningEffort)
+    ? (s.reasoningEffort as ReasoningEffort)
+    : DEFAULT_REASONING
+
+/**
+ * 折成请求体的额外字段。
+ * auto 返回 undefined —— 客户端据此决定「不加这个 key」，而不是塞一个空值进去。
+ */
+export function reasoningExtraBody(level: ReasoningEffort): Record<string, unknown> | undefined {
+  if (level === 'auto') return undefined
+  return { reasoning_effort: level }
+}
 
 export const settingsPath = (dataDir: string): string => join(dataDir, 'config.json')
 
@@ -157,6 +189,9 @@ function coerce(raw: unknown): Settings {
   }
   if (typeof obj.activeProvider === 'string' && obj.activeProvider.trim()) out.activeProvider = obj.activeProvider.trim()
   if (typeof obj.vision === 'boolean') out.vision = obj.vision
+  if (typeof obj.reasoningEffort === 'string' && (REASONING_LEVELS as readonly string[]).includes(obj.reasoningEffort)) {
+    out.reasoningEffort = obj.reasoningEffort as ReasoningEffort
+  }
   if (typeof obj.perf === 'string' && (PERF_MODES as readonly string[]).includes(obj.perf)) {
     out.perf = obj.perf as PerfMode
   }
@@ -405,6 +440,11 @@ export async function saveSettings(
   if (patch.verify !== undefined) {
     if (patch.verify.trim()) merged.verify = patch.verify.trim()
     else delete merged.verify
+  }
+  // 思考等级：三档 + auto。写坏了就当没写——不能因为一个手改错的字段
+  // 往请求体里塞一个厂商不认的 reasoning_effort（那会直接 400）
+  if (patch.reasoningEffort !== undefined && (REASONING_LEVELS as readonly string[]).includes(patch.reasoningEffort)) {
+    merged.reasoningEffort = patch.reasoningEffort
   }
   // 性能日志开关：三档，写坏了就当没写（不能因为一个手改错的字段把采集带进未知状态）
   if (patch.perf !== undefined && (PERF_MODES as readonly string[]).includes(patch.perf)) merged.perf = patch.perf

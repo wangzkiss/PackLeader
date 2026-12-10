@@ -16,7 +16,7 @@ import {
   setDeskZoom,
 } from './bridge'
 import { initialState, reducer, type QueuedMessage } from './store'
-import type { HostEvent, Mode, SessionItem } from './types'
+import type { HostEvent, Mode, ReasoningEffort, SessionItem } from './types'
 import { TitleBar } from './components/TitleBar'
 import { Sidebar } from './components/Sidebar'
 import { IndexRail } from './components/IndexRail'
@@ -29,11 +29,11 @@ import { SkillsPanel } from './components/SkillsPanel'
 import type { SettingsSave } from './components/SettingsPanel'
 import { SessionDialog } from './components/SessionDialog'
 import { FolderPickerDialog, type DirListing } from './components/FolderPickerDialog'
-import { ContextCard, ModeMenu, ModelMenu } from './components/Menus'
+import { ContextCard, ModeMenu, ModelMenu, ReasoningMenu } from './components/Menus'
 import { isImageAttachment } from './components/UserMessageAttachments'
 
 interface MenuState {
-  kind: 'model' | 'mode' | 'context'
+  kind: 'model' | 'reasoning' | 'mode' | 'context'
   rect: DOMRect
 }
 
@@ -842,6 +842,8 @@ export default function App() {
               onStop={onStop}
               model={state.model}
               onModel={(rect) => openMenu('model', rect)}
+            reasoning={state.reasoning}
+            onReasoning={(rect) => openMenu('reasoning', rect)}
               onSettings={openSettings}
               files={state.pendingFiles}
               fileUrls={fileUrls}
@@ -871,6 +873,14 @@ export default function App() {
           model={state.model}
           onPick={(providerId, m) => void sendCmd({ cmd: 'use-model', providerId, model: m })}
           onSettings={openSettings}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {menu?.kind === 'reasoning' && (
+        <ReasoningMenu
+          anchor={{ rect: menu.rect }}
+          reasoning={state.reasoning}
+          onPick={(r: ReasoningEffort) => void sendCmd({ cmd: 'set-reasoning', reasoning: r })}
           onClose={() => setMenu(null)}
         />
       )}

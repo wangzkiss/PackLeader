@@ -1,5 +1,11 @@
 export type Mode = 'read-only' | 'guarded' | 'full'
 
+/**
+ * 思考等级。`auto` 表示不发 `reasoning_effort` 字段，由服务端按自己默认走。
+ * 之所以要有 auto 这一档：部分 OpenAI 兼容端点收到不认识的取值会直接 400。
+ */
+export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high'
+
 export interface Provider {
   id: string
   name: string

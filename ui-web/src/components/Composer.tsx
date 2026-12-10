@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import type { Mode } from '../types'
+import type { Mode, ReasoningEffort } from '../types'
 import type { PendingFile, QueuedMessage } from '../store'
 import { QueuedMessagesBar } from './QueuedMessagesBar'
 
@@ -11,6 +11,9 @@ interface Props {
   onStop: () => void
   model: string
   onModel: (rect: DOMRect) => void
+  /** 思考等级：显示在模型名右侧 */
+  reasoning: ReasoningEffort
+  onReasoning: (rect: DOMRect) => void
   onSettings: () => void
   files: PendingFile[]
   fileUrls: Record<string, string>
@@ -38,6 +41,24 @@ const MODE_ICON: Record<Mode, string> = {
   'read-only': '◐',
   guarded: '✎',
   full: '⚠',
+}
+
+/**
+ * 思考等级在 pill 上的短标签。
+ * auto 显示成「思考 自动」而不是把四档等宽展示：多数时候用户不会动它，
+ * 但一眼要能看出当前档位，不能只放一个看不出状态的图标。
+ */
+const REASONING_SHORT: Record<ReasoningEffort, string> = {
+  auto: '自动',
+  low: '快速',
+  medium: '标准',
+  high: '深入',
+}
+const REASONING_ICON: Record<ReasoningEffort, string> = {
+  auto: '◇',
+  low: '○',
+  medium: '◐',
+  high: '●',
 }
 
 const shorter = (name: string, max = 14): string => {
@@ -72,6 +93,8 @@ export function ComposerView({
   onStop,
   model,
   onModel,
+  reasoning,
+  onReasoning,
   onSettings,
   files,
   fileUrls,
@@ -243,6 +266,14 @@ export function ComposerView({
           {usageText && <span className="usage-text">{usageText}</span>}
           <button className="pill model-pill" title="切换模型" onClick={(e) => onModel(e.currentTarget.getBoundingClientRect())}>
             {shorter(model || '模型', 16)}
+          </button>
+          {/* 思考等级紧跟模型：它调的是"同一个模型想多深"，换模型时这档也要跟着一起看 */}
+          <button
+            className={`pill reasoning-pill reasoning-${reasoning}`}
+            title="思考等级：模型想多深（跟随模型 / 快速 / 标准 / 深入）"
+            onClick={(e) => onReasoning(e.currentTarget.getBoundingClientRect())}
+          >
+            {REASONING_ICON[reasoning]} {REASONING_SHORT[reasoning]} ⌃
           </button>
           <button
             className={`pill mode-pill mode-${mode}`}

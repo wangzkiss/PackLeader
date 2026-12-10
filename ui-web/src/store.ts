@@ -8,6 +8,7 @@ import type {
   Provider,
   Question,
   RawEvent,
+  ReasoningEffort,
   SearchHit,
   SessionItem,
   SessionTurn,
@@ -92,6 +93,8 @@ export interface State {
   upstreamModels: Record<string, string[]>
   verify: string
   vision: boolean
+  /** 思考等级：模型名右侧的档位选择器 */
+  reasoning: ReasoningEffort
   logsDir: string
   settingsOpen: boolean
   settings: SettingsForm
@@ -103,6 +106,10 @@ export interface State {
   queuedBySession: Record<string, QueuedMessage[]>
   dialog: DialogState | null
 }
+
+/** 把事件里的值收敛成合法档位；host 传了别的（旧版本 / 手改配置）就退回 auto */
+const reasoningOf = (v: unknown): ReasoningEffort =>
+  v === 'low' || v === 'medium' || v === 'high' || v === 'auto' ? v : 'auto'
 
 const emptyUsage: Usage = {
   calls: 0,
@@ -153,6 +160,7 @@ export const initialState = (): State => ({
   upstreamModels: {},
   verify: '',
   vision: true,
+  reasoning: 'auto',
   logsDir: '',
   settingsOpen: false,
   settings: { baseURL: '', apiKey: '', model: '' },
@@ -335,6 +343,7 @@ const applyEvent = (s: State, e: HostEvent): State => {
         usage: (e.usage as Usage) ?? emptyUsage,
         verify: String(e.verify ?? ''),
         vision: e.vision === undefined ? true : Boolean(e.vision),
+        reasoning: reasoningOf(e.reasoning),
         logsDir: String(e.logsDir ?? ''),
         contextWindow: e.contextWindow === null || e.contextWindow === undefined ? null : Number(e.contextWindow),
         historyCount: Number(e.historyCount ?? 0),
@@ -699,6 +708,8 @@ const applyEvent = (s: State, e: HostEvent): State => {
       return { ...next, historyCount: Number(e.historyCount ?? s.historyCount) }
     case 'mode':
       return { ...next, mode: String(e.mode ?? s.mode) as Mode }
+    case 'reasoning-level':
+      return { ...next, reasoning: reasoningOf(e.reasoning) }
     case 'model':
       return {
         ...next,
@@ -762,6 +773,7 @@ const applyEvent = (s: State, e: HostEvent): State => {
           contextWindow: e.contextWindow === undefined ? s.contextWindow : (e.contextWindow as number | null),
           verify: e.verify === undefined ? s.verify : String(e.verify),
           vision: e.vision === undefined ? s.vision : Boolean(e.vision),
+          reasoning: e.reasoning === undefined ? s.reasoning : reasoningOf(e.reasoning),
           logsDir: e.logsDir === undefined ? s.logsDir : String(e.logsDir),
         },
         'info',

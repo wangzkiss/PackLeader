@@ -34,10 +34,13 @@ import {
   modelsOf,
   normalizeProviders,
   providersOf,
+  reasoningFrom,
+  reasoningExtraBody,
+  REASONING_LEVELS,
   saveSettings,
   visionFrom,
 } from './core/settings.ts'
-import type { PerfMode, Provider } from './core/settings.ts'
+import type { PerfMode, Provider, ReasoningEffort } from './core/settings.ts'
 import { PerfLog, resolveLogsDir, shouldEmitResSample, type ResThrottleState } from './core/perf.ts'
 import { registerSecret } from './core/redact.ts'
 import { SKILL_DEFS, publicSkills, registerSkillSecrets, type SkillState } from './core/skills.ts'
@@ -357,7 +360,15 @@ async function main(): Promise<void> {
   // 记忆按工作目录分文件；切 cwd 时要重建，否则会往上一个仓库的记忆文件里写
   let memory = new MemoryStore(opts.dataDir, opts.root)
   let tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates })
-  const llm = new OpenAiClient({ baseURL: opts.baseURL, apiKey: opts.apiKey, model: opts.model, ...opts.llmTimeouts })
+  // 思考等级：auto 时不加额外字段（reasoningExtraBody 返回 undefined）
+  let reasoning = reasoningFrom(saved)
+  const llm = new OpenAiClient({
+    baseURL: opts.baseURL,
+    apiKey: opts.apiKey,
+    model: opts.model,
+    extraBody: reasoningExtraBody(reasoning),
+    ...opts.llmTimeouts,
+  })
   const policy = new Policy(opts.root, opts.mode)
 
   // 会话对象在下面才创建，但下面的 applyRoot / policyOf 都要引用它：先声明、后赋值
@@ -964,6 +975,8 @@ async function main(): Promise<void> {
       maxSteps: opts.maxSteps,
       verify: opts.verify,
       vision: opts.vision,
+      // 思考等级：界面在模型名后面显示，并在它右侧提供切换
+      reasoning,
       // 供应商列表：界面上的下拉/列表按它画；Key 只给门牌号
       providers: providerList.map(publicProvider),
       activeProvider: activeId,
@@ -1423,6 +1436,26 @@ async function main(): Promise<void> {
         asker.answer(String(cmd.reqId ?? ''), value)
         break
       }
+      case 'set-reasoning': {
+        // 思考等级：只影响之后的请求，不打断正在跑的那一轮（和切档、切模型一致）
+        const want = String(cmd.reasoning ?? '').trim()
+        if (!(REASONING_LEVELS as readonly string[]).includes(want)) {
+          send({ type: 'error', message: `未知思考等级：${want}（可选 auto / low / medium / high）` })
+          break
+        }
+        reasoning = want as ReasoningEffort
+        // auto 时 setExtraBody(undefined) 会把 reasoning_effort 整个撤掉，
+        // 不是留一个 "auto" 值——有些兼容端点不认识这个取值，会 400
+        llm.setExtraBody(reasoningExtraBody(reasoning))
+        // 存盘失败要说出来：静默吞掉的话，用户切了档、界面也变了，
+        // 但重启又回到旧档，会当成"这功能不记忆"而不是"写盘失败了"
+        void saveSettings(opts.dataDir, { reasoningEffort: reasoning }).catch((e: unknown) => {
+          send({ type: 'notice', level: 'warn', message: `思考等级已生效，但没能存进配置：${String(e)}` })
+        })
+        // 事件名不能叫 reasoning：那个名字已经被"思考流增量"占了（store 里同名 case 会撞车）
+        send({ type: 'reasoning-level', reasoning })
+        break
+      }
       case 'mode': {
         const m = String(cmd.mode ?? '') as Mode
         if (['read-only', 'guarded', 'full'].includes(m)) {
@@ -1498,6 +1531,7 @@ async function main(): Promise<void> {
           agent = await buildAgent()
           send({
             type: 'config',
+            reasoning,
             baseURL: p.baseURL,
             model: p.model,
             apiKeyMasked: maskKey(p.apiKey),
@@ -1552,6 +1586,7 @@ async function main(): Promise<void> {
           agent = await buildAgent()
           send({
             type: 'config',
+            reasoning,
             baseURL: p.baseURL,
             model: p.model,
             apiKeyMasked: maskKey(p.apiKey),
@@ -1578,6 +1613,7 @@ async function main(): Promise<void> {
           agent = await buildAgent()
           send({
             type: 'config',
+            reasoning,
             baseURL: cur.baseURL,
             model: cur.model,
             apiKeyMasked: maskKey(cur.apiKey),
@@ -1727,6 +1763,7 @@ async function main(): Promise<void> {
           agent = await buildAgent()
           send({
             type: 'config',
+            reasoning,
             baseURL: p.baseURL,
             model: p.model,
             apiKeyMasked: maskKey(p.apiKey),
@@ -1845,6 +1882,7 @@ async function main(): Promise<void> {
           agent = await buildAgent()
           send({
             type: 'config',
+            reasoning,
             baseURL: opts.baseURL,
             model: llm.cfg.model,
             apiKeyMasked: maskKey(opts.apiKey),

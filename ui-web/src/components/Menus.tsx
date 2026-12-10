@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import type { Mode, Provider, Usage } from '../types'
+import type { Mode, Provider, ReasoningEffort, Usage } from '../types'
 
 interface Anchor {
   rect: DOMRect
@@ -132,6 +132,60 @@ export function ModeMenu({
                 <span className="mode-row-line">
                   <span className="mode-row-label">{spec.label}</span>
                   {m === mode && <span className="menu-check">✓</span>}
+                </span>
+                <span className="mode-row-tip">{spec.tip}</span>
+              </span>
+            </button>
+          )
+        })}
+      </div>
+    </>
+  )
+}
+
+const REASONING_ORDER: ReasoningEffort[] = ['auto', 'low', 'medium', 'high']
+const REASONING_SPEC: Record<ReasoningEffort, { label: string; icon: string; tip: string; color: string }> = {
+  auto: { label: '跟随模型', icon: '◇', tip: '不发送思考等级参数，由服务端按默认走', color: '#9AA1AC' },
+  low: { label: '快速', icon: '○', tip: '少想快答：改一处小地方、查一个文件时够用', color: '#7BD3A0' },
+  medium: { label: '标准', icon: '◐', tip: '速度与推理深度的平衡档', color: '#8FA6FF' },
+  high: { label: '深入', icon: '●', tip: '想清楚再动手：重构、排查难 bug，更慢也更费 token', color: '#F0B860' },
+}
+
+/** 模型名右侧的思考等级选择器 */
+export function ReasoningMenu({
+  anchor,
+  reasoning,
+  onPick,
+  onClose,
+}: {
+  anchor: Anchor
+  reasoning: ReasoningEffort
+  onPick: (r: ReasoningEffort) => void
+  onClose: () => void
+}) {
+  return (
+    <>
+      <div className="menu-mask" onClick={onClose} />
+      <div className="menu mode-menu" style={panelStyle(anchor.rect, 268)} onMouseDown={(e) => e.stopPropagation()}>
+        <div className="menu-label">思考等级</div>
+        {REASONING_ORDER.map((r) => {
+          const spec = REASONING_SPEC[r]
+          return (
+            <button
+              key={r}
+              className={`mode-row${r === reasoning ? ' active' : ''}`}
+              onClick={() => {
+                onPick(r)
+                onClose()
+              }}
+            >
+              <span className="mode-row-icon" style={{ color: spec.color }}>
+                {spec.icon}
+              </span>
+              <span className="mode-row-main">
+                <span className="mode-row-line">
+                  <span className="mode-row-label">{spec.label}</span>
+                  {r === reasoning && <span className="menu-check">✓</span>}
                 </span>
                 <span className="mode-row-tip">{spec.tip}</span>
               </span>

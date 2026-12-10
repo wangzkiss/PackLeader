@@ -133,6 +133,16 @@ export class OpenAiClient {
     }
   }
 
+  /**
+   * 换掉透传给厂商的额外字段（思考等级走这条：换成 low/medium/high）。
+   *
+   * 做成方法而不是每次重建客户端：GUI 里换档要立刻生效，而重建客户端会把
+   * 正在跑的流、重试计数、超时计时器全丢掉。传 undefined = 清空额外字段。
+   */
+  setExtraBody(extra: Record<string, unknown> | undefined): void {
+    this.cfg.extraBody = extra
+  }
+
   private toWire(messages: LlmMessage[]): WireMessage[] {
     return messages.map((m) => {
       if (m.role === 'assistant' && m.toolCalls?.length) {

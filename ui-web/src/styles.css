@@ -1943,6 +1943,31 @@ pre,
   color: #b8c0ce;
 }
 
+/* 思考等级：紧贴模型名，视觉上从属于它（模型 + 想多深是一件事） */
+.reasoning-pill {
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  margin-left: -2px;
+  padding-left: 7px;
+  padding-right: 6px;
+}
+
+/* 档位用颜色区分：一眼看出当前是"少想快答"还是"深入思考" */
+.reasoning-auto {
+  color: #9aa1ac;
+}
+
+.reasoning-low {
+  color: #7bd3a0;
+}
+
+.reasoning-medium {
+  color: #8fa6ff;
+}
+
+.reasoning-high {
+  color: #f0b860;
+}
+
 .mode-read-only {
   color: #9aa1ac;
 }

@@ -27,7 +27,7 @@ import { Checkpoints } from './core/checkpoint.ts'
 import { Agent } from './core/loop.ts'
 import { Policy } from './core/policy.ts'
 import { Session } from './core/session.ts'
-import { llmTimeoutsOf, loadSettingsSync, providersOf } from './core/settings.ts'
+import { llmTimeoutsOf, loadSettingsSync, providersOf, reasoningFrom, reasoningExtraBody } from './core/settings.ts'
 import { registerSkillSecrets } from './core/skills.ts'
 import { PERF_MODES } from './core/settings.ts'
 import type { PerfMode } from './core/settings.ts'
@@ -630,7 +630,14 @@ async function main(): Promise<void> {
   const skillStates = loadSettingsSync(cfg.dataDir).skills
   registerSkillSecrets(skillStates)
   const tools = createDefaultTools({ root: cfg.root, dataDir: cfg.dataDir, skills: () => skillStates })
-  const llm = new OpenAiClient({ baseURL: cfg.baseURL, apiKey: cfg.apiKey, model: cfg.model, ...cfg.llmTimeouts })
+  const llm = new OpenAiClient({
+    baseURL: cfg.baseURL,
+    apiKey: cfg.apiKey,
+    model: cfg.model,
+    // 思考等级：auto 时不加任何字段（见 reasoningExtraBody 的注释）
+    extraBody: reasoningExtraBody(reasoningFrom(loadSettingsSync(cfg.dataDir))),
+    ...cfg.llmTimeouts,
+  })
   const policy = new Policy(cfg.root, cfg.mode)
 
   const wantsTty = !json && interactive

@@ -9,7 +9,7 @@ import { Checkpoints } from '../src/core/checkpoint.ts'
 import { Agent } from '../src/core/loop.ts'
 import { Policy } from '../src/core/policy.ts'
 import { Session } from '../src/core/session.ts'
-import { clipOutput, detectVerifier } from '../src/core/verify.ts'
+import { clipOutput, detectVerifier, looksPassedDespiteExit } from '../src/core/verify.ts'
 import { OpenAiClient } from '../src/llm/openai.ts'
 import { createDefaultTools } from '../src/tools/index.ts'
 import { startFakeLlm, type ScriptStep } from './fake-llm.ts'
@@ -71,6 +71,33 @@ test('verify: Windows 上真正执行的是 npm.cmd（npm 会解析成 npm.ps1�
   await writeJson(join(yarn, 'package.json'), { scripts: { test: 'jest' } })
   await writeFile(join(yarn, 'yarn.lock'), '', 'utf8')
   assert.equal(detectVerifier(yarn)?.command, win ? 'yarn.cmd test' : 'yarn test')
+})
+
+test('verify: 输出全绿但退出码非 0，识别成「进程被中断」而不是测试失败', () => {
+  // 真实场景：测试跑到一半被外部杀掉，输出停在半截、已有若干 pass、fail 0，退出码 1
+  const interrupted = [
+    '✔ read: ranges 一次读多段，行号对得上 (12.1536ms)',
+    '✔ write: 空内容也能写 (3.1ms)',
+    'ℹ tests 278',
+    'ℹ pass 278',
+    'ℹ fail 0',
+  ].join('\n')
+  assert.equal(looksPassedDespiteExit(interrupted), true)
+
+  // 有真实失败就不能算
+  assert.equal(looksPassedDespiteExit('ℹ pass 277\nℹ fail 1'), false)
+  assert.equal(looksPassedDespiteExit('✖ 某个用例挂了'), false)
+  assert.equal(looksPassedDespiteExit('not ok 3 - 挂了'), false)
+  assert.equal(looksPassedDespiteExit('3 tests failed'), false)
+
+  // 其它 runner
+  assert.equal(looksPassedDespiteExit('Tests  12 passed (12)'), true)
+  assert.equal(looksPassedDespiteExit('5 passed in 0.12s'), true)
+  assert.equal(looksPassedDespiteExit('test result: ok. 5 passed; 0 failed'), true)
+
+  // 认不出就当没通过（宁可当作真失败，也不能漏报）
+  assert.equal(looksPassedDespiteExit(''), false)
+  assert.equal(looksPassedDespiteExit('something went wrong'), false)
 })
 
 test('verify: package.json 带 BOM 也要认（PowerShell 写出来的就带）', async () => {

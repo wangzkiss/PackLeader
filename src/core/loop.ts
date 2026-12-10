@@ -22,7 +22,7 @@ import { buildFallbackSummary, compactMessages, renderTranscriptForSummary, sele
 import { RepeatToolGuard, callSignature } from './guard.ts'
 import type { Attachment, Decision, LlmMessage, ToolCall, ToolResult } from './types.ts'
 import type { DiffPreview } from './diff.ts'
-import { detectVerifier, runVerifier, type VerifyResult } from './verify.ts'
+import { detectVerifier, looksPassedDespiteExit, runVerifier, type VerifyResult } from './verify.ts'
 import { LlmError, type OpenAiClient } from '../llm/openai.ts'
 
 export interface PendingInsert {
@@ -983,16 +983,26 @@ export class Agent {
     renderer?.onVerifyEnd?.(r, round + 1)
     if (r.ok) return { retry: false }
 
+    // 超时 / 输出全绿但退出码异常：这都不是"代码坏了"，而是"没验证成"。
+    // 这时候让模型"按输出修"是纯害处——输出里没有可修的东西，它只能瞎改。
+    if (r.timedOut || looksPassedDespiteExit(r.output)) {
+      const why = r.timedOut
+        ? `验证超时（${Math.round(r.ms / 1000)}s），没得出结论`
+        : `输出显示全部通过，但退出码是 ${r.exitCode}（测试进程可能被中断）`
+      renderer?.onNotice?.(`${why}。没有改动任何代码，失败输出留给你判断`)
+      return { retry: false }
+    }
+
     if (round >= maxVerifyRounds) {
       renderer?.onNotice?.(`验证仍未通过（已让它自己修 ${round} 次），停在这里，失败输出留给你判断`)
       return { retry: false }
     }
 
-    const why = r.timedOut ? `超时 ${Math.round(r.ms / 1000)}s` : `退出码 ${r.exitCode}`
+    // 走到这里只剩"真的失败了"这一种：超时与假失败已在上面分流
     return {
       retry: true,
       message:
-        `[自动验证] 你改完文件后，我跑了 \`${verifier.label}\`，结果是失败（${why}）。\n` +
+        `[自动验证] 你改完文件后，我跑了 \`${verifier.label}\`，结果是失败（退出码 ${r.exitCode}）。\n` +
         '请按下面的输出把它修好，然后给出最终回答；不要只说"应该没问题"。\n\n' +
         '```\n' +
         r.output.slice(0, 6000) +

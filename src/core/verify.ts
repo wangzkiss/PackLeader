@@ -85,6 +85,41 @@ export function clipOutput(stdout: string, stderr: string, headBytes = 2048, tai
   return `${head}\n\n… [中间省略 ${text.length - headBytes - tailBytes} 字] …\n\n${tail}`
 }
 
+/**
+ * 退出码非 0，但输出看起来"全是通过"。
+ *
+ * 典型场景：测试进程被外部中断（杀进程、关窗口、机器重启、OOM）——输出停在半截，
+ * 已经有若干 pass，统计里 fail 是 0，进程却没正常收尾，于是退出码不是 0。
+ *
+ * 为什么要单独识别：这时候输出里**没有失败信息**。如果照旧把"退出码 1"当成
+ * "测试失败"回灌给模型让它修，它只能对着一段全绿的输出瞎改，把本来对的代码改坏。
+ * 假失败回灌比不验证更糟 —— 和 Windows 上 npm.ps1 被策略拦住是同一类坑。
+ *
+ * 只认几种常见 runner 的统计行，认不出就老实返回 false（宁可当作真失败）。
+ */
+export function looksPassedDespiteExit(output: string): boolean {
+  if (!output) return false
+  const text = output
+  // 出现过失败记号就不算（避免把"pass 5 / fail 0"以外的真实失败错判）
+  if (/(?:^|\s)fail\s+[1-9]\d*\b/im.test(text)) return false
+  if (/\b[1-9]\d*\s+(?:failing|failed)\b/i.test(text)) return false
+  if (/^\s*(?:✖|✗|not ok\b)/m.test(text)) return false
+  if (/\bFAILED\b/.test(text) && !/\b0 failed\b/i.test(text)) return false
+
+  // node --test：'ℹ pass 278' / 'ℹ fail 0'
+  const nodePass = /(?:^|\s)pass\s+[1-9]\d*\b/im.test(text) && /(?:^|\s)fail\s+0\b/im.test(text)
+  // vitest / jest：'Tests  12 passed (12)'
+  const vitest = /\b[1-9]\d*\s+passed\b/i.test(text) && !/\bfailed\b/i.test(text)
+  // pytest：'5 passed in 0.12s'
+  const pytest = /\b[1-9]\d*\s+passed\b/i.test(text) && /\bin\s+\d/i.test(text)
+  // cargo：'test result: ok. 5 passed; 0 failed'
+  const cargo = /test result: ok\./i.test(text)
+  // go：'ok  \tpkg\t0.12s' 或 'PASS'
+  const go = /^ok\s+\S+/m.test(text) || /^PASS$/m.test(text)
+
+  return nodePass || vitest || pytest || cargo || go
+}
+
 export async function runVerifier(
   v: Verifier,
   opts: { root: string; timeoutMs?: number; signal?: AbortSignal },

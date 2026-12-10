@@ -833,8 +833,6 @@ async function main(): Promise<void> {
           `- devops：DevOps（Redmine）问题管理已启用（地址 ${cfg.url || 'http://devops.lab.everhomes.com'}）。` +
             '查/流转公司 DevOps 问题用它；mine 查指派给我的问题，改状态前先 statuses 看可选状态；update/comment 逐条征得用户同意后带 allowMutating=true。',
         )
-      } else if (def.id === 'weekly-report') {
-        lines.push('- weekly-report：能效周报 DOCX 生成已启用；内容用 data JSON 传入，必须来自用户给的事实，不要编造。')
       } else if (def.id === 'jumpserver') {
         lines.push(
           `- jumpserver：JumpServer 堡垒机已启用（地址 ${cfg.url || 'http://js.everhomes.com'}，默认 koko 通道）。` +

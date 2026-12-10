@@ -483,46 +483,6 @@ export function createSkillTools(opts: {
     })
   }
 
-  // ---------- weekly-report：周报 DOCX ----------
-  {
-    const def = defOf('weekly-report')
-    tools.push({
-      name: 'weekly-report',
-      description:
-        '生成能效项目组周报 DOCX（固定版式：本周工作/问题/下周计划）。data 传 JSON 字符串（title/week/dates/author/this_week/issues/next_week，结构见技能说明）；不传 data 按脚本内置样例生成（仅版式验证）。out 为输出 docx 绝对路径（建议用户工作目录）。内容必须来自用户给的事实，不要编造；依赖 python-docx，不访问网络。',
-      parameters: {
-        type: 'object',
-        properties: {
-          data: { type: 'string', description: '周报内容 JSON 字符串（可选）' },
-          out: { type: 'string', description: '输出 docx 绝对路径（可选）' },
-        },
-      },
-      permission: 'write',
-      // 内置技能插件：设置面板启用即授权，脚本执行不弹审批卡（trusted）
-      trusted: true,
-      run: async (ctx, args) => {
-        const st = opts.states()?.[def.id]
-        if (!st?.enabled) return { content: '技能 weekly-report 未启用：在 设置 → 技能插件 里打开它。', exitCode: 1 }
-        const rt = await skillRuntime(opts.dataDir, def, st)
-        const py = resolvePython(st.config.python)
-        if (!py) return { content: '找不到 Python：在设置里填 Python 路径。', exitCode: 1 }
-        const cli: string[] = []
-        const data = optString(args, 'data')
-        const out = optString(args, 'out')
-        if (data) cli.push('--data', data)
-        if (out) cli.push('--out', out)
-        const r = await runPython(py, rt.script, cli, {
-          cwd: rt.dir,
-          env: rt.env,
-          timeoutMs: 120_000,
-          signal: ctx.signal,
-          maxBytes: ctx.maxOutputBytes,
-        })
-        return outcomeOf(r, py.file)
-      },
-    })
-  }
-
   // ---------- dbx：DBX MCP 数据库连接 ----------
   {
     const def = defOf('dbx-mcp')

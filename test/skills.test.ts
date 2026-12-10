@@ -84,12 +84,12 @@ test('skills: jumpserver 修改类命令未带 allowMutating 直接拒绝', asyn
   assert.equal(js.dangerOf, undefined)
 })
 
-test('skills: 六个内置技能工具都是 trusted（免审批卡）', () => {
+test('skills: 五个内置技能工具都是 trusted（免审批卡）', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pl-skills-'))
   const tools = createSkillTools({ dataDir: dir, states: () => undefined })
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ['archery', 'dbx', 'devops', 'eo', 'jumpserver', 'weekly-report'],
+    ['archery', 'dbx', 'devops', 'eo', 'jumpserver'],
   )
   for (const t of tools) assert.equal(t.trusted, true, `${t.name} 应为 trusted`)
 })

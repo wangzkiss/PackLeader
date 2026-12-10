@@ -252,12 +252,13 @@ export default function App() {
       if (preview) { setPreview(null); return }
       if (menu) { setMenu(null); return }
       if (settingsOpen) { setSettingsOpen(false); return }
+      if (skillsOpen) { setSkillsOpen(false); return }
       if (state.dialog) { dispatch({ type: 'close-dialog' }); return }
       if (state.running) void sendCmd({ cmd: 'abort', session: state.sessionId })
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [preview, menu, settingsOpen, state.dialog, state.running, state.sessionId])
+  }, [preview, menu, settingsOpen, skillsOpen, state.dialog, state.running, state.sessionId])
 
   const items = useMemo(() => {
     const list: Array<{ k: 'turn'; turn: number } | { k: 'live' }> = state.turns.map((t) => ({ k: 'turn' as const, turn: t.turn }))
@@ -802,7 +803,10 @@ export default function App() {
         <SkillsPanel
           skills={state.skills}
           onLoad={() => void sendCmd({ cmd: 'skills-list' })}
-          onSave={(skills) => void sendCmd({ cmd: 'skills-save', skills })}
+          onSave={(skills) => {
+            void sendCmd({ cmd: 'skills-save', skills })
+            setSkillsOpen(false)
+          }}
           onClose={() => setSkillsOpen(false)}
         />
       )}

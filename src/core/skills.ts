@@ -128,17 +128,6 @@ export const SKILL_DEFS: SkillDef[] = [
     ],
   },
   {
-    id: 'weekly-report',
-    title: '能效周报生成（DOCX）',
-    summary: '按固定版式生成能效项目组周报 Word 文档；内容用 data JSON 传入，依赖 python-docx，不访问网络。',
-    tool: 'weekly-report',
-    files: ['SKILL.md', 'make_weekly_report.py'],
-    entry: 'make_weekly_report.py',
-    fields: [
-      { key: 'python', label: 'Python 路径（可选）', placeholder: '留空 = 自动探测（py -3 / python）' },
-    ],
-  },
-  {
     id: 'dbx-mcp',
     title: 'DBX MCP 数据库连接',
     summary: '通过 @dbx-app/mcp-server 访问 DBX 配置的内部开发/测试数据库：列连接/库/表、查结构、执行查询、添加连接。',

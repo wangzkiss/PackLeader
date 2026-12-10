@@ -1,15 +1,17 @@
 /**
- * 设置面板里的「技能插件」区：每个内嵌技能一张卡——
+ * 技能插件列表区：每个内嵌技能一张卡——
  * 启停开关、查看 SKILL.md 全文、配置凭据（密码只进本机数据目录，回显只有掩码）。
  * 保存走独立的 skills-save 命令，与端点配置的保存互不干扰。
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { SkillItem } from '../types'
 
 interface Props {
   skills: SkillItem[]
   onLoad: () => void
   onSave: (payload: Record<string, { enabled: boolean; config: Record<string, string> }>) => void
+  /** 注册保存动作给面板底部按钮（保存按钮在 SkillsPanel 的 foot 里，替代原「关闭」位置） */
+  onRegisterSave?: (fn: (() => void) | null, state: { dirty: boolean; saving: boolean; ready: boolean }) => void
 }
 
 interface Draft {
@@ -17,7 +19,7 @@ interface Draft {
   config: Record<string, string>
 }
 
-export function SkillsSection({ skills, onLoad, onSave }: Props) {
+export function SkillsSection({ skills, onLoad, onSave, onRegisterSave }: Props) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const [docOpen, setDocOpen] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -39,18 +41,6 @@ export function SkillsSection({ skills, onLoad, onSave }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  if (!skills.length) {
-    return (
-      <div className="skills-section">
-        <div className="settings-label">技能插件</div>
-        <div className="settings-hint">正在读取技能清单…</div>
-      </div>
-    )
-  }
-
-  const setField = (id: string, key: string, value: string) =>
-    setDrafts((d) => ({ ...d, [id]: { ...d[id], config: { ...d[id].config, [key]: value } } }))
-
   const dirty = skills.some((s) => {
     const d = drafts[s.id]
     if (!d) return false
@@ -61,7 +51,8 @@ export function SkillsSection({ skills, onLoad, onSave }: Props) {
     })
   })
 
-  const save = () => {
+  const saveRef = useRef<() => void>(() => {})
+  saveRef.current = () => {
     setSaving(true)
     const payload: Record<string, { enabled: boolean; config: Record<string, string> }> = {}
     for (const s of skills) {
@@ -72,18 +63,29 @@ export function SkillsSection({ skills, onLoad, onSave }: Props) {
     onSave(payload)
   }
 
+  // 把保存动作与脏状态同步给面板底部按钮；所有 Hook 必须在条件 return 之前调用
+  const ready = skills.length > 0
+  useEffect(() => {
+    onRegisterSave?.(() => saveRef.current(), { dirty, saving, ready })
+  }, [onRegisterSave, dirty, saving, ready])
+
+  useEffect(() => {
+    return () => onRegisterSave?.(null, { dirty: false, saving: false, ready: false })
+  }, [onRegisterSave])
+
+  if (!skills.length) {
+    return (
+      <div className="skills-section">
+        <div className="settings-hint">正在读取技能清单…</div>
+      </div>
+    )
+  }
+
+  const setField = (id: string, key: string, value: string) =>
+    setDrafts((d) => ({ ...d, [id]: { ...d[id], config: { ...d[id].config, [key]: value } } }))
+
   return (
     <div className="skills-section">
-      <div className="skills-head">
-        <div className="settings-label" style={{ margin: 0 }}>技能插件</div>
-        <button type="button" className="mc-btn" onClick={save} disabled={!dirty || saving}>
-          {saving ? '保存中…' : '保存技能配置'}
-        </button>
-      </div>
-      <div className="settings-hint">
-        内嵌技能：启用后对应工具（archery / jumpserver / eo / devops / weekly-report）出现在工具清单里；凭据只存本机数据目录，日志与界面都只给掩码。
-      </div>
-
       {skills.map((s) => {
         const d = drafts[s.id]
         if (!d) return null

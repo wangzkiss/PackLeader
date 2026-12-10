@@ -115,8 +115,336 @@ test('skills: 物化落盘 + publicSkills 凭据只给掩码', async () => {
   assert.ok(a.doc.includes('Archery'))
   assert.equal(a.secrets.password.set, true)
   assert.ok(!JSON.stringify(a).includes('super-secret-pw'))
-  assert.ok(existsSync(join(a.dir, 'archery_api.py')))
+  assert.ok(existsSync(join(a.dir, 'archery_api.mjs')))
   const def = skillDefOf('jumpserver')!
   const jdir = await materializeSkill(dir, def)
-  assert.ok(readFileSync(join(jdir, 'koko_exec.py'), 'utf8').length > 1000)
+  assert.ok(readFileSync(join(jdir, 'koko_exec.mjs'), 'utf8').length > 1000)
+  assert.ok(readFileSync(join(jdir, 'js_api.mjs'), 'utf8').length > 1000)
+})
+
+test('skills(node): archery 零依赖 Node 脚本完整流程（登录/查实例/只读查询/写操作拦截）', async () => {
+  const http = await import('node:http')
+  const server = http.createServer((req, res) => {
+    const url = req.url || ''
+    if (url === '/login/') {
+      res.writeHead(200, { 'set-cookie': 'csrftoken=tok123; Path=/' })
+      res.end('<html>login</html>')
+      return
+    }
+    if (url === '/authenticate/' && req.method === 'POST') {
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'set-cookie': ['sessionid=sid999; Path=/', 'csrftoken=tok456; Path=/'],
+      })
+      res.end(JSON.stringify({ status: 0, msg: 'ok' }))
+      return
+    }
+    if (!String(req.headers.cookie || '').includes('sessionid=sid999')) {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end('<html>/login</html>')
+      return
+    }
+    if (url.startsWith('/group/user_all_instances/')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          status: 0,
+          data: [{ id: 1, instance_name: '数智能效saas现网', db_type: 'mysql', type: 'master' }],
+        }),
+      )
+      return
+    }
+    if (url === '/query/' && req.method === 'POST') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          status: 0,
+          data: { column_list: ['cnt'], rows: [[42]], query_time: 0.05 },
+        }),
+      )
+      return
+    }
+    res.writeHead(404).end('not found')
+  })
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
+  const port = (server.address() as { port: number }).port
+  const dir = mkdtempSync(join(tmpdir(), 'pl-archery-node-'))
+  try {
+    const states = { archery: { enabled: true, config: { url: `http://127.0.0.1:${port}`, username: 'u', password: 'p' } } }
+    const tool = createSkillTools({ dataDir: dir, states: () => states }).find((t) => t.name === 'archery')!
+    const r1 = await tool.run(ctx(), { action: 'instances', keyword: 'saas' })
+    assert.equal(r1.exitCode, 0, r1.content)
+    assert.match(r1.content, /数智能效saas现网/)
+
+    const r2 = await tool.run(ctx(), { action: 'query', instance: '数智能效saas现网', db: 'eo', sql: 'SELECT COUNT(*) AS cnt FROM t' })
+    assert.equal(r2.exitCode, 0, r2.content)
+    assert.match(r2.content, /"cnt"/)
+    assert.match(r2.content, /42/)
+
+    // 写 SQL 在脚本层被拒绝（退出码 3）
+    const r3 = await tool.run(ctx(), { action: 'query', instance: '数智能效saas现网', db: 'eo', sql: 'DELETE FROM t' })
+    assert.equal(r3.exitCode, 3)
+    assert.match(r3.content, /拒绝/)
+  } finally {
+    await new Promise<void>((ok) => server.close(() => ok()))
+  }
+})
+
+test('skills(node): devops 零依赖 Node 脚本完整流程（表单登录/列表解析/详情/状态）', async () => {
+  const http = await import('node:http')
+  const server = http.createServer((req, res) => {
+    const url = req.url || ''
+    if (url === '/login' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end('<form id="login-form"><input name="authenticity_token" value="rm-tok-1" /></form>')
+      return
+    }
+    if (url === '/login' && req.method === 'POST') {
+      res.writeHead(302, { location: '/my/page', 'set-cookie': '_redmine_session=rm-sid-1; Path=/' })
+      res.end()
+      return
+    }
+    if (!String(req.headers.cookie || '').includes('_redmine_session=rm-sid-1')) {
+      res.writeHead(302, { location: '/login' })
+      res.end()
+      return
+    }
+    if (url === '/my/page') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end('<html><body>My Page</body></html>')
+      return
+    }
+    if (url.startsWith('/issues?')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(
+        '<html><span class="items">(1-1/1)</span><table><thead><tr><th>#</th><th>跟踪</th><th>状态</th><th>优先级</th><th>主题</th></tr></thead>' +
+          '<tbody><tr class="issue"><td></td><td><a href="/issues/194462">194462</a></td><td>Bug</td><td>进行中</td><td>高</td><td>告警总览数量不对</td></tr></tbody></table></html>',
+      )
+      return
+    }
+    if (url === '/issues/194462/edit') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(
+        '<select id="issue_status_id"><option value="2" selected>进行中</option><option value="3">已解决</option></select>',
+      )
+      return
+    }
+    res.writeHead(404).end('not found')
+  })
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
+  const port = (server.address() as { port: number }).port
+  const dir = mkdtempSync(join(tmpdir(), 'pl-devops-node-'))
+  try {
+    const states = { devops: { enabled: true, config: { url: `http://127.0.0.1:${port}`, username: 'u', password: 'p' } } }
+    const tool = createSkillTools({ dataDir: dir, states: () => states }).find((t) => t.name === 'devops')!
+    const r1 = await tool.run(ctx(), { action: 'mine' })
+    assert.equal(r1.exitCode, 0, r1.content)
+    assert.match(r1.content, /#194462/)
+    assert.match(r1.content, /告警总览数量不对/)
+
+    const r2 = await tool.run(ctx(), { action: 'statuses', id: 194462 })
+    assert.equal(r2.exitCode, 0, r2.content)
+    assert.match(r2.content, /已解决 \(id=3\)/)
+  } finally {
+    await new Promise<void>((ok) => server.close(() => ok()))
+  }
+})
+
+test('skills(node): eo 零依赖 Node 脚本完整流程（list/branches/build）', async () => {
+  const http = await import('node:http')
+  const server = http.createServer((req, res) => {
+    const url = req.url || ''
+    if (url === '/job/eo_build_alarm/api/json') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          property: [
+            {
+              parameterDefinitions: [
+                {
+                  name: 'branch',
+                  _class: 'net.uaznia.lukanus.hudson.plugins.gitparameter.GitParameterDefinition',
+                  allValueItems: { values: [{ value: 'dev' }, { value: '2.6.0' }] },
+                },
+              ],
+            },
+          ],
+        }),
+      )
+      return
+    }
+    if (url === '/job/eo_build_alarm/buildWithParameters' && req.method === 'POST') {
+      res.writeHead(201, { location: `http://127.0.0.1/queue/item/77/` })
+      res.end()
+      return
+    }
+    if (url === '/queue/item/77/api/json') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ executable: { url: 'http://127.0.0.1/job/eo_build_alarm/12/' } }))
+      return
+    }
+    if (url === '/job/eo_build_alarm/12/api/json') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ building: false, result: 'SUCCESS' }))
+      return
+    }
+    if (url === '/job/eo_build_alarm/12/consoleText') {
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
+      res.end('BUILD OK')
+      return
+    }
+    res.writeHead(404).end('not found')
+  })
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
+  const port = (server.address() as { port: number }).port
+  const dir = mkdtempSync(join(tmpdir(), 'pl-eo-node-'))
+  try {
+    const states = {
+      'eo-deploy': {
+        enabled: true,
+        config: { jenkinsUrl: `http://127.0.0.1:${port}`, jenkinsUser: 'u', jenkinsToken: 'tok' },
+      },
+    }
+    const tool = createSkillTools({ dataDir: dir, states: () => states }).find((t) => t.name === 'eo')!
+    const rList = await tool.run(ctx(), { action: 'list', kind: 'services' })
+    assert.equal(rList.exitCode, 0, rList.content)
+    assert.match(rList.content, /alarm/)
+
+    const rBr = await tool.run(ctx(), { action: 'branches', service: 'alarm' })
+    assert.equal(rBr.exitCode, 0, rBr.content)
+    assert.match(rBr.content, /2\.6\.0/)
+
+    const rBuild = await tool.run(ctx(), { action: 'build', services: 'alarm', branch: 'dev', allowMutating: true })
+    assert.equal(rBuild.exitCode, 0, rBuild.content)
+    assert.match(rBuild.content, /result=SUCCESS/)
+  } finally {
+    await new Promise<void>((ok) => server.close(() => ok()))
+  }
+})
+
+test('skills(node): jumpserver 零依赖 Node 脚本完整流程（koko WS 终端 + js_api HMAC 签名）', async () => {
+  const http = await import('node:http')
+  const crypto = await import('node:crypto')
+  let sawAuthHeader = ''
+  const server = http.createServer((req, res) => {
+    const url = req.url || ''
+    if (url.startsWith('/core/auth/login/') && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'jms_csrftoken=csrf9; Path=/' })
+      res.end('<input name="csrfmiddlewaretoken" value="csrf9" />')
+      return
+    }
+    if (url.startsWith('/core/auth/login/') && req.method === 'POST') {
+      res.writeHead(302, { location: '/ui/', 'set-cookie': 'jms_sessionid=jsid9; Path=/' })
+      res.end()
+      return
+    }
+    if (url === '/ui/') {
+      res.writeHead(200).end('ui')
+      return
+    }
+    if (url === '/api/v1/users/profile/') {
+      sawAuthHeader = String(req.headers.authorization || '')
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ name: 'Tester', username: 'u', is_superuser: false, org_roles: [] }))
+      return
+    }
+    if (url === '/api/v1/authentication/connection-token/' && req.method === 'POST') {
+      res.writeHead(201, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ id: 'tok-koko-1' }))
+      return
+    }
+    res.writeHead(404).end('not found')
+  })
+
+  // 简易 RFC 6455 服务端：响应 JMS-KOKO 握手并回发 CONNECT + 终端输出 + 提示符
+  const wsSend = (sock: import('node:net').Socket, text: string) => {
+    const buf = Buffer.from(text, 'utf8')
+    const head =
+      buf.length < 126
+        ? Buffer.from([0x81, buf.length])
+        : Buffer.from([0x81, 126, (buf.length >> 8) & 0xff, buf.length & 0xff])
+    sock.write(Buffer.concat([head, buf]))
+  }
+  server.on('upgrade', (req, socket) => {
+    const key = String(req.headers['sec-websocket-key'] || '')
+    const accept = crypto.createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: JMS-KOKO\r\n\r\n`,
+    )
+    wsSend(socket, JSON.stringify({ id: 'term-1', type: 'CONNECT', data: '' }))
+    let rxBuf = Buffer.alloc(0)
+    socket.on('data', (chunk: Buffer) => {
+      rxBuf = Buffer.concat([rxBuf, chunk])
+      while (rxBuf.length >= 2) {
+        const op = rxBuf[0]! & 0x0f
+        const masked = Boolean(rxBuf[1]! & 0x80)
+        let len = rxBuf[1]! & 0x7f
+        let off = 2
+        if (len === 126) {
+          if (rxBuf.length < 4) return
+          len = rxBuf.readUInt16BE(2)
+          off = 4
+        }
+        const need = off + (masked ? 4 : 0) + len
+        if (rxBuf.length < need) return
+        const mask = masked ? rxBuf.subarray(off, off + 4) : null
+        const payload = Buffer.from(rxBuf.subarray(off + (masked ? 4 : 0), need))
+        rxBuf = rxBuf.subarray(need)
+        if (mask) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4]!
+        if (op === 0x8) {
+          socket.end()
+          return
+        }
+        if (op === 0x1) {
+          const msg = JSON.parse(payload.toString('utf8')) as { type?: string; data?: string }
+          if (msg.type === 'TERMINAL_INIT') {
+            wsSend(socket, JSON.stringify({ id: 'term-1', type: 'TERMINAL_DATA', data: '[root@node1 ~]# ' }))
+          } else if (msg.type === 'TERMINAL_DATA' && msg.data && msg.data.includes('ls /')) {
+            wsSend(
+              socket,
+              JSON.stringify({ id: 'term-1', type: 'TERMINAL_DATA', data: 'ls /\r\nbin  etc  var\r\n[root@node1 ~]# ' }),
+            )
+          }
+        }
+      }
+    })
+  })
+
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
+  const port = (server.address() as { port: number }).port
+  const dir = mkdtempSync(join(tmpdir(), 'pl-js-node-'))
+  const prevBanner = process.env.KOKO_BANNER_WAIT
+  const prevSettle = process.env.KOKO_SETTLE
+  process.env.KOKO_BANNER_WAIT = '0.2'
+  process.env.KOKO_SETTLE = '0.15'
+  try {
+    const states = {
+      jumpserver: {
+        enabled: true,
+        config: {
+          url: `http://127.0.0.1:${port}`,
+          username: 'u',
+          password: 'p',
+          accessKey: 'ak-1',
+          secret: 'sk-1',
+        },
+      },
+    }
+    const tool = createSkillTools({ dataDir: dir, states: () => states }).find((t) => t.name === 'jumpserver')!
+    const rKoko = await tool.run(ctx(), { action: 'run', assets: 'asset-1', account: 'root', command: 'ls /' })
+    assert.equal(rKoko.exitCode, 0, rKoko.content)
+    assert.match(rKoko.content, /bin\s+etc\s+var/)
+
+    const rJob = await tool.run(ctx(), { action: 'profile', channel: 'job' })
+    assert.equal(rJob.exitCode, 0, rJob.content)
+    assert.match(sawAuthHeader, /^Signature keyId="ak-1",algorithm="hmac-sha256"/)
+    assert.match(rJob.content, /"Tester"/)
+  } finally {
+    if (prevBanner === undefined) delete process.env.KOKO_BANNER_WAIT
+    else process.env.KOKO_BANNER_WAIT = prevBanner
+    if (prevSettle === undefined) delete process.env.KOKO_SETTLE
+    else process.env.KOKO_SETTLE = prevSettle
+    server.closeAllConnections?.()
+    await new Promise<void>((ok) => server.close(() => ok()))
+  }
 })

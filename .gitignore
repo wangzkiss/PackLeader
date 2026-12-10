@@ -22,3 +22,6 @@ ui/*.orig
 *.err
 
 __pycache__/
+
+# 外部工具的本地产物（记忆/缓存），不入库
+.workbuddy/

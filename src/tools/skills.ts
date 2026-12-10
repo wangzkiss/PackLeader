@@ -1,13 +1,12 @@
 /**
- * 技能插件工具：archery（只读数据库查询）/ jumpserver（堡垒机命令执行）。
+ * 技能插件工具：archery / jumpserver / eo / devops / dbx。
  *
- * 每个技能 = 一份 SKILL.md（用法与纪律，设置面板可看全文）+ 内嵌 Python 助手脚本。
+ * 每个技能 = 一份 SKILL.md（用法与纪律，设置面板可看全文）+ 内嵌零依赖 Node.js 脚本。
  * 工具只做三件事：拼子命令、把凭据经环境变量/配置文件递进去、把输出带回来。
  * 只读/修改的安全门禁在脚本层还有一道（退出码 3），这里不重复实现 SQL 检查。
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -16,7 +15,7 @@ import { needString, optNumber, optString } from '../core/tools.ts'
 import {
   SKILL_DEFS,
   mutatingHit,
-  resolvePython,
+  resolveNode,
   skillRuntime,
   type SkillDef,
   type SkillState,
@@ -31,8 +30,8 @@ interface SkillRunResult {
   spawnError?: string
 }
 
-function runPython(
-  py: { file: string; pre: string[] },
+function runNode(
+  nodeBin: string,
   script: string,
   args: string[],
   opts: { cwd: string; env: Record<string, string>; timeoutMs: number; signal?: AbortSignal; maxBytes: number },
@@ -43,7 +42,7 @@ function runPython(
     let timedOut = false
     let aborted = false
     let settled = false
-    const child = spawn(py.file, [...py.pre, script, ...args], {
+    const child = spawn(nodeBin, [script, ...args], {
       cwd: opts.cwd,
       windowsHide: true,
       env: { ...process.env, ...opts.env, NO_COLOR: '1' },
@@ -102,23 +101,11 @@ function runPython(
   })
 }
 
-/** Node 入口（dbx-mcp 桥接是 .cjs）：复用 runPython 的进程管理，pre 为空 */
-function runNode(
-  nodeBin: string,
-  script: string,
-  args: string[],
-  opts: { cwd: string; env: Record<string, string>; timeoutMs: number; signal?: AbortSignal; maxBytes: number },
-): Promise<SkillRunResult> {
-  return runPython({ file: nodeBin, pre: [] }, script, args, opts)
-}
-
 /** 把子进程结果折成工具输出：stderr 的进度行放前面，stdout 正文在后 */
-function outcomeOf(r: SkillRunResult, pyFile: string): ToolOutcome {
+function outcomeOf(r: SkillRunResult, binFile: string): ToolOutcome {
   if (r.spawnError) {
     return {
-      content:
-        `[无法启动 Python] ${pyFile}\n${r.spawnError}\n` +
-        '在设置 → 技能插件里填 Python 路径（python.exe 的绝对路径），或把 Python 加进 PATH。',
+      content: `[无法启动技能脚本] ${binFile}\n${r.spawnError}`,
       exitCode: 127,
     }
   }
@@ -175,16 +162,15 @@ export function createSkillTools(opts: {
     const miss = missingCreds(def, st)
     if (miss) return { content: miss, exitCode: 1 }
     const rt = await skillRuntime(opts.dataDir, def, st)
-    const py = resolvePython(st.config.python)
-    if (!py) return { content: '找不到 Python：在设置里填 Python 路径。', exitCode: 1 }
-    const r = await runPython(py, rt.script, args, {
+    const nodeBin = resolveNode(st.config.node)
+    const r = await runNode(nodeBin, rt.script, args, {
       cwd: rt.dir,
       env: rt.env,
       timeoutMs,
       signal: ctx.signal,
       maxBytes: ctx.maxOutputBytes,
     })
-    return outcomeOf(r, py.file)
+    return outcomeOf(r, nodeBin)
   }
 
   // ---------- archery：只读查询 ----------
@@ -303,24 +289,23 @@ export function createSkillTools(opts: {
           const kw = optString(args, 'keyword')
           if (action === 'assets' && kw) cli.push(kw)
         }
-        // --allow-mutating 只有 koko_exec.py 认识；js_api.py 没有这个开关（门禁在上面的工具层已做）
-        if (allow && !useJob) cli.push('--allow-mutating')
+        // --allow-mutating 同时传给 koko_exec.mjs 和 js_api.mjs
+        if (allow) cli.push('--allow-mutating')
         // run 可能多台串行 + 轮询，给足超时
         const timeoutMs = action === 'run' ? 300_000 : 90_000
         if (useJob) {
           // 作业中心通道：换入口脚本，且不让 koko_exec 的自动降级逻辑掺和
-          const jobDef: SkillDef = { ...def, entry: 'js_api.py' }
+          const jobDef: SkillDef = { ...def, entry: 'js_api.mjs' }
           const rt = await skillRuntime(opts.dataDir, jobDef, st ?? { enabled: true, config: {} })
-          const py = resolvePython(st?.config.python)
-          if (!py) return { content: '找不到 Python：在设置里填 Python 路径。', exitCode: 1 }
-          const r = await runPython(py, rt.script, cli, {
+          const nodeBin = resolveNode(st?.config.node)
+          const r = await runNode(nodeBin, rt.script, cli, {
             cwd: rt.dir,
             env: rt.env,
             timeoutMs,
             signal: ctx.signal,
             maxBytes: ctx.maxOutputBytes,
           })
-          return outcomeOf(r, py.file)
+          return outcomeOf(r, nodeBin)
         }
         return exec(ctx, def, cli, timeoutMs)
       },
@@ -584,7 +569,7 @@ export function createSkillTools(opts: {
         }
 
         const rt = await skillRuntime(opts.dataDir, def, st)
-        const nodeBin = st.config.node && existsSync(st.config.node) ? st.config.node : 'node'
+        const nodeBin = resolveNode(st.config.node)
         // 参数经临时文件传（--args-file），避免 Windows shell 剥 JSON 引号
         let cli: string[]
         if (mcpTool === '--list-tools') {

@@ -1,6 +1,6 @@
 ---
 name: archery
-description: Query production databases read-only through Archery (v1.8.5) with the bundled archery_api.py helper — list instances/databases/tables, inspect a table with `desc`, and run SELECT/SHOW/DESC/EXPLAIN queries. Use when the user asks to 查数据库 / 查数 / SQL查询 / 查询数据 or mentions "archery". Always `desc` an unfamiliar table before querying it; all write operations are rejected and must go through the Archery web ticket flow.
+description: Query production databases read-only through Archery (v1.8.5) with the bundled archery_api.mjs helper — list instances/databases/tables, inspect a table with `desc`, and run SELECT/SHOW/DESC/EXPLAIN queries. Use when the user asks to 查数据库 / 查数 / SQL查询 / 查询数据 or mentions "archery". Always `desc` an unfamiliar table before querying it; all write operations are rejected and must go through the Archery web ticket flow.
 ---
 
 # Archery 只读数据库查询
@@ -12,35 +12,33 @@ description: Query production databases read-only through Archery (v1.8.5) with 
 | 项 | 值 |
 |----|-----|
 | 配置 | `C:\Users\2025\archery_config.txt`（JSON: url/username/password；可用环境变量 `ARCHERY_CONFIG` 覆盖） |
-| 会话 | cookie 缓存在 `%TEMP%\archery_session.pkl`，过期自动重登 |
-| 助手脚本 | `<skill-directory>\archery_api.py`（纯标准库，Python 3 直接运行） |
+| 会话 | cookie 缓存在 `%TEMP%\archery_session_node.json`，过期自动重登 |
+| 助手脚本 | `<skill-directory>\archery_api.mjs`（零依赖 Node.js 直接运行，不依赖 Python） |
 | 可查询实例 | 310 个（mysql/clickhouse/redis），含 `数智能效saas现网` |
 
 `<skill-directory>` 指本技能目录，加载时资源提示给出实际路径；脚本路径按它解析。
 
-## 运行（DSH / Windows PowerShell）
+## 运行（Windows PowerShell）
 
-脚本是纯标准库，用 `load_workspace_dependencies` 返回的 Python 路径执行即可。中文输出先设 UTF-8（每个 pwsh 命令是独立进程，须在同一命令内设置）：
+脚本零依赖，复用 PackLeader 自带的 Node.js 执行即可：
 
 ```powershell
-$env:PYTHONIOENCODING = "utf-8"
-$py = "<load_workspace_dependencies 返回的 python.exe>"
-$S  = "<skill-directory>\archery_api.py"
+$S = "<skill-directory>\archery_api.mjs"
 
 # 1. 模糊搜索实例
-& $py $S instances saas
+node $S instances saas
 # 2. 实例下有哪些库
-& $py $S dbs "数智能效saas现网"
+node $S dbs "数智能效saas现网"
 # 3. 库里有哪些表
-& $py $S tables "数智能效saas现网" energyOperation
+node $S tables "数智能效saas现网" energyOperation
 # 4. 查表结构（字段/类型/键/注释）——查陌生表之前必须先跑这个
-& $py $S desc "实例名" 库名 表名
+node $S desc "实例名" 库名 表名
 # 5. 只读查询（默认限 100 行）
-& $py $S query "实例名" 库名 "SELECT ... LIMIT 10"
-& $py $S query "实例名" 库名 "SELECT ..." --limit 500
+node $S query "实例名" 库名 "SELECT ... LIMIT 10"
+node $S query "实例名" 库名 "SELECT ..." --limit 500
 ```
 
-中文实例名/库名/表名直接当参数传即可（Python urlencode 原生 UTF-8）。路径含空格时给该参数整体加引号；`&` 是 PowerShell 调用运算符。
+中文实例名/库名/表名直接当参数传即可（UTF-8 原生编码）。路径含空格时给该参数整体加引号。
 
 查询输出为 JSON `{"columns": [...], "rows": [[...]]}`；行数/耗时/脱敏命中在 stderr。
 
@@ -72,7 +70,7 @@ $S  = "<skill-directory>\archery_api.py"
 | 症状 | 处理 |
 |------|------|
 | 登录失败 status!=0 | 检查密码是否改了、账号是否被锁 |
-| 接口返回 HTML / 跳登录 | session 过期，脚本自动重登；反复出现则删 `%TEMP%\archery_session.pkl` 重来 |
+| 接口返回 HTML / 跳登录 | session 过期，脚本自动重登；反复出现则删 `%TEMP%\archery_session_node.json` 重来 |
 | 「你所在组未关联该实例」 | 实例不在用户资源组，换实例或找管理员加关联 |
 | 「没有查询权限」 | 该库未申请查询权限，走网页「权限申请」工单 |
 | status=1 bad_query | SQL 被 Archery 引擎判为非查询语句，检查是否写了非 SELECT |

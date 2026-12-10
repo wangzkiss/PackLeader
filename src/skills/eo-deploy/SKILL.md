@@ -1,6 +1,6 @@
 # EO 部署工具（Jenkins + GitLab）
 
-通过 `eo` 工具对能效项目后端服务做打包/发版/分支合并。入口脚本 `eo.py`（本目录），
+通过 `eo` 工具对能效项目后端服务做打包/发版/分支合并。入口脚本 `eo.mjs`（本目录，零依赖 Node.js，不依赖 Python），
 凭据由 PackLeader 设置面板注入环境变量：`JENKINS_URL/JENKINS_USER/JENKINS_TOKEN`、`GITLAB_URL/GITLAB_TOKEN`。
 
 ## 命令（action 参数）

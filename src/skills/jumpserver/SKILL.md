@@ -1,6 +1,6 @@
 ---
 name: jumpserver
-description: Execute commands on authorized servers through the JumpServer bastion with bundled helpers — default channel is the koko web terminal (koko_exec.py, web-form login + connection token + WebSocket, ~5s, works even when the job center is disabled); fallback is the REST adhoc job center (js_api.py, AccessKey HMAC). Use when the user asks to 堡垒机 / jumpserver / 连服务器 / 在服务器上跑命令. Read-only commands run directly; mutating commands (rm/mv/restart/kill/kubectl delete/docker rm…) require per-command user consent plus --allow-mutating.
+description: Execute commands on authorized servers through the JumpServer bastion with bundled Node.js helpers — default channel is the koko web terminal (koko_exec.mjs, web-form login + connection token + WebSocket, ~5s, works even when the job center is disabled); fallback is the REST adhoc job center (js_api.mjs, AccessKey HMAC). Use when the user asks to 堡垒机 / jumpserver / 连服务器 / 在服务器上跑命令. Read-only commands run directly; mutating commands (rm/mv/restart/kill/kubectl delete/docker rm…) require per-command user consent plus --allow-mutating.
 ---
 
 # JumpServer 堡垒机命令执行
@@ -9,11 +9,11 @@ description: Execute commands on authorized servers through the JumpServer basti
 
 | 通道 | 脚本 | 前提 | 耗时 | 用在哪 |
 |------|------|------|------|--------|
-| **koko 网页终端**（默认） | `koko_exec.py` | 网页账号口令 + 「连接」权限 | ~5s | 九成场景，作业中心被关时唯一可用 |
-| 作业中心 adhoc | `js_api.py` | AccessKey + 资产带「命令执行」动作 | 15~25s | 只在需要 Ansible 批量并发、且开关已开时 |
+| **koko 网页终端**（默认） | `koko_exec.mjs` | 网页账号口令 + 「连接」权限 | ~5s | 九成场景，作业中心被关时唯一可用 |
+| 作业中心 adhoc | `js_api.mjs` | AccessKey + 资产带「命令执行」动作 | 15~25s | 只在需要 Ansible 批量并发、且开关已开时 |
 
 ⛔ 现网 `SECURITY_COMMAND_EXECUTION=false`（2026-12 起）：作业中心 `POST /api/v1/ops/jobs/` 一律 403 `Command execution disabled`。
-**遇到这个 403 不要换账号、换参数重试，直接切 `koko_exec.py`。**
+**遇到这个 403 不要换账号、换参数重试，直接切 `koko_exec.mjs`。**
 
 ## 环境与文件
 
@@ -24,23 +24,21 @@ description: Execute commands on authorized servers through the JumpServer basti
 | AccessKey | `C:\Users\2025\bastion_apikey.txt`（JSON: host/accessKey/secret；`JS_KEY_FILE` 可覆盖） |
 | 用户 | `wangzhaowen`（以 `profile` 为准） |
 | 资产 | ~224 台已授权 |
-| 助手脚本 | `<skill-directory>\koko_exec.py`、`<skill-directory>\js_api.py`（都是纯标准库） |
+| 助手脚本 | `<skill-directory>\koko_exec.mjs`、`<skill-directory>\js_api.mjs`（零依赖 Node.js，不依赖 Python） |
 
 `<skill-directory>` 指本技能目录，加载时资源提示给出实际路径。
 
-## 运行（DSH / Windows PowerShell）
+## 运行（Windows PowerShell）
 
-脚本纯标准库，用 `load_workspace_dependencies` 返回的 Python 执行；中文输出先设 UTF-8（每条 pwsh 命令是独立进程，须在同一命令内设置）：
+脚本零依赖，复用 PackLeader 自带的 Node.js 执行即可：
 
 ```powershell
-$env:PYTHONIOENCODING = "utf-8"
-$py = "<load_workspace_dependencies 返回的 python.exe>"
-$K  = "<skill-directory>\koko_exec.py"
+$K = "<skill-directory>\koko_exec.mjs"
 
-& $K profile                              # 验证网页登录
-& $K assets <搜索词>                       # 找资产，拿 asset id
-& $K run <asset_id[,asset_id...]> <account> "<命令>"
-& $K run <asset_id> root "<命令>" --allow-mutating   # 仅用户逐条同意后
+node $K profile                              # 验证网页登录
+node $K assets <搜索词>                       # 找资产，拿 asset id
+node $K run <asset_id[,asset_id...]> <account> "<命令>"
+node $K run <asset_id> root "<命令>" --allow-mutating   # 仅用户逐条同意后
 ```
 
 账号怎么来：`accounts` 子命令在这版堡垒机返回 404（接口不存在），**直接试 `root`**；连不上再换 `everhomes`。
@@ -76,25 +74,25 @@ echo "=== 3.docker ==="; docker ps
 
 `js_api.cmd_run()` 已内置：探测到作业中心 403 `Command execution disabled` 时自动切 koko 通道，
 stdout 只打命令输出，所以 `nacos` / `xxljob` 这类按行解析 base64 的调用方无需改动。
-`JS_CHANNEL=koko` 可强制走 koko；`koko_exec.py` 的静默阈值可用 `KOKO_SETTLE`（秒）调。
+`JS_CHANNEL=koko` 可强制走 koko；`koko_exec.mjs` 的静默阈值可用 `KOKO_SETTLE`（秒）调。
 
-## 作业中心（备用，js_api.py）
+## 作业中心（备用，js_api.mjs）
 
-仅当 `koko_exec.py` 不可用、且确认 `SECURITY_COMMAND_EXECUTION` 已开时：
+仅当 `koko_exec.mjs` 不可用、且确认 `SECURITY_COMMAND_EXECUTION` 已开时：
 
 ```powershell
-$S = "<skill-directory>\js_api.py"
-& $py $S profile
-& $py $S assets <搜索词>
-& $py $S run <asset_id[,id...]> root "命令"     # 建 job → 触发 → 轮询 → 打 full stdout
-& $py $S GET /api/v1/<path>                     # 通用查询
+$S = "<skill-directory>\js_api.mjs"
+node $S profile
+node $S assets <搜索词>
+node $S run <asset_id[,id...]> root "命令"     # 建 job → 触发 → 轮询 → 打 full stdout
+node $S GET /api/v1/<path>                     # 通用查询
 ```
 
 AccessKey 签名认证（不是 Token），HMAC-SHA256 + 时间戳（时钟不准 401）。`run_immediately` 不生效，脚本已内置手动触发。
 
 ## 交互 shell / SSH 直连的现状
 
-- 交互 shell：**用网页终端（Luna）**；脚本这边用 `koko_exec.py` 一条条跑，等价。
+- 交互 shell：**用网页终端（Luna）**；脚本这边用 `koko_exec.mjs` 一条条跑，等价。
 - SSH 直连 koko（`ssh -p 2222 wangzhaowen@js.everhomes.com`，公钥已注册）：能登录、能进资产菜单，但选完资产停在 Host 列表页，拿不到 shell——别再在这上面耗时间。
 
 ## 🔒 操作分级（硬性规则）
@@ -117,7 +115,7 @@ AccessKey 签名认证（不是 Token），HMAC-SHA256 + 时间戳（时钟不�
 2. **koko 通道**：连接令牌一次一用、不能跨资产复用（脚本每台单独签）。
 3. **koko 通道**：ws 子协议必须是 `JMS-KOKO`，且必须带网页会话 Cookie；用 `/api/v1/authentication/auth/` 的 JWT 不行，要 `/core/auth/login/` 表单换的 cookie。
 4. **koko 通道**：输出是二进制帧，控制消息（CONNECT/PING/TERMINAL_DATA）是 JSON；PING 必须回 PONG，不回掉线（脚本已处理）。
-5. **作业中心**：认证是 AccessKey 签名不是 Token，一律走 `js_api.py`。
+5. **作业中心**：认证是 AccessKey 签名不是 Token，一律走 `js_api.mjs`。
 6. **作业中心**：`run_immediately` 不生效，建完 job 要再 POST `/ops/job-executions/ {"job": id}`（脚本已内置）。
 7. **作业中心**：stdout 不在 execution 详情里，在 `GET /ops/ansible/job-execution/<id>/log/`。
 8. 资产查不到——可能在别的组织，`js_api.api()` 支持 org 参数（`X-JMS-ORG`），组织列表 `/api/v1/orgs/orgs/`。

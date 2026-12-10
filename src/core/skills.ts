@@ -2,7 +2,7 @@
  * 技能插件：把「一份 SKILL.md + 几个助手脚本」作为一个可启停、可配置的插件内嵌进来。
  *
  * 资源随源码放在 src/skills/<id>/（打包时跟着 src 走），运行时物化到
- * <dataDir>/skills/<id>/ ——脚本要作为独立 Python 进程运行，必须有真实文件路径。
+ * <dataDir>/skills/<id>/ ——脚本作为独立 Node.js 进程运行（复用 PackLeader 自身的 Node 运行时，零外部依赖）。
  *
  * 配置存 config.json 的 skills 字段：{ <id>: { enabled, config: {字段: 值} } }。
  * 凭据只进「子进程环境变量 / 数据目录里的配置文件」，不进命令行参数、不回传前端明文。
@@ -72,13 +72,12 @@ export const SKILL_DEFS: SkillDef[] = [
     title: 'Archery 只读数据库查询',
     summary: '通过 Archery 平台查生产库：列实例/库/表、desc 表结构、只读 SELECT/SHOW/DESC/EXPLAIN，写操作一律拒绝。',
     tool: 'archery',
-    files: ['SKILL.md', 'archery_api.py'],
-    entry: 'archery_api.py',
+    files: ['SKILL.md', 'archery_api.mjs'],
+    entry: 'archery_api.mjs',
     fields: [
       { key: 'url', label: 'Archery 地址', placeholder: 'http://10.1.10.129', defaultValue: 'http://10.1.10.129' },
       { key: 'username', label: '登录账号', placeholder: 'Archery 网页登录用户名' },
       { key: 'password', label: '登录密码', secret: true, placeholder: '只存本机数据目录，不回显' },
-      { key: 'python', label: 'Python 路径（可选）', placeholder: '留空 = 自动探测（py -3 / python）' },
     ],
   },
   {
@@ -86,15 +85,14 @@ export const SKILL_DEFS: SkillDef[] = [
     title: 'JumpServer 堡垒机命令执行',
     summary: '在已授权服务器上跑命令：默认 koko 网页终端（作业中心被关也能用），备用 AccessKey 作业中心；修改/删除类命令需逐条确认。',
     tool: 'jumpserver',
-    files: ['SKILL.md', 'koko_exec.py', 'js_api.py'],
-    entry: 'koko_exec.py',
+    files: ['SKILL.md', 'koko_exec.mjs', 'js_api.mjs'],
+    entry: 'koko_exec.mjs',
     fields: [
       { key: 'url', label: 'JumpServer 地址', placeholder: 'http://js.everhomes.com', defaultValue: 'http://js.everhomes.com' },
       { key: 'username', label: '网页登录账号', placeholder: 'koko 通道用（默认通道）' },
       { key: 'password', label: '网页登录密码', secret: true, placeholder: '只存本机数据目录，不回显' },
       { key: 'accessKey', label: 'AccessKey（可选）', placeholder: '作业中心备用通道用；不用可留空' },
       { key: 'secret', label: 'AccessKey Secret（可选）', secret: true, placeholder: '与 AccessKey 成对' },
-      { key: 'python', label: 'Python 路径（可选）', placeholder: '留空 = 自动探测（py -3 / python）' },
     ],
   },
   {
@@ -102,15 +100,14 @@ export const SKILL_DEFS: SkillDef[] = [
     title: 'EO 部署工具（Jenkins + GitLab）',
     summary: '能效后端服务打包/发版/分支合并：list/branches 只读探路，build/deploy/redeploy/merge 需逐条确认，prod 单独确认。',
     tool: 'eo',
-    files: ['SKILL.md', 'eo.py', 'deploy_service.py', 'jenkins_client.py', 'jenkins_config.py', 'gitlab_client.py'],
-    entry: 'eo.py',
+    files: ['SKILL.md', 'eo.mjs'],
+    entry: 'eo.mjs',
     fields: [
       { key: 'jenkinsUrl', label: 'Jenkins 地址', placeholder: 'http://10.1.10.141:8080/', defaultValue: 'http://10.1.10.141:8080/' },
       { key: 'jenkinsUser', label: 'Jenkins 账号', placeholder: 'Jenkins 登录用户名' },
       { key: 'jenkinsToken', label: 'Jenkins API Token', secret: true, placeholder: '只存本机数据目录，不回显' },
       { key: 'gitlabUrl', label: 'GitLab 地址（可选）', placeholder: '留空 = 脚本默认值' },
       { key: 'gitlabToken', label: 'GitLab Token（可选）', secret: true, placeholder: 'merge/branches 需要；不用可留空' },
-      { key: 'python', label: 'Python 路径（可选）', placeholder: '留空 = 自动探测（py -3 / python）' },
     ],
   },
   {
@@ -118,13 +115,12 @@ export const SKILL_DEFS: SkillDef[] = [
     title: 'DevOps（Redmine）问题管理',
     summary: '公司 DevOps 平台问题查询与流转：指派给我的/我报告的/搜索/详情/可选状态；改状态、指派、加备注需逐条确认。',
     tool: 'devops',
-    files: ['SKILL.md', 'devops.py'],
-    entry: 'devops.py',
+    files: ['SKILL.md', 'devops.mjs'],
+    entry: 'devops.mjs',
     fields: [
       { key: 'url', label: 'DevOps 地址', placeholder: 'http://devops.lab.everhomes.com', defaultValue: 'http://devops.lab.everhomes.com' },
       { key: 'username', label: '登录账号', placeholder: 'DevOps 网页登录用户名' },
       { key: 'password', label: '登录密码', secret: true, placeholder: '只存本机数据目录，不回显' },
-      { key: 'python', label: 'Python 路径（可选）', placeholder: '留空 = 自动探测（py -3 / python）' },
     ],
   },
   {
@@ -276,7 +272,7 @@ export interface SkillRuntime {
 export async function skillRuntime(dataDir: string, def: SkillDef, st: SkillState): Promise<SkillRuntime> {
   const dir = await materializeSkill(dataDir, def)
   const cfg = st.config
-  const env: Record<string, string> = { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+  const env: Record<string, string> = {}
   const cleanup: string[] = []
   const credDir = join(dataDir, 'skills', '.cred')
 
@@ -315,7 +311,7 @@ export async function skillRuntime(dataDir: string, def: SkillDef, st: SkillStat
       const file = join(credDir, 'jumpserver-key.json')
       await writeFile(file, JSON.stringify({ host: cfg.url || '', accessKey: cfg.accessKey, secret: cfg.secret }), 'utf8')
       env.JS_KEY_FILE = file
-      // js_api.py 读 JS_KEY_ID/JS_KEY_SECRET（koko_exec 读 JS_KEY_FILE），两套都给
+      // js_api.mjs 读 JS_KEY_ID/JS_KEY_SECRET 或 JS_KEY_FILE，两套都给
       env.JS_KEY_ID = cfg.accessKey
       env.JS_KEY_SECRET = cfg.secret
     }
@@ -323,16 +319,10 @@ export async function skillRuntime(dataDir: string, def: SkillDef, st: SkillStat
   return { script: join(dir, def.entry), dir, env, cleanup }
 }
 
-/** 探测 Python：配置指定 > py -3 > python3 > python。返回 [file, ...前置参数]；找不到返回 null */
-export function resolvePython(configured?: string): { file: string; pre: string[] } | null {
-  if (configured && existsSync(configured)) return { file: configured, pre: [] }
-  if (process.platform === 'win32') {
-    const sysRoot = process.env.SystemRoot ?? 'C:\\Windows'
-    const py = join(sysRoot, 'py.exe')
-    if (existsSync(py)) return { file: py, pre: ['-3'] }
-  }
-  // PATH 上的 python：spawn 直接给名字，找不到时子进程报 error（工具层转成可读提示）
-  return { file: process.platform === 'win32' ? 'python' : 'python3', pre: [] }
+/** 探测 Node 可执行文件：配置指定 > 当前宿主进程自身的 Node（process.execPath） */
+export function resolveNode(configured?: string): string {
+  if (configured && existsSync(configured)) return configured
+  return process.execPath
 }
 
 /**

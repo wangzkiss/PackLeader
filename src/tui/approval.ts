@@ -18,6 +18,9 @@ export interface PromptFn {
 /** 卡片里默认显示多少行 diff：够看清改了什么，又不至于把提示符顶出屏幕 */
 const DIFF_HEAD_LINES = 18
 
+/** readAnswer 被 abort 打断时的哨兵（与 null=EOF、''=空回车 区分开） */
+const ABORTED = Symbol('aborted')
+
 /** 一行 diff 上色：+ 绿、- 红、@@ 青、其余灰 */
 function paint(line: string): string {
   if (line.startsWith('+++') || line.startsWith('---')) return dim(line)
@@ -63,10 +66,38 @@ export function formatDiff(d: DiffPreview, expanded = false): string[] {
 export class TerminalApprover implements Approver {
   private ask_: PromptFn
   private forceDeny: boolean
+  private getSignal: () => AbortSignal | undefined
+  /** 输出通道，默认 stdout。做成可注入是为了测试：劫持全局 stdout 会影响并发的其他测试 */
+  private out: (s: string) => void
 
-  constructor(ask: PromptFn, opts: { forceDeny?: boolean } = {}) {
+  constructor(
+    ask: PromptFn,
+    opts: { forceDeny?: boolean; signal?: () => AbortSignal | undefined; out?: (s: string) => void } = {},
+  ) {
     this.ask_ = ask
     this.forceDeny = opts.forceDeny ?? false
+    // 用函数而不是 signal 本身：中断是「每轮一个 controller」，构造时还不知道是哪一轮
+    this.getSignal = opts.signal ?? (() => undefined)
+    this.out = opts.out ?? ((s) => void process.stdout.write(s))
+  }
+
+  /**
+   * 等一行输入，但可以被 abort 打断。
+   * 不用 rl.question 直接等，是因为审批卡挂起时按 Ctrl+C 必须立刻放行——
+   * 否则这一轮要等到用户随便敲个回车才结束，看起来就像卡死了。
+   */
+  private async readAnswer(q: string, sig?: AbortSignal): Promise<string | null | typeof ABORTED> {
+    if (sig?.aborted) return ABORTED
+    const answer = this.ask_(q)
+    if (!sig) return answer
+    return new Promise((resolve) => {
+      const onAbort = (): void => resolve(ABORTED)
+      sig.addEventListener('abort', onAbort, { once: true })
+      void answer.then((v) => {
+        sig.removeEventListener('abort', onAbort)
+        resolve(v)
+      })
+    })
   }
 
   async ask(req: ApprovalRequest): Promise<Decision> {
@@ -86,20 +117,26 @@ export class TerminalApprover implements Approver {
       lines.push(`│ ${gray(d)}`)
     }
     lines.push(yellow('└' + '─'.repeat(54)))
-    process.stdout.write(`${lines.join('\n')}\n`)
+    this.out(`${lines.join('\n')}\n`)
 
     for (;;) {
-      const raw = await this.ask_(`  [y] 允许一次   [n] 拒绝   [d] 看完整参数与 diff   ${gray('(默认拒绝)')} `)
+      const sig = this.getSignal()
+      if (sig?.aborted) return 'cancelled'
+      const raw = await this.readAnswer(
+        `  [y] 允许一次   [n] 拒绝   [d] 看完整参数与 diff   ${gray('(默认拒绝)')} `,
+        sig,
+      )
+      if (raw === ABORTED) return 'cancelled' // Ctrl+C：这一轮整体作废，别记成"拒绝"
       if (raw === null) return 'denied' // 输入结束，按拒绝处理
       const a = raw.trim().toLowerCase()
       if (a === 'y' || a === 'yes') return 'allowed-once'
       if (a === 'd') {
-        if (req.diff) process.stdout.write(`${formatDiff(req.diff, true).join('\n')}\n`)
-        process.stdout.write(`${gray(req.detail ?? '(无额外参数)')}\n`)
+        if (req.diff) this.out(`${formatDiff(req.diff, true).join('\n')}\n`)
+        this.out(`${gray(req.detail ?? '(无额外参数)')}\n`)
         continue
       }
       if (a === 'n' || a === 'no' || a === '') return 'denied'
-      process.stdout.write(`${red('  ?')} 请输入 y / n / d\n`)
+      this.out(`${red('  ?')} 请输入 y / n / d\n`)
     }
   }
 }

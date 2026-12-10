@@ -78,15 +78,24 @@
   `npm test` 先 `✗ 失败 exit 1`、回灌后 `✓ 通过`；没改文件的轮次不触发验证
 - 踩到的坑：PowerShell 写的 `package.json` 带 BOM，`JSON.parse` 抛异常会被误判成"没有测试入口"（已修 + 有测试）
 
-**2.2 Ctrl+C 中断（0.5 天）**
-- 当前中断等于杀进程，会话最后一条可能没落盘。改为：SIGINT → `AbortController.abort()` →
-  落 `turn/end reason=cancelled` → 回到提示符，会话可 `--continue`
-- 验收：运行中按 Ctrl+C，进程存活、会话文件完整、能把已完成的工具结果续上
+**2.2 Ctrl+C 中断（0.5 天）** ✅
+- ~~当前中断等于杀进程~~ → SIGINT → `AbortController.abort()` → 落 `turn/end reason=cancelled` → 回到提示符，会话可 `--continue`
+- 实现：`core/interrupt.ts` 只做一件事——决定这次 Ctrl+C 是「中断」还是「退出」
+  （跑着且没中断过 → 中断；空闲 / 已经中断过 → 退出）。纯函数，可直接断言
+- `cli.ts` 每轮新建 controller（abort 后 signal 永久 aborted，跨轮复用会让下一轮秒取消）
+- 审批卡正等输入时也要能中断：`TerminalApprover` 用 `Promise.race` 让等待可被 abort 打断，
+  否则要等用户随便敲个回车这一轮才结束，看着就是卡死。注意 `cancelled` 与 `denied` 是两种语义，
+  分开记，别把"这一轮作废"记成"我不同意"
+- 踩到的坑：`ask()` 用单一异步迭代器，挂起的 `next()` 不能丢（并发 next 会死锁），
+  中断时要喂它一个空行把那个 promise 落地
+- 验收：运行中按 Ctrl+C，进程存活、会话文件完整、能把已完成的工具结果续上 ✅
+  （`test/interrupt.test.ts` 7 条：决策矩阵、abort 时立刻返回、已 abort 不再弹卡、空回车/EOF 仍是拒绝、换轮恢复）
 
-**2.3 密钥脱敏（0.5 天）**
+**2.3 密钥脱敏（0.5 天）** ✅
 - 落盘前对 `sk-…`、`Authorization: Bearer …`、`--password=`、`token=…` 做遮蔽
 - 覆盖 `session.jsonl`、`audit.sqlite`、`spill/*.log`（Kite 的明文 `secrets.json` 是我们要避开的坑）
-- 验收：跑 `shell curl -H "Authorization: Bearer sk-xxxx"` 后，三个存储点都搜不到原文
+- 验收：跑 `shell curl -H "Authorization: Bearer sk-xxxx"` 后，三个存储点都搜不到原文 ✅
+  （`core/redact.ts` + `audit.ts` 接入；测试里有「password= / token= 形态被遮掉」）
 
 ---
 

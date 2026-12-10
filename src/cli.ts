@@ -38,6 +38,7 @@ import { OpenAiClient } from './llm/openai.ts'
 import { createDefaultTools } from './tools/index.ts'
 import { resolveShell, runShell } from './tools/shell.ts'
 import { TerminalApprover } from './tui/approval.ts'
+import { decideInterrupt } from './core/interrupt.ts'
 import { CliRenderer, bold, cyan, dim, gray, green, red, yellow } from './tui/render.ts'
 
 const VERSION = '0.1.0'
@@ -547,6 +548,19 @@ async function main(): Promise<void> {
   // 用「单一异步迭代器 + 自己排队」拿输入，而不是 rl.question：
   //   - rl.question 只接住提问那一刻到达的行，管道里的其它行会被丢掉
   //   - EOF 之后 rl.question 会抛 ERR_USE_AFTER_CLOSE，这里改成返回 null（正常退出）
+  // ---- Ctrl+C 中断（状态声明在 ask 之前：ask 要维护 inputPending）----
+  // 语义：进行中按一次 → 打断当前轮（落 turn/end reason=cancelled，回提示符）；
+  //       空闲时按 → 退出（与普通 CLI 一致）；被打断后再按 → 强退。
+  // 为什么第一次不直接退出：模型跑几十秒是常态，误按一次就把整段会话的收尾丢掉，
+  // 比"多按一次"糟得多。桌面端本来就是这么分的（abort 不退出），两端口径要对齐。
+  let turnCtrl: AbortController | undefined
+  let busy = false
+  let inputPending = false
+  let sigintBound = false
+  let lastSigint = 0
+  /** 强退前要做的事（关审计库）。由 cleanup 定义后回填，避免 TDZ */
+  let finalize: (() => void) | undefined
+
   let rl: ReturnType<typeof createInterface> | undefined
   let lines: AsyncIterator<string> | undefined
   const ask = async (q: string): Promise<string | null> => {
@@ -557,18 +571,57 @@ async function main(): Promise<void> {
       crlfDelay: Infinity,
     })
     lines ??= rl[Symbol.asyncIterator]()
+    if (!sigintBound) {
+      sigintBound = true
+      // TTY 下 Ctrl+C 是 readline 的事件而不是进程信号。不在这里绑就没有 listener，
+      // readline 会把输入流 pause 掉——表现就是"按了没反应"，所以两边都要绑。
+      rl.on('SIGINT', onSigint)
+    }
     if (process.stdin.isTTY) {
       rl.setPrompt(q)
       rl.prompt()
     } else {
       process.stdout.write(q)
     }
-    const next = await lines.next()
-    if (next.done) return null
-    // 非 TTY 时用户输入不会被回显，补一个换行，免得提示和后续输出挤在一行
-    if (!process.stdin.isTTY) process.stdout.write('\n')
-    return next.value
+    inputPending = true
+    try {
+      const next = await lines.next()
+      if (next.done) return null
+      // 非 TTY 时用户输入不会被回显，补一个换行，免得提示和后续输出挤在一行
+      if (!process.stdin.isTTY) process.stdout.write('\n')
+      return next.value
+    } finally {
+      inputPending = false
+    }
   }
+
+  // ---- Ctrl+C 中断 ----
+  // 语义见上方声明处的注释；这里只做接线。
+  const onSigint = (): void => {
+    // TTY 下是 readline 的 'SIGINT' 事件，非 TTY 下是进程信号；两条路都绑同一个
+    // 处理函数，这里去重一次，否则一次按键可能既 abort 又 exit。
+    const now = Date.now()
+    if (now - lastSigint < 80) return
+    lastSigint = now
+
+    if (decideInterrupt({ busy, aborted: turnCtrl?.signal.aborted ?? false }) === 'abort') {
+      turnCtrl?.abort()
+      // 审批卡正等输入时那个 lines.next() 还挂着。异步迭代器不允许并发 next，
+      // 不喂它一行，下一次提问就会永远等下去。空行 = 默认拒绝，语义也对得上。
+      if (inputPending) {
+        inputPending = false
+        rl?.write('\n')
+      }
+      process.stdout.write(`\n${yellow('已中断当前轮')}${dim('（再按一次 Ctrl+C 退出）')}\n`)
+      return
+    }
+    process.stdout.write('\n')
+    // 退出前把审计库正常关掉。用 finalize 变量而不是直接调 cleanup：
+    // SIGINT 可能在 cleanup 定义之前就到（极窄窗口），那时直接引用会撞上 TDZ。
+    finalize?.()
+    process.exit(130)
+  }
+  process.on('SIGINT', onSigint)
 
   const { Audit } = await import('./core/audit.ts')
   const audit = await Audit.open(join(cfg.dataDir, 'audit.sqlite'), { logsDir: cfg.logsDir })
@@ -581,7 +634,10 @@ async function main(): Promise<void> {
   const policy = new Policy(cfg.root, cfg.mode)
 
   const wantsTty = !json && interactive
-  const approver = cfg.approval === 'ask' && wantsTty ? new TerminalApprover(ask) : undefined
+  const approver =
+    cfg.approval === 'ask' && wantsTty
+      ? new TerminalApprover(ask, { signal: () => turnCtrl?.signal })
+      : undefined
   const broker = new ApprovalBroker(cfg.approval, approver)
 
   const sessionRef = str(flags, 'resume')
@@ -612,11 +668,31 @@ async function main(): Promise<void> {
     audit.close()
     rl?.close()
   }
+  finalize = cleanup
+
+  /**
+   * 跑一轮，并挂上中断信号。
+   * 每轮新建 controller：abort 之后 signal 永久是 aborted，跨轮复用会让下一轮直接秒取消。
+   * finally 里一律清干净，中途抛错也不会把 busy 卡成 true（否则 Ctrl+C 之后再也退不出去）。
+   */
+  const runTurn = async (text: string): Promise<void> => {
+    const ctrl = new AbortController()
+    turnCtrl = ctrl
+    agent.signal = ctrl.signal
+    busy = true
+    try {
+      await agent.runTurn(text)
+    } finally {
+      busy = false
+      turnCtrl = undefined
+      agent.signal = undefined
+    }
+  }
 
   try {
     const task = positional.join(' ').trim()
     if (task) {
-      await agent.runTurn(task)
+      await runTurn(task)
       return
     }
     if (!interactive) {
@@ -629,7 +705,7 @@ async function main(): Promise<void> {
         process.exitCode = 1
         return
       }
-      await agent.runTurn(text)
+      await runTurn(text)
       return
     }
 
@@ -694,7 +770,7 @@ async function main(): Promise<void> {
         continue
       }
       try {
-        await agent.runTurn(line)
+        await runTurn(line)
       } catch (e) {
         process.stderr.write(`${red('错误')} ${(e as Error).message}\n`)
       }

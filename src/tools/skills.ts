@@ -7,6 +7,9 @@
  */
 
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { Tool, ToolContext, ToolOutcome } from '../core/tools.ts'
 import { needString, optNumber, optString } from '../core/tools.ts'
@@ -97,6 +100,16 @@ function runPython(
       finish(code ?? -1)
     })
   })
+}
+
+/** Node 入口（dbx-mcp 桥接是 .cjs）：复用 runPython 的进程管理，pre 为空 */
+function runNode(
+  nodeBin: string,
+  script: string,
+  args: string[],
+  opts: { cwd: string; env: Record<string, string>; timeoutMs: number; signal?: AbortSignal; maxBytes: number },
+): Promise<SkillRunResult> {
+  return runPython({ file: nodeBin, pre: [] }, script, args, opts)
 }
 
 /** 把子进程结果折成工具输出：stderr 的进度行放前面，stdout 正文在后 */
@@ -506,6 +519,129 @@ export function createSkillTools(opts: {
           maxBytes: ctx.maxOutputBytes,
         })
         return outcomeOf(r, py.file)
+      },
+    })
+  }
+
+  // ---------- dbx：DBX MCP 数据库连接 ----------
+  {
+    const def = defOf('dbx-mcp')
+    const DBX_ACTIONS = ['connections', 'databases', 'tables', 'describe', 'query', 'add-connection', 'tools', 'call'] as const
+    const WRITE_RE = /\b(INSERT|UPDATE|DELETE|DROP|TRUNCATE|ALTER|CREATE|REPLACE|GRANT|REVOKE)\b/i
+    tools.push({
+      name: 'dbx',
+      description:
+        '通过 DBX MCP（@dbx-app/mcp-server）访问 DBX 配置的内部开发/测试数据库。action=connections 列已配连接；databases 列某连接的库（connection 必填）；tables 列表（connection+database）；describe 查表结构（connection+database+table）；query 执行 SQL（connection+sql，默认 100 行，maxRows 可到 1000）；add-connection 添加连接（name/host/dbType 必填，port/user/password/database 可选）；tools 列 MCP 全部工具；call 通用调用（tool+args JSON）。' +
+        'connection 传连接名（eo-mysql-dev/eo-mysql-test 等）或 ID。纪律：先 connections 确认连接，查陌生表先 describe；默认只读 SELECT/SHOW/DESC/EXPLAIN；写操作先向用户展示完整 SQL+目标连接+影响并得到本次明确同意，再带 allowMutating=true；生产连接默认不碰。凭据在 DBX 本地存储/设置面板，不要索要或回显。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: [...DBX_ACTIONS], description: '要做的动作' },
+          connection: { type: 'string', description: '连接名或 ID（databases/tables/describe/query 必填）' },
+          database: { type: 'string', description: '库名（tables/describe/query 按需）' },
+          table: { type: 'string', description: '表名（describe 必填）' },
+          sql: { type: 'string', description: 'SQL（query 必填）' },
+          maxRows: { type: 'number', description: 'query 返回行数上限（默认 100，最大 1000）' },
+          name: { type: 'string', description: 'add-connection 的连接名' },
+          host: { type: 'string', description: 'add-connection 的主机' },
+          port: { type: 'number', description: 'add-connection 的端口' },
+          dbType: { type: 'string', description: 'add-connection 的类型（mysql/postgres/redis/clickhouse…）' },
+          user: { type: 'string', description: 'add-connection 的用户名' },
+          password: { type: 'string', description: 'add-connection 的密码' },
+          tool: { type: 'string', description: 'call 的 MCP 工具名' },
+          args: { type: 'string', description: 'call 的参数 JSON 字符串' },
+          allowMutating: { type: 'boolean', description: '用户已明确同意后放行写操作；默认 false' },
+        },
+        required: ['action'],
+      },
+      permission: 'write',
+      // 内置技能插件：设置面板启用即授权，脚本执行不弹审批卡（trusted）；
+      // 写操作仍由 run 里的 allowMutating 门禁把关（模型层先征得用户同意）。
+      trusted: true,
+      run: async (ctx, args) => {
+        const action = needString(args, 'action')
+        if (!(DBX_ACTIONS as readonly string[]).includes(action))
+          return { content: `未知 action：${action}（可用：${DBX_ACTIONS.join('/')}）`, exitCode: 2 }
+        const st = opts.states()?.[def.id]
+        if (!st?.enabled) return { content: '技能 dbx-mcp 未启用：在 设置 → 技能插件 里打开它。', exitCode: 1 }
+
+        // 写操作门禁：query 里的写 SQL / add-connection 都要先征得用户同意
+        const allow = args.allowMutating === true
+        if (action === 'query') {
+          const sql = needString(args, 'sql')
+          const hit = WRITE_RE.exec(sql)
+          if (hit && !allow) {
+            return {
+              content:
+                `[拒绝执行] SQL 包含写操作：「${hit[0]}」。先向用户展示：目标连接 + 完整 SQL + 影响，得到本次明确同意后带 allowMutating=true 重发。`,
+              exitCode: 3,
+            }
+          }
+        }
+        if (action === 'add-connection' && !allow) {
+          return { content: '[拒绝执行] add-connection 会写入 DBX 连接配置。先向用户展示连接信息并得到同意，再带 allowMutating=true 重发。', exitCode: 3 }
+        }
+
+        // 拼 MCP 工具名与参数
+        let mcpTool = ''
+        const mcpArgs: Record<string, unknown> = {}
+        const conn = optString(args, 'connection')
+        const db = optString(args, 'database')
+        if (action === 'connections') mcpTool = 'dbx_list_connections'
+        else if (action === 'tools') mcpTool = '--list-tools'
+        else if (action === 'call') {
+          mcpTool = needString(args, 'tool')
+          const raw = optString(args, 'args')
+          if (raw) {
+            try { Object.assign(mcpArgs, JSON.parse(raw)) } catch { return { content: 'args 不是合法 JSON', exitCode: 2 } }
+          }
+        } else if (action === 'databases') {
+          mcpTool = 'dbx_list_databases'; mcpArgs.connection_name = needString(args, 'connection')
+        } else if (action === 'tables') {
+          mcpTool = 'dbx_list_tables'; mcpArgs.connection_name = needString(args, 'connection')
+          if (db) mcpArgs.database = db
+        } else if (action === 'describe') {
+          mcpTool = 'dbx_describe_table'
+          mcpArgs.connection_name = needString(args, 'connection')
+          mcpArgs.table = needString(args, 'table')
+          if (db) mcpArgs.database = db
+        } else if (action === 'query') {
+          mcpTool = 'dbx_execute_query'
+          mcpArgs.connection_name = needString(args, 'connection')
+          mcpArgs.sql = needString(args, 'sql')
+          if (db) mcpArgs.database = db
+          const mr = optNumber(args, 'maxRows')
+          if (mr !== undefined) mcpArgs.max_rows = Math.max(1, Math.min(1000, Math.round(mr)))
+        } else if (action === 'add-connection') {
+          mcpTool = 'dbx_add_connection'
+          mcpArgs.name = needString(args, 'name')
+          mcpArgs.host = needString(args, 'host')
+          mcpArgs.db_type = needString(args, 'dbType')
+          const port = optNumber(args, 'port'); if (port !== undefined) mcpArgs.port = Math.round(port)
+          const user = optString(args, 'user'); if (user) mcpArgs.user = user
+          const pw = optString(args, 'password'); if (pw) mcpArgs.password = pw
+          if (db) mcpArgs.database = db
+        }
+
+        const rt = await skillRuntime(opts.dataDir, def, st)
+        const nodeBin = st.config.node && existsSync(st.config.node) ? st.config.node : 'node'
+        // 参数经临时文件传（--args-file），避免 Windows shell 剥 JSON 引号
+        let cli: string[]
+        if (mcpTool === '--list-tools') {
+          cli = ['--list-tools']
+        } else {
+          const argsFile = join(rt.dir, '.last-args.json')
+          await writeFile(argsFile, JSON.stringify(mcpArgs), 'utf8')
+          cli = [mcpTool, '--args-file', argsFile]
+        }
+        const r = await runNode(nodeBin, rt.script, cli, {
+          cwd: rt.dir,
+          env: rt.env,
+          timeoutMs: 120_000,
+          signal: ctx.signal,
+          maxBytes: ctx.maxOutputBytes,
+        })
+        return outcomeOf(r, nodeBin)
       },
     })
   }

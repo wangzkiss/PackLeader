@@ -19,7 +19,7 @@ import { join, resolve } from 'node:path'
 import { existsSync } from 'node:fs'
 import { ApprovalBroker, type ApprovalRequest, type Approver } from './core/approval.ts'
 import { Checkpoints } from './core/checkpoint.ts'
-import { Agent, type Renderer } from './core/loop.ts'
+import { Agent, type PendingInsert, type Renderer } from './core/loop.ts'
 import { Policy } from './core/policy.ts'
 import { Session } from './core/session.ts'
 import { ingestFiles } from './core/attach.ts'
@@ -518,6 +518,7 @@ async function main(): Promise<void> {
     turnPerf: { t0: number; deltas: number; texts: number; firstMs: number } | null
     step: number
     liveTurn: LiveTurnSnapshot | null
+    insertQueue: PendingInsert[]
   }
 
   /** 每个正在运行的会话一份独立上下文：多个会话可以同时跑，互不串台、互不阻塞 */
@@ -775,6 +776,21 @@ async function main(): Promise<void> {
           output: out,
         })
       },
+      onUserInsert: (text, files) => {
+        if (run.liveTurn) {
+          const cur = run.liveTurn.steps[run.liveTurn.steps.length - 1]
+          if (cur) {
+            cur.interjections = cur.interjections ?? []
+            cur.interjections.push({ text, ...(files?.length ? { files } : {}), at: Date.now() })
+          }
+        }
+        emit({ type: 'user-insert', text, files: files ?? [] })
+        emit({
+          type: 'index',
+          historyCount: run.session.events.length,
+          questions: questionPositions(run.session),
+        })
+      },
     }
   }
 
@@ -803,6 +819,10 @@ async function main(): Promise<void> {
           `- archery：Archery 只读数据库查询已启用（地址 ${cfg.url || 'http://10.1.10.129'}）。` +
             '查生产库用它，不要用 shell 直连数据库；查陌生表先 desc 看注释再写 SQL；写操作走网页工单，不要尝试绕过。',
         )
+      } else if (def.id === 'dbx-mcp') {
+        lines.push(
+          '- dbx：DBX MCP 数据库连接已启用（内部开发/测试环境）。先 connections 确认连接名（eo-mysql-dev/eo-mysql-test 等），查陌生表先 describe；默认只读，写操作先征得用户同意再带 allowMutating=true；生产连接默认不碰。',
+        )
       } else if (def.id === 'eo-deploy') {
         lines.push(
           `- eo：EO 部署工具已启用（Jenkins ${cfg.jenkinsUrl || 'http://10.1.10.141:8080/'}）。` +
@@ -829,7 +849,13 @@ async function main(): Promise<void> {
 
   const buildAgent = async (
     forSession: Session = session,
-    overrides?: { memory?: MemoryStore; tools?: ReturnType<typeof createDefaultTools>; renderer?: Renderer; signal?: AbortSignal },
+    overrides?: {
+      memory?: MemoryStore
+      tools?: ReturnType<typeof createDefaultTools>
+      renderer?: Renderer
+      signal?: AbortSignal
+      insertQueue?: PendingInsert[]
+    },
   ): Promise<Agent> => {
     const sid = forSession.id
     const sessRoot = rootOf(forSession)
@@ -857,6 +883,7 @@ async function main(): Promise<void> {
       signal: overrides?.signal,
       // 关掉看图时，截图只给路径、不读 base64
       vision: opts.vision,
+      insertQueue: overrides?.insertQueue,
     })
   }
 
@@ -1055,6 +1082,7 @@ async function main(): Promise<void> {
       turnPerf: null,
       step: 0,
       liveTurn: null,
+      insertQueue: [],
     }
     activeRuns.set(sid, run)
     lagState.busy = true
@@ -1066,6 +1094,7 @@ async function main(): Promise<void> {
         tools: turnTools,
         renderer: turnRenderer,
         signal: runController.signal,
+        insertQueue: run.insertQueue,
       })
       run.agent = turnAgent
       try {
@@ -1180,40 +1209,68 @@ async function main(): Promise<void> {
       case 'task': {
         const text = String(cmd.text ?? '').trim()
         const paths = Array.isArray(cmd.files) ? (cmd.files as unknown[]).filter((x): x is string => typeof x === 'string') : []
-        // 关键：不能 await —— 否则执行期间读不到 stdin，approve/abort 与其他会话的 task 都进不来
+        const wantSid = typeof cmd.session === 'string' ? cmd.session.trim() : ''
+        // 关键：不能 await 整轮执行 —— 否则执行期间读不到 stdin，approve/abort 与其他会话的 task 都进不来
         if (text || paths.length) {
-          startTurn(session, text, paths)
+          let target = session
+          if (wantSid && wantSid !== session.id) {
+            const existing = activeRuns.get(wantSid)
+            if (existing) {
+              target = existing.session
+            } else {
+              try {
+                target = await Session.open(opts.dataDir, wantSid)
+                attachReadModel(target)
+              } catch {
+                send({ type: 'error', session: wantSid, message: `找不到目标会话：${wantSid}` })
+                break
+              }
+            }
+          }
+          startTurn(target, text, paths)
         }
         break
       }
-      // 插队：当前会话还在跑时，用户这句话直接落进当前会话；若当前会话没在跑，等同于正常发一轮
+      // 插队：当前会话还在跑时，将这句话排入本轮插话队列，由循环在步骤边界落盘（防止与在途 LLM/工具因果倒置）；
+      // 若目标会话没在跑，等同于在目标会话正常发一轮
       case 'insert': {
         const text = String(cmd.text ?? '').trim()
         const paths = Array.isArray(cmd.files) ? (cmd.files as unknown[]).filter((x): x is string => typeof x === 'string') : []
         if (!text && !paths.length) break
-        const active = activeRuns.get(session.id)
+        const wantSid = typeof cmd.session === 'string' ? cmd.session.trim() : ''
+        const targetId = wantSid || session.id
+        const active = activeRuns.get(targetId)
         if (active) {
-          // 附件照样先入库再追加：图片会被 deriveMessages 读成 base64，文本类内联，
+          // 附件照样先入库再排队：图片会被 deriveMessages 读成 base64，文本类内联，
           // 所以插话带图和带文件跟正常发一轮是同一套处理
           const target = active.session
           const p = await prepare(text, paths, target)
-          await target.append({ kind: 'user/message', text: p.text, ...(p.files?.length ? { files: p.files } : {}) })
           const display = text || p.text
-          if (active.liveTurn) {
-            const cur = active.liveTurn.steps[active.liveTurn.steps.length - 1]
-            if (cur) {
-              cur.interjections = cur.interjections ?? []
-              cur.interjections.push({ text: display, ...(p.files?.length ? { files: p.files } : {}), at: Date.now() })
+          active.insertQueue.push({
+            text: p.text,
+            displayText: display,
+            ...(p.files?.length ? { files: p.files } : {}),
+            at: Date.now(),
+          })
+          const n = p.files?.length ?? 0
+          send({
+            type: 'notice',
+            session: target.id,
+            text: n ? `已插话（带 ${n} 个附件）：当前步骤完成后模型立即看到` : '已插话：当前步骤完成后模型立即看到',
+          })
+        } else {
+          // 目标会话没在跑（即使别的会话在跑）就等同于在目标会话正常发一轮
+          let target = session
+          if (wantSid && wantSid !== session.id) {
+            try {
+              target = await Session.open(opts.dataDir, wantSid)
+              attachReadModel(target)
+            } catch {
+              send({ type: 'error', session: wantSid, message: `找不到目标会话：${wantSid}` })
+              break
             }
           }
-          send({ type: 'user-insert', session: target.id, text: display, files: p.files ?? [] })
-          const n = p.files?.length ?? 0
-          send({ type: 'notice', text: n ? `已插话（带 ${n} 个附件）：模型下一步就能看到` : '已插话：模型下一步就能看到' })
-          // 插话也是一条 user/message，索引里同样多一根白杠
-          send({ type: 'index', session: target.id, historyCount: target.events.length, questions: questionPositions(target) })
-        } else {
-          // 当前会话没在跑（即使别的会话在跑）就等同于在当前会话正常发一轮
-          startTurn(session, text, paths)
+          startTurn(target, text, paths)
         }
         break
       }

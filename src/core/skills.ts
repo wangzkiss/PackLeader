@@ -138,6 +138,22 @@ export const SKILL_DEFS: SkillDef[] = [
       { key: 'python', label: 'Python 路径（可选）', placeholder: '留空 = 自动探测（py -3 / python）' },
     ],
   },
+  {
+    id: 'dbx-mcp',
+    title: 'DBX MCP 数据库连接',
+    summary: '通过 @dbx-app/mcp-server 访问 DBX 配置的内部开发/测试数据库：列连接/库/表、查结构、执行查询、添加连接。',
+    tool: 'dbx',
+    files: ['SKILL.md', 'dbx_mcp_bridge.cjs'],
+    entry: 'dbx_mcp_bridge.cjs',
+    fields: [
+      { key: 'command', label: 'MCP 启动命令（可选）', placeholder: '留空 = dbx-mcp-server（npm 全局安装后可用）', defaultValue: 'dbx-mcp-server' },
+      { key: 'dataDir', label: 'DBX 数据目录（可选）', placeholder: '留空 = %APPDATA%\\com.dbx.app' },
+      { key: 'webUrl', label: 'DBX Web 地址（可选）', placeholder: '填了走 Web 模式，如 http://127.0.0.1:4567' },
+      { key: 'webPassword', label: 'DBX Web 密码（可选）', secret: true, placeholder: 'Web 模式用；本地模式留空' },
+      { key: 'scope', label: '连接作用域（可选）', placeholder: '留空 = all；可填连接名/ID 逗号分隔，只暴露这些' },
+      { key: 'node', label: 'Node 路径（可选）', placeholder: '留空 = PATH 上的 node' },
+    ],
+  },
 ]
 
 export const skillDefOf = (id: string): SkillDef | undefined => SKILL_DEFS.find((d) => d.id === id)
@@ -285,6 +301,12 @@ export async function skillRuntime(dataDir: string, def: SkillDef, st: SkillStat
     )
     env.ARCHERY_CONFIG = file
     // 配置文件常驻（脚本每次调用都读它），不算临时文件；权限靠数据目录本身
+  } else if (def.id === 'dbx-mcp') {
+    if (cfg.command) env.DBX_MCP_COMMAND = cfg.command
+    if (cfg.dataDir) env.DBX_DATA_DIR = cfg.dataDir
+    if (cfg.webUrl) env.DBX_WEB_URL = cfg.webUrl
+    if (cfg.webPassword) env.DBX_WEB_PASSWORD = cfg.webPassword
+    if (cfg.scope) env.DBX_SCOPE = cfg.scope
   } else if (def.id === 'eo-deploy') {
     env.JENKINS_URL = cfg.jenkinsUrl || 'http://10.1.10.141:8080/'
     if (cfg.jenkinsUser) env.JENKINS_USER = cfg.jenkinsUser

@@ -190,6 +190,21 @@ export interface Approval {
   tool: string
   reason: string
   detail?: string
+  /** 改动预览：写类工具才有。host 已把它裁好，这里只负责画 */
+  diff?: DiffPreview | null
+}
+
+export interface DiffPreview {
+  /** 已排好的 unified diff 文本（含 ---/+++ 头） */
+  text: string
+  added: number
+  removed: number
+  truncated: boolean
+  note?: string
+  /** 相对 workspace 的路径 */
+  path: string
+  /** true = 目标文件原本不存在（新建） */
+  created: boolean
 }
 
 export interface Question {

@@ -8,12 +8,15 @@
  */
 
 import type { Decision } from './types.ts'
+import type { DiffPreview } from './diff.ts'
 
 export interface ApprovalRequest {
   reqId: string
   tool: string
   reason: string
   detail?: string
+  /** 改动预览（写类工具才有）：审批卡上直接显示"这次改了哪几行" */
+  diff?: DiffPreview
 }
 
 export interface Approver {

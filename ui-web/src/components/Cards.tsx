@@ -1,5 +1,57 @@
 import { useState } from 'react'
-import type { Approval, Question } from '../types'
+import type { Approval, DiffPreview, Question } from '../types'
+
+/** 默认显示多少行 diff：够看清改了什么，又不让卡片把发送框顶走 */
+const DIFF_HEAD_LINES = 18
+
+const lineKind = (l: string): string => {
+  if (l.startsWith('@@')) return 'hunk'
+  if (l.startsWith('+')) return 'plus'
+  if (l.startsWith('-')) return 'minus'
+  return 'ctx'
+}
+
+/**
+ * 审批卡上的改动预览。
+ * 目的很具体：让人能看见"这一下到底改了哪几行"，而不是凭一个文件路径按允许。
+ */
+function DiffBlock({ d }: { d: DiffPreview }) {
+  const [open, setOpen] = useState(false)
+  // ---/+++ 头的信息已经在下面这行摘要里了，正文里再显示一遍只是噪声
+  const body = d.text.split('\n').filter((l) => l && !l.startsWith('---') && !l.startsWith('+++'))
+  const shown = open ? body : body.slice(0, DIFF_HEAD_LINES)
+  const rest = body.length - shown.length
+
+  return (
+    <div className="ap-diff">
+      <div className="ap-diff-head">
+        <span className={`ap-diff-tag${d.created ? ' new' : ''}`}>{d.created ? '新建' : '修改'}</span>
+        <code className="ap-diff-path" title={d.path}>
+          {d.path}
+        </code>
+        {d.added > 0 && <span className="ap-diff-add">+{d.added}</span>}
+        {d.removed > 0 && <span className="ap-diff-del">−{d.removed}</span>}
+        {d.note && <span className="ap-diff-note">{d.note}</span>}
+      </div>
+      {body.length > 0 ? (
+        <div className="ap-diff-body">
+          {shown.map((l, i) => (
+            <div key={`${i}-${l.slice(0, 12)}`} className={`ap-diff-line ${lineKind(l)}`}>
+              {l || ' '}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="ap-diff-empty">{d.note ?? '没有内容差异（只改了权限或时间戳类信息）'}</div>
+      )}
+      {rest > 0 && (
+        <button type="button" className="ap-diff-more" onClick={() => setOpen((v) => !v)}>
+          {open ? '收起' : `展开剩余 ${rest} 行`}
+        </button>
+      )}
+    </div>
+  )
+}
 
 export function ApprovalCard({
   a,
@@ -15,7 +67,7 @@ export function ApprovalCard({
         <code className="ask-tool">{a.tool}</code>
       </div>
       {a.reason && <div className="ask-reason">{a.reason}</div>}
-      {a.detail && <pre className="ask-detail">{a.detail}</pre>}
+      {a.diff ? <DiffBlock d={a.diff} /> : a.detail ? <pre className="ask-detail">{a.detail}</pre> : null}
       <div className="ask-actions">
         <button type="button" className="ok" onClick={() => onDecide('allowed-once')}>
           允许一次

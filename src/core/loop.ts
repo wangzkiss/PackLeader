@@ -17,9 +17,11 @@ import type { Policy } from './policy.ts'
 import { dangerOf } from './policy.ts'
 import type { Session } from './session.ts'
 import type { ToolRegistry } from './tools.ts'
+import type { Tool } from './tools.ts'
 import { buildFallbackSummary, compactMessages, renderTranscriptForSummary, selectCompactionBoundary } from './compact.ts'
 import { RepeatToolGuard, callSignature } from './guard.ts'
 import type { Attachment, Decision, LlmMessage, ToolCall, ToolResult } from './types.ts'
+import type { DiffPreview } from './diff.ts'
 import { detectVerifier, runVerifier, type VerifyResult } from './verify.ts'
 import { LlmError, type OpenAiClient } from '../llm/openai.ts'
 
@@ -479,11 +481,15 @@ export class Agent {
         autoApproved = broker.policy !== 'ask'
         await session.append({ kind: 'approval/asked', reqId, tool: tool.name, reason })
         this.pendingApproval = reqId
+        // 改动预览：让人在按「允许」之前看到具体改了哪几行，而不是只看到一个文件路径。
+        // 取不到（工具不支持 / 读盘失败 / 改动注定失败）就给 undefined，审批照常弹。
+        const preview = await this.previewFor(tool, call.args)
         decision = await broker.decide({
           reqId,
           tool: tool.name,
           reason,
           detail: danger ? `${danger.why}｜${cmdText.slice(0, 300)}` : targets[0] ?? JSON.stringify(call.args).slice(0, 300),
+          diff: preview ?? undefined,
         })
         this.pendingApproval = null
         // 「本会话都允许」：只对这同一个工具 + 同一个目标生效；工具级危险（技能修改类命令）不缓存
@@ -923,6 +929,19 @@ export class Agent {
    * 跑一次验证，并把结论决定成"继续修"还是"收尾"。
    * 只在真改过文件、且认得出测试入口时才动手。
    */
+  /**
+   * 改动预览：写类工具实现 previewOf 时给出一段 diff 文本。
+   * 任何异常都吞掉返回 null —— 生成预览失败不能把一次审批变成一次崩溃。
+   */
+  private async previewFor(tool: Tool, args: Record<string, unknown>): Promise<DiffPreview | null> {
+    if (!tool.previewOf) return null
+    try {
+      return await tool.previewOf(args)
+    } catch {
+      return null
+    }
+  }
+
   private async maybeVerify(
     turn: number,
     touched: Set<string>,

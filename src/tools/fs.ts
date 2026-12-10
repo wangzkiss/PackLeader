@@ -10,6 +10,7 @@ import { copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 
 import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import type { Tool } from '../core/tools.ts'
 import { needString, optNumber, optString } from '../core/tools.ts'
+import { unifiedDiff, type DiffPreview } from '../core/diff.ts'
 
 const SKIP_DIRS = new Set([
   'node_modules', '.git', 'dist', 'build', 'out', '.next', 'coverage',
@@ -340,6 +341,19 @@ export function createFsTools(root: string): Tool[] {
       const n = content.split('\n').length
       return { content: `已写入 ${rel(root, file)}（${Buffer.byteLength(body)} 字节，${n} 行）` }
     },
+    async previewOf(args) {
+      try {
+        const file = abs(String(args.path ?? ''))
+        const content = typeof args.content === 'string' ? args.content : String(args.content ?? '')
+        const body = needsBom(file) && !content.startsWith('\uFEFF') ? '\uFEFF' + content : content
+        const { before, exists } = await readBefore(file)
+        const path = rel(root, file)
+        // 新建文件时 diff 会是"整篇都是 +"，界面上会标成「新建」而不是"改了很多行"
+        return { ...unifiedDiff(before, body, { path }), path, created: !exists }
+      } catch {
+        return null
+      }
+    },
   }
 
   // 精确匹配多处时，把每一处的行号列出来
@@ -351,6 +365,128 @@ export function createFsTools(root: string): Tool[] {
       idx = text.indexOf(oldText, idx + 1)
     }
     return out
+  }
+
+  type EditPlan = { ok: true; next: string; count: number; aligned: boolean } | { ok: false; error: string }
+
+  /**
+   * 算出「这次 edit 会把文件改成什么样」，但不落盘。
+   * run() 与 previewOf() 必须共用它 —— 预览和真执行要是两套匹配逻辑，
+   * 审批卡上显示的位置迟早会和实际改的位置对不上。
+   */
+  function planEdit(text: string, oldText: string, newText: string, all: boolean): EditPlan {
+    const count = text.split(oldText).length - 1
+
+    if (count > 1 && !all) {
+      // old 带尾换行时，命中实际吃到「下一行行首」，相邻行要按这个跨度算
+      const span = oldText.endsWith('\n') ? oldText.split('\n').length - 1 : oldText.split('\n').length
+      return { ok: false, error: multiHitError(text, hitLines(text, oldText).map((line) => ({ line, span }))) }
+    }
+    if (count >= 1) {
+      const hit = all ? text.split(oldText).join(newText) : text.replace(oldText, newText)
+      return { ok: true, next: hit, count: all ? count : 1, aligned: false }
+    }
+
+    // 精确匹配没命中：模型抄 old 时差几个行尾空格、或者文件是 CRLF 而它给的是 LF，
+    // 这两类差异按行比对一下就绕过去了（缩进内容本身的差异不放过）。
+    const lines = text.split('\n')
+    const tail = (s: string) => s.replace(/[ \t\r]+$/, '')
+    const clip = (s: string) => (s.length > 120 ? `${s.slice(0, 120)}…` : s)
+    const commonPrefix = (a: string, b: string) => {
+      let i = 0
+      while (i < a.length && i < b.length && a[i] === b[i]) i++
+      return i
+    }
+    const want = oldText.replace(/\r\n/g, '\n').split('\n').map(tail)
+    const hits: number[] = []
+    for (let i = 0; i + want.length <= lines.length; i++) {
+      let ok = true
+      for (let j = 0; j < want.length; j++) {
+        if (tail(lines[i + j] ?? '') !== (want[j] ?? '')) {
+          ok = false
+          break
+        }
+      }
+      if (ok) hits.push(i)
+    }
+    if (hits.length === 0) {
+      // 只说「没找到」，模型只能把 old 整段重抄一遍，抄出来还是同样的错。
+      // 所以指出第一处对不上的位置：第几行、第几列，文件里是什么、它给的是什么。
+      const first = want[0] ?? ''
+      const at = lines.findIndex((l) => tail(l) === first)
+      let hint = ''
+      if (at >= 0) {
+        // 第一行对上了，往下逐行比，第一处不同就是它该改的地方
+        let j = 1
+        while (j < want.length && tail(lines[at + j] ?? '') === (want[j] ?? '')) j++
+        hint =
+          j < want.length
+            ? `；第 ${at + 1} 行开头一样，但 old 的第 ${j + 1} 行（文件第 ${at + j + 1} 行）对不上：` +
+              `文件里是 ${JSON.stringify(clip(tail(lines[at + j] ?? '')))}，old 里是 ${JSON.stringify(clip(want[j] ?? ''))}`
+            : `；第 ${at + 1} 行开头一样，但文件到第 ${lines.length} 行就结束了，old 还有 ${want.length - j} 行`
+      } else {
+        // 连第一行都不在：找公共前缀最长的那一行，说清从第几列开始岔开
+        let best = -1
+        let bestLen = 0
+        for (let i = 0; i < lines.length; i++) {
+          const n = commonPrefix(tail(lines[i] ?? ''), first)
+          if (n > bestLen) {
+            bestLen = n
+            best = i
+          }
+        }
+        if (best >= 0) {
+          const line = tail(lines[best] ?? '')
+          hint =
+            `；最接近的是第 ${best + 1} 行，从第 ${bestLen + 1} 列开始不一样：` +
+            `文件里是 ${JSON.stringify(clip(line.slice(bestLen)))}，old 里是 ${JSON.stringify(clip(first.slice(bestLen)))}`
+        }
+      }
+      return {
+        ok: false,
+        error: `没找到要替换的原文（前 80 字符：${JSON.stringify(oldText.slice(0, 80))}）${hint}`,
+      }
+    }
+    if (hits.length > 1 && !all) {
+      // want 是 old 按行切出来的，它的长度就是这次命中占的额外行数
+      return { ok: false, error: multiHitError(text, hits.map((i) => ({ line: i + 1, span: want.length }))) }
+    }
+
+    const crlf = text.includes('\r\n')
+    // 换行风格跟文件走：CRLF 文件里，插入的行除“正好顶到文件末尾的那一行”外都要带 \r
+    const buildInsert = (at: number) => {
+      const ins = newText.replace(/\r\n/g, '\n').split('\n')
+      if (crlf) {
+        const endsAtEof = at + want.length >= lines.length
+        for (let k = 0; k < ins.length; k++) {
+          if (k === ins.length - 1 && endsAtEof) continue
+          ins[k] = `${ins[k] ?? ''}\r`
+        }
+      }
+      return ins
+    }
+    let next: string
+    if (all) {
+      const out = lines.slice()
+      for (let h = hits.length - 1; h >= 0; h--) {
+        const at = hits[h] ?? 0
+        out.splice(at, want.length, ...buildInsert(at))
+      }
+      next = out.join('\n')
+    } else {
+      const at = hits[0] ?? 0
+      next = [...lines.slice(0, at), ...buildInsert(at), ...lines.slice(at + want.length)].join('\n')
+    }
+    return { ok: true, next, count: all ? hits.length : 1, aligned: true }
+  }
+
+  /** 读原文件；不存在算"新建"（返回 exists=false），其它错误交给调用方忽略 */
+  async function readBefore(file: string): Promise<{ before: string; exists: boolean }> {
+    try {
+      return { before: await readFile(file, 'utf8'), exists: true }
+    } catch {
+      return { before: '', exists: false }
+    }
   }
 
   const edit: Tool = {
@@ -373,115 +509,31 @@ export function createFsTools(root: string): Tool[] {
       const file = abs(needString(args, 'path'))
       const oldText = needString(args, 'old')
       const newText = typeof args.new === 'string' ? args.new : ''
-      const all = args.replace_all === true
       const text = await readFile(file, 'utf8')
-      const count = text.split(oldText).length - 1
-
-      if (count > 1 && !all) {
-        // old 带尾换行时，命中实际吃到「下一行行首」，相邻行要按这个跨度算
-        const span = oldText.endsWith('\n') ? oldText.split('\n').length - 1 : oldText.split('\n').length
-        throw new Error(multiHitError(text, hitLines(text, oldText).map((line) => ({ line, span }))))
-      }
-      if (count >= 1) {
-        const hit = all ? text.split(oldText).join(newText) : text.replace(oldText, newText)
-        await writeFile(file, hit, 'utf8')
-        dropReadCache(file)
-        return { content: `已修改 ${rel(root, file)}（替换 ${all ? count : 1} 处）` }
-      }
-
-      // 精确匹配没命中：模型抄 old 时差几个行尾空格、或者文件是 CRLF 而它给的是 LF，
-      // 这两类差异按行比对一下就绕过去了（缩进内容本身的差异不放过）。
-      const lines = text.split('\n')
-      const tail = (s: string) => s.replace(/[ \t\r]+$/, '')
-      const clip = (s: string) => (s.length > 120 ? `${s.slice(0, 120)}…` : s)
-      const commonPrefix = (a: string, b: string) => {
-        let i = 0
-        while (i < a.length && i < b.length && a[i] === b[i]) i++
-        return i
-      }
-      const want = oldText.replace(/\r\n/g, '\n').split('\n').map(tail)
-      const hits: number[] = []
-      for (let i = 0; i + want.length <= lines.length; i++) {
-        let ok = true
-        for (let j = 0; j < want.length; j++) {
-          if (tail(lines[i + j] ?? '') !== (want[j] ?? '')) {
-            ok = false
-            break
-          }
-        }
-        if (ok) hits.push(i)
-      }
-      if (hits.length === 0) {
-        // 只说「没找到」，模型只能把 old 整段重抄一遍，抄出来还是同样的错。
-        // 所以指出第一处对不上的位置：第几行、第几列，文件里是什么、它给的是什么。
-        const first = want[0] ?? ''
-        const at = lines.findIndex((l) => tail(l) === first)
-        let hint = ''
-        if (at >= 0) {
-          // 第一行对上了，往下逐行比，第一处不同就是它该改的地方
-          let j = 1
-          while (j < want.length && tail(lines[at + j] ?? '') === (want[j] ?? '')) j++
-          hint =
-            j < want.length
-              ? `；第 ${at + 1} 行开头一样，但 old 的第 ${j + 1} 行（文件第 ${at + j + 1} 行）对不上：` +
-                `文件里是 ${JSON.stringify(clip(tail(lines[at + j] ?? '')))}，old 里是 ${JSON.stringify(clip(want[j] ?? ''))}`
-              : `；第 ${at + 1} 行开头一样，但文件到第 ${lines.length} 行就结束了，old 还有 ${want.length - j} 行`
-        } else {
-          // 连第一行都不在：找公共前缀最长的那一行，说清从第几列开始岔开
-          let best = -1
-          let bestLen = 0
-          for (let i = 0; i < lines.length; i++) {
-            const n = commonPrefix(tail(lines[i] ?? ''), first)
-            if (n > bestLen) {
-              bestLen = n
-              best = i
-            }
-          }
-          if (best >= 0) {
-            const line = tail(lines[best] ?? '')
-            hint =
-              `；最接近的是第 ${best + 1} 行，从第 ${bestLen + 1} 列开始不一样：` +
-              `文件里是 ${JSON.stringify(clip(line.slice(bestLen)))}，old 里是 ${JSON.stringify(clip(first.slice(bestLen)))}`
-          }
-        }
-        throw new Error(
-          `没找到要替换的原文（前 80 字符：${JSON.stringify(oldText.slice(0, 80))}）${hint}`,
-        )
-      }
-      if (hits.length > 1 && !all) {
-        // want 是 old 按行切出来的，它的长度就是这次命中占的额外行数
-        throw new Error(multiHitError(text, hits.map((i) => ({ line: i + 1, span: want.length }))))
-      }
-
-      const crlf = text.includes('\r\n')
-      // 换行风格跟文件走：CRLF 文件里，插入的行除“正好顶到文件末尾的那一行”外都要带 \r
-      const buildInsert = (at: number) => {
-        const ins = newText.replace(/\r\n/g, '\n').split('\n')
-        if (crlf) {
-          const endsAtEof = at + want.length >= lines.length
-          for (let k = 0; k < ins.length; k++) {
-            if (k === ins.length - 1 && endsAtEof) continue
-            ins[k] = `${ins[k] ?? ''}\r`
-          }
-        }
-        return ins
-      }
-      let next: string
-      if (all) {
-        const out = lines.slice()
-        for (let h = hits.length - 1; h >= 0; h--) {
-          const at = hits[h] ?? 0
-          out.splice(at, want.length, ...buildInsert(at))
-        }
-        next = out.join('\n')
-      } else {
-        const at = hits[0] ?? 0
-        next = [...lines.slice(0, at), ...buildInsert(at), ...lines.slice(at + want.length)].join('\n')
-      }
-      await writeFile(file, next, 'utf8')
+      const plan = planEdit(text, oldText, newText, args.replace_all === true)
+      if (!plan.ok) throw new Error(plan.error)
+      await writeFile(file, plan.next, 'utf8')
       dropReadCache(file)
       return {
-        content: `已修改 ${rel(root, file)}（替换 ${all ? hits.length : 1} 处；行尾/换行差异已自动对齐）`,
+        content: `已修改 ${rel(root, file)}（替换 ${plan.count} 处${plan.aligned ? '；行尾/换行差异已自动对齐' : ''}）`,
+      }
+    },
+    async previewOf(args) {
+      try {
+        const file = abs(String(args.path ?? ''))
+        const oldText = typeof args.old === 'string' ? args.old : ''
+        if (!oldText) return null
+        // edit 要求文件已存在：读不到就别假装有预览，真正的错误由 run 给出
+        const { before, exists } = await readBefore(file)
+        if (!exists) return null
+        const plan = planEdit(before, oldText, typeof args.new === 'string' ? args.new : '', args.replace_all === true)
+        // 注定失败（多处命中 / 没找到原文）时不给 diff，审批卡退回只显示路径，
+        // 否则会让人以为「这次能改成」，按了允许却拿到一条错误
+        if (!plan.ok) return null
+        const path = rel(root, file)
+        return { ...unifiedDiff(before, plan.next, { path }), path, created: false }
+      } catch {
+        return null
       }
     },
   }

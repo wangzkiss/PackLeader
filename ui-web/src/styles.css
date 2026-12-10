@@ -3455,6 +3455,127 @@ pre,
   word-break: break-all;
 }
 
+/* ---- 审批卡里的改动预览 ---- */
+
+.ap-diff {
+  margin: 0 0 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(0, 0, 0, 0.3);
+  overflow: hidden;
+}
+
+.ap-diff-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 11.5px;
+}
+
+.ap-diff-tag {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  color: #fcd34d;
+  font-size: 10.5px;
+  font-weight: 600;
+  flex: none;
+}
+
+.ap-diff-tag.new {
+  background: rgba(52, 211, 153, 0.14);
+  border-color: rgba(52, 211, 153, 0.3);
+  color: #6ee7b7;
+}
+
+.ap-diff-path {
+  color: #e2e8f0;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ap-diff-add {
+  color: #6ee7b7;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 11.5px;
+  flex: none;
+}
+
+.ap-diff-del {
+  color: #fca5a5;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 11.5px;
+  flex: none;
+}
+
+.ap-diff-note {
+  color: var(--faint);
+  font-size: 10.5px;
+  flex: none;
+}
+
+.ap-diff-body {
+  max-height: 260px;
+  overflow: auto;
+  padding: 6px 0;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.ap-diff-line {
+  padding: 0 10px;
+  white-space: pre;
+  color: #9aa4b2;
+}
+
+/* 行首的 +/- 用整行底色区分，扫一眼就知道是加还是删 */
+.ap-diff-line.plus {
+  background: rgba(52, 211, 153, 0.09);
+  color: #a7f3d0;
+}
+
+.ap-diff-line.minus {
+  background: rgba(248, 113, 113, 0.09);
+  color: #fecaca;
+}
+
+.ap-diff-line.hunk {
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.07);
+}
+
+.ap-diff-empty {
+  padding: 9px 10px;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+.ap-diff-more {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.03);
+  color: #93c5fd;
+  font-size: 11px;
+  text-align: center;
+  transition: background 0.14s ease;
+}
+
+.ap-diff-more:hover {
+  background: rgba(59, 130, 246, 0.12);
+}
+
 .ask-options {
   display: flex;
   flex-direction: column;

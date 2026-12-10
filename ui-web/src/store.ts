@@ -642,7 +642,16 @@ const applyEvent = (s: State, e: HostEvent): State => {
       }
     }
     case 'approval':
-      return { ...next, approval: { reqId: String(e.reqId ?? ''), tool: String(e.tool ?? ''), reason: String(e.reason ?? ''), detail: String(e.detail ?? '') } }
+      return {
+        ...next,
+        approval: {
+          reqId: String(e.reqId ?? ''),
+          tool: String(e.tool ?? ''),
+          reason: String(e.reason ?? ''),
+          detail: String(e.detail ?? ''),
+          diff: (e.diff as Approval['diff']) ?? null,
+        },
+      }
     case 'question':
       return {
         ...next,

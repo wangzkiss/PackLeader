@@ -237,6 +237,9 @@ class HostApprover {
       tool: req.tool,
       reason: req.reason,
       detail: req.detail ?? '',
+      // diff 只走实时通道，不进 session.jsonl：会话日志里存这份等于把每个文件的
+      // 完整改动再写一遍，回放时也用不上（历史轮次看得到实际写好的文件）
+      diff: req.diff ?? null,
     }
     send(payload)
     return new Promise<Decision>((resolve) => this.pending.set(req.reqId, { sessionId, payload, resolve }))

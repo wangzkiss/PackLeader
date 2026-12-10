@@ -6,6 +6,7 @@
  */
 
 import type { ImageRef, Permission, ToolResult, ToolSchema } from './types.ts'
+import type { DiffPreview } from './diff.ts'
 
 /** 向用户提问：question + 2-4 个选项；返回选中的那一项，没作答返回 null */
 export interface AskRequest {
@@ -55,6 +56,11 @@ export interface Tool {
    * 调用不再弹审批卡，直接放行（审计照常记录，标 auto）。
    */
   trusted?: boolean
+  /**
+   * 改动预览（可选）：写类工具实现它，审批卡上就能显示"这次到底改了哪几行"。
+   * 约定：只读盘算一遍，绝不落盘；失败返回 null（审批照常进行，只是没 diff 可看）。
+   */
+  previewOf?: (args: Record<string, unknown>) => Promise<DiffPreview | null>
   run(ctx: ToolContext, args: Record<string, unknown>): Promise<ToolOutcome>
 }
 

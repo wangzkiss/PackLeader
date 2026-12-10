@@ -161,3 +161,82 @@ test('readmodel: FTS5 全文搜索与 Session.fork 分叉', async () => {
   assert.equal(db.turns(s1.id).length, 2, '原会话仍完整保留 2 轮')
   db.close()
 })
+
+test('readmodel: 分段交错投影保留中间结论、插话与过程组，并支持全文搜索中间结论', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-readmodel-seg-'))
+  const db = ReadModel.open(dataDir)
+  assert.ok(db)
+  const s = await Session.create(dataDir, meta(dataDir))
+  s.onAppend = (e) => db.onEvent(s, e)
+
+  await s.append({ kind: 'turn/start', turn: 1 })
+  await s.append({ kind: 'user/message', text: '排查登录 502' })
+  await s.append({ kind: 'step/start', turn: 1, step: 1 })
+  await s.append({
+    kind: 'assistant/message',
+    text: '第一阶段结论：auth.ts 缺少并发锁',
+    reasoning: '先读一下 auth.ts',
+    toolCalls: [{ id: 'c1', name: 'read', args: { path: 'src/auth.ts' } }],
+    ms: 1200,
+    finish: 'tool_calls',
+  })
+  await s.append({ kind: 'tool/call', turn: 1, step: 1, call: { id: 'c1', name: 'read', args: { path: 'src/auth.ts' } } })
+  await s.append({ kind: 'tool/result', callId: 'c1', name: 'read', ok: true, content: 'code', ms: 15 })
+  await s.append({ kind: 'step/start', turn: 1, step: 2 })
+  await s.append({
+    kind: 'assistant/message',
+    text: '',
+    reasoning: '继续 grep 调用方',
+    toolCalls: [{ id: 'c2', name: 'grep', args: { pattern: 'refreshToken' } }],
+    ms: 800,
+    finish: 'tool_calls',
+  })
+  await s.append({ kind: 'tool/call', turn: 1, step: 2, call: { id: 'c2', name: 'grep', args: { pattern: 'refreshToken' } } })
+  await s.append({ kind: 'tool/result', callId: 'c2', name: 'grep', ok: true, content: 'hit', ms: 20 })
+  await s.append({ kind: 'user/message', text: '顺便看下网关重试配置' })
+  await s.append({ kind: 'step/start', turn: 1, step: 3 })
+  await s.append({
+    kind: 'assistant/message',
+    text: '最终修复完成：已加锁并验证通过',
+    reasoning: '整理最终结论',
+    toolCalls: [],
+    ms: 500,
+    finish: 'stop',
+  })
+  await s.append({ kind: 'verify/end', turn: 1, round: 1, label: 'npm test', ok: true, exitCode: 0, ms: 900, output: 'ok', timedOut: false })
+  await s.append({ kind: 'turn/end', turn: 1, reason: 'done' })
+
+  const turns = db.turns(s.id)
+  assert.equal(turns.length, 1)
+  const segs = turns[0]!.segments ?? []
+  // 预期顺序：process(思考1) -> text(第一阶段结论) -> process(c1 + 思考2 + c2) -> interjection(插话) -> process(思考3) -> text(最终结论, isFinal) -> process(verify)
+  assert.deepEqual(
+    segs.map((x) => x.kind),
+    ['process', 'text', 'process', 'interjection', 'process', 'text', 'process'],
+  )
+  const stage = segs[1]!
+  assert.equal(stage.kind, 'text')
+  assert.equal(stage.text, '第一阶段结论：auth.ts 缺少并发锁')
+  assert.ok(!stage.isFinal, '中间阶段结论不应标为 isFinal')
+
+  const midProc = segs[2]!
+  assert.equal(midProc.kind, 'process')
+  assert.equal(midProc.toolCount, 2, '相邻两步工具应聚合到同一个过程组且不重复计数')
+  assert.equal(midProc.thoughtCount, 1)
+
+  const inj = segs[3]!
+  assert.equal(inj.kind, 'interjection')
+  assert.equal(inj.text, '顺便看下网关重试配置')
+
+  const finalSeg = segs[5]!
+  assert.equal(finalSeg.kind, 'text')
+  assert.equal(finalSeg.isFinal, true)
+
+  // 搜索中间结论关键词（而非 finalText）也要命中
+  const hits = db.searchSessions('缺少并发锁')
+  assert.equal(hits.length, 1)
+  assert.equal(hits[0]!.id, s.id)
+  assert.match(hits[0]!.snippet, /缺少并发锁/)
+
+  db.close()
+})

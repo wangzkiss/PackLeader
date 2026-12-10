@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS turns (
   tools_json TEXT NOT NULL DEFAULT '[]',
   todo_json TEXT NOT NULL DEFAULT '[]',
   user_files_json TEXT NOT NULL DEFAULT '[]',
+  segments_json TEXT NOT NULL DEFAULT '[]',
   PRIMARY KEY (session_id, turn)
 );
 CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id, seq);
@@ -58,6 +59,37 @@ export interface TodoItem {
   text: string
   done: boolean
 }
+
+export type TurnSegment =
+  | {
+      kind: 'process'
+      id: string
+      startStep: number
+      endStep: number
+      thoughtCount: number
+      thoughtChars: number
+      thoughtMs: number
+      thoughtPreview: string
+      toolCount: number
+      toolMs: number
+      toolFailed: number
+      toolNames: Array<{ name: string; count: number }>
+      verifies?: Array<{ round: number; label: string; ok: boolean; ms?: number }>
+    }
+  | {
+      kind: 'text'
+      id: string
+      step: number
+      text: string
+      isFinal?: boolean
+    }
+  | {
+      kind: 'interjection'
+      id: string
+      step: number
+      text: string
+      files?: Array<{ name: string; path: string; bytes?: number }>
+    }
 
 export interface TurnSummary {
   turn: number
@@ -74,6 +106,7 @@ export interface TurnSummary {
   toolCount: number
   tools: Array<{ id?: string; name: string; ok?: boolean; ms?: number }>
   todo: TodoItem[]
+  segments?: TurnSegment[]
 }
 
 export interface SessionRow {
@@ -129,43 +162,195 @@ const parseTodo = (content: string): TodoItem[] => {
   return out
 }
 
+const previewLine = (s: string, max = 120): string => {
+  const flat = s.replace(/\s+/g, ' ').trim()
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
+}
+
 const summaryOf = (events: SessionEvent[], span: TurnSpan): TurnSummary => {
   let userText = ''
+  let seenInitialUser = false
   let userFiles: Array<{ name: string; path: string; bytes?: number }> = []
   let finalText = ''
   let status = 'running'
   let startedAt = 0
   let endedAt = 0
   let steps = 0
+  let stepNo = 1
   const tools: TurnSummary['tools'] = []
   let todo: TodoItem[] = []
+
+  // 先索引本轮 tool/result，避免工具调用与结果分离导致计数/状态不对齐
+  const resultsById = new Map<string, { name: string; ok: boolean; ms: number }>()
   for (let i = span.from; i < span.to; i++) {
     const e = events[i]!
-    if (e.kind === 'turn/start') startedAt = e.at
-    else if (e.kind === 'user/message') {
-      // 只认这一轮最初的用户提问：自动验证回灌（[自动验证]）和中途插话不能覆盖掉原问题
-      if (!userText && !e.text.startsWith('[自动验证]')) {
-        userText = clip(e.text, 2000)
-        if (Array.isArray(e.files) && e.files.length) {
-          userFiles = e.files.map((f) => ({ name: f.name, path: f.path, ...(typeof f.bytes === 'number' ? { bytes: f.bytes } : {}) }))
-        }
+    if (e.kind === 'tool/result') {
+      resultsById.set(e.callId, { name: e.name, ok: e.ok, ms: e.ms })
+    }
+  }
+
+  type RawTextSegment = Extract<TurnSegment, { kind: 'text' }> & { _hadTools?: boolean }
+  const segments: Array<TurnSegment | RawTextSegment> = []
+  let segSeq = 0
+
+  interface ProcAcc {
+    startStep: number
+    endStep: number
+    thoughtCount: number
+    thoughtChars: number
+    thoughtMs: number
+    thoughtPreview: string
+    toolCount: number
+    toolMs: number
+    toolFailed: number
+    counts: Map<string, number>
+    verifies: Array<{ round: number; label: string; ok: boolean; ms?: number }>
+  }
+  let proc: ProcAcc | null = null
+  const ensureProc = (): ProcAcc => {
+    if (!proc) {
+      proc = {
+        startStep: stepNo,
+        endStep: stepNo,
+        thoughtCount: 0,
+        thoughtChars: 0,
+        thoughtMs: 0,
+        thoughtPreview: '',
+        toolCount: 0,
+        toolMs: 0,
+        toolFailed: 0,
+        counts: new Map(),
+        verifies: [],
       }
+    } else if (stepNo > proc.endStep) {
+      proc.endStep = stepNo
     }
-    else if (e.kind === 'assistant/message') {
-      if (e.text.trim()) finalText = clip(e.text, 20000)
+    return proc
+  }
+  const flushProc = (): void => {
+    if (!proc) return
+    if (proc.thoughtCount > 0 || proc.toolCount > 0 || proc.verifies.length > 0) {
+      const toolNames = [...proc.counts.entries()]
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+      segments.push({
+        kind: 'process',
+        id: `p-${segSeq++}`,
+        startStep: proc.startStep,
+        endStep: proc.endStep,
+        thoughtCount: proc.thoughtCount,
+        thoughtChars: proc.thoughtChars,
+        thoughtMs: proc.thoughtMs,
+        thoughtPreview: proc.thoughtPreview,
+        toolCount: proc.toolCount,
+        toolMs: proc.toolMs,
+        toolFailed: proc.toolFailed,
+        toolNames,
+        ...(proc.verifies.length ? { verifies: proc.verifies } : {}),
+      })
     }
-    else if (e.kind === 'step/start') steps++
-    else if (e.kind === 'tool/result') {
+    proc = null
+  }
+
+  const seenCallIds = new Set<string>()
+  const addProcTool = (name: string, ok: boolean | undefined, ms: number): void => {
+    const p = ensureProc()
+    p.toolCount++
+    p.toolMs += Math.max(0, ms)
+    if (ok === false) p.toolFailed++
+    p.counts.set(name, (p.counts.get(name) ?? 0) + 1)
+  }
+
+  for (let i = span.from; i < span.to; i++) {
+    const e = events[i]!
+    if (e.kind === 'turn/start') {
+      startedAt = e.at
+    } else if (e.kind === 'step/start') {
+      steps++
+      stepNo = e.step
+    } else if (e.kind === 'user/message') {
+      // 自动验证回灌不作为用户气泡/插话展示
+      if (e.text.startsWith('[自动验证]')) continue
+      const mappedFiles =
+        Array.isArray(e.files) && e.files.length
+          ? e.files.map((f) => ({ name: f.name, path: f.path, ...(typeof f.bytes === 'number' ? { bytes: f.bytes } : {}) }))
+          : undefined
+      if (!seenInitialUser) {
+        seenInitialUser = true
+        userText = clip(e.text, 2000)
+        if (mappedFiles) userFiles = mappedFiles
+      } else if (e.text.trim() || mappedFiles?.length) {
+        flushProc()
+        segments.push({
+          kind: 'interjection',
+          id: `u-${segSeq++}`,
+          step: stepNo,
+          text: clip(e.text, 2000),
+          ...(mappedFiles ? { files: mappedFiles } : {}),
+        })
+      }
+    } else if (e.kind === 'assistant/message') {
+      const reasoning = e.reasoning.trim()
+      if (reasoning) {
+        const p = ensureProc()
+        p.thoughtCount++
+        p.thoughtChars += reasoning.length
+        p.thoughtMs += Math.max(0, Number(e.ms ?? 0))
+        p.thoughtPreview = previewLine(reasoning, 120)
+      }
+      if (e.text.trim()) {
+        const clipped = clip(e.text, 20000)
+        finalText = clipped
+        flushProc()
+        segments.push({
+          kind: 'text',
+          id: `t-${segSeq++}`,
+          step: stepNo,
+          text: clipped,
+          _hadTools: Array.isArray(e.toolCalls) && e.toolCalls.length > 0,
+        })
+      }
+    } else if (e.kind === 'tool/call') {
+      const callId = e.call.id
+      if (!seenCallIds.has(callId)) {
+        seenCallIds.add(callId)
+        const res = resultsById.get(callId)
+        addProcTool(e.call.name, res?.ok, res?.ms ?? 0)
+      }
+    } else if (e.kind === 'tool/result') {
       tools.push({ id: e.callId, name: e.name, ok: e.ok, ms: e.ms })
+      if (!seenCallIds.has(e.callId)) {
+        seenCallIds.add(e.callId)
+        addProcTool(e.name, e.ok, e.ms)
+      }
       if (e.name === 'todo_write' && e.ok) {
         const parsed = parseTodo(String(e.content ?? ''))
         if (parsed.length) todo = parsed
       }
+    } else if (e.kind === 'verify/end') {
+      const p = ensureProc()
+      p.verifies.push({ round: e.round, label: e.label, ok: e.ok, ms: e.ms })
     } else if (e.kind === 'turn/end') {
       status = e.reason
       endedAt = e.at
     }
   }
+  flushProc()
+
+  // 标记最终结论：最后一条没有附带 toolCalls 的正文即本轮最终收尾结论
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = segments[i]!
+    if (seg.kind === 'text') {
+      if (!(seg as RawTextSegment)._hadTools) seg.isFinal = true
+      break
+    }
+  }
+  const cleanSegments: TurnSegment[] = segments.map((seg) => {
+    if (seg.kind !== 'text') return seg
+    const { _hadTools: _ignored, ...rest } = seg as RawTextSegment
+    return rest
+  })
+
   return {
     turn: span.turn,
     startSeq: events[span.from]?.seq ?? 0,
@@ -181,6 +366,7 @@ const summaryOf = (events: SessionEvent[], span: TurnSpan): TurnSummary => {
     toolCount: tools.length,
     tools,
     todo,
+    segments: cleanSegments,
   }
 }
 
@@ -195,6 +381,7 @@ export class ReadModel {
     // 老库补列：投影随时可重建，这里只做最小升级
     try { db.exec("ALTER TABLE turns ADD COLUMN todo_json TEXT NOT NULL DEFAULT '[]'") } catch { /* 已经是新表 */ }
     try { db.exec("ALTER TABLE turns ADD COLUMN user_files_json TEXT NOT NULL DEFAULT '[]'") } catch { /* 已经是新表 */ }
+    try { db.exec("ALTER TABLE turns ADD COLUMN segments_json TEXT NOT NULL DEFAULT '[]'") } catch { /* 已经是新表 */ }
     // 全文检索表（FTS5 trigram 支持中英文子串）；老库升级时自动从 turns 回填
     let ftsOk = false
     try {
@@ -326,23 +513,29 @@ export class ReadModel {
     try {
       this.stmt(
         `INSERT INTO turns(session_id, turn, start_seq, end_seq, status, user_text, final_text,
-                           started_at, ended_at, ms, steps, tool_count, tools_json, todo_json, user_files_json)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                           started_at, ended_at, ms, steps, tool_count, tools_json, todo_json, user_files_json, segments_json)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(session_id, turn) DO UPDATE SET
            start_seq=excluded.start_seq, end_seq=excluded.end_seq, status=excluded.status,
            user_text=excluded.user_text, final_text=excluded.final_text,
            started_at=excluded.started_at, ended_at=excluded.ended_at, ms=excluded.ms,
            steps=excluded.steps, tool_count=excluded.tool_count, tools_json=excluded.tools_json,
-           todo_json=excluded.todo_json, user_files_json=excluded.user_files_json`,
+           todo_json=excluded.todo_json, user_files_json=excluded.user_files_json, segments_json=excluded.segments_json`,
       ).run(
         sessionId, t.turn, t.startSeq, t.endSeq, t.status, t.userText, t.finalText,
         t.startedAt, t.endedAt, t.ms, t.steps, t.toolCount, JSON.stringify(t.tools), JSON.stringify(t.todo),
-        JSON.stringify(t.files ?? []),
+        JSON.stringify(t.files ?? []), JSON.stringify(t.segments ?? []),
       )
       if (this.hasFts) {
+        // FTS 索引合并所有阶段结论与中途插话，让侧边栏搜索能搜到中间结论
+        const segTexts = (t.segments ?? [])
+          .filter((seg): seg is Extract<TurnSegment, { kind: 'text' | 'interjection' }> => seg.kind === 'text' || seg.kind === 'interjection')
+          .map((seg) => seg.text.trim())
+          .filter(Boolean)
+        const searchable = clip(segTexts.length ? segTexts.join('\n\n') : t.finalText, 40000)
         this.stmt('DELETE FROM turns_fts WHERE session_id=? AND turn=?').run(sessionId, t.turn)
         this.stmt('INSERT INTO turns_fts(session_id, turn, user_text, final_text) VALUES(?, ?, ?, ?)').run(
-          sessionId, t.turn, t.userText, t.finalText,
+          sessionId, t.turn, t.userText, searchable,
         )
       }
     } catch {
@@ -373,18 +566,23 @@ export class ReadModel {
           if (span) touched.add(span.turn)
         }
       }
-      // 防止未收尾轮次（onEvent 写入了 events 但未触发 turn/end）在 turns 表里缺行或 end_seq 过期
+      // 防止未收尾轮次（onEvent 写入了 events 但未触发 turn/end）在 turns 表里缺行、end_seq 过期，或老库缺少 segments_json
       if (spans.length) {
-        const existing = new Map<number, number>()
-        const rows = this.stmt('SELECT turn, end_seq FROM turns WHERE session_id=?').all(session.id) as Array<{
+        const existing = new Map<number, { endSeq: number; segJson: string }>()
+        const rows = this.stmt('SELECT turn, end_seq, segments_json FROM turns WHERE session_id=?').all(session.id) as Array<{
           turn: number
           end_seq: number
+          segments_json: string
         }>
-        for (const r of rows) existing.set(Number(r.turn), Number(r.end_seq))
+        for (const r of rows) existing.set(Number(r.turn), { endSeq: Number(r.end_seq), segJson: String(r.segments_json ?? '[]') })
         for (const s of spans) {
           const endSeq = session.events[s.to - 1]?.seq ?? 0
-          const dbEnd = existing.get(s.turn)
-          if (dbEnd === undefined || dbEnd < endSeq) touched.add(s.turn)
+          const dbRow = existing.get(s.turn)
+          const needsBackfill =
+            dbRow !== undefined &&
+            dbRow.segJson === '[]' &&
+            session.events.slice(s.from, s.to).some((ev) => ev.kind === 'assistant/message' || ev.kind === 'tool/result')
+          if (dbRow === undefined || dbRow.endSeq < endSeq || needsBackfill) touched.add(s.turn)
         }
       }
       if (!fresh.length && !touched.size) {
@@ -422,10 +620,11 @@ export class ReadModel {
     try {
       return (this.stmt(
         `SELECT turn, start_seq, end_seq, status, user_text, final_text, started_at, ended_at,
-                ms, steps, tool_count, tools_json, todo_json, user_files_json
+                ms, steps, tool_count, tools_json, todo_json, user_files_json, segments_json
          FROM turns WHERE session_id=? ORDER BY turn`,
       ).all(sessionId) as Array<Record<string, unknown>>).map((r) => {
         const files = JSON.parse(String(r.user_files_json ?? '[]')) as NonNullable<TurnSummary['files']>
+        const segments = JSON.parse(String(r.segments_json ?? '[]')) as TurnSegment[]
         return {
           turn: Number(r.turn),
           startSeq: Number(r.start_seq),
@@ -441,6 +640,7 @@ export class ReadModel {
           toolCount: Number(r.tool_count ?? 0),
           tools: JSON.parse(String(r.tools_json ?? '[]')) as TurnSummary['tools'],
           todo: JSON.parse(String(r.todo_json ?? '[]')) as TodoItem[],
+          ...(segments.length ? { segments } : {}),
         }
       })
     } catch {
@@ -524,17 +724,29 @@ export class ReadModel {
       if (!turnRows.length) {
         turnRows = this.stmt(
           `SELECT s.id, s.title, s.group_name, s.updated_at, s.turns,
-                  t.turn, t.user_text, t.final_text
+                  t.turn, t.user_text, t.final_text, t.segments_json
            FROM turns t
            JOIN sessions s ON s.id = t.session_id
-           WHERE s.visible != 0 AND (t.user_text LIKE ? OR t.final_text LIKE ?)
+           WHERE s.visible != 0 AND (t.user_text LIKE ? OR t.final_text LIKE ? OR t.segments_json LIKE ?)
            ORDER BY s.updated_at DESC, t.turn DESC
            LIMIT ?`,
-        ).all(like, like, limit * 3) as Array<Record<string, unknown>>
+        ).all(like, like, like, limit * 3) as Array<Record<string, unknown>>
       }
       for (const r of turnRows) {
         const id = String(r.id)
-        const snippet = makeSnippet(String(r.user_text ?? ''), String(r.final_text ?? ''))
+        let extraText = String(r.final_text ?? '')
+        if (!extraText.toLowerCase().includes(lower) && typeof r.segments_json === 'string' && r.segments_json.length > 2) {
+          try {
+            const segs = JSON.parse(r.segments_json) as TurnSegment[]
+            const hitSeg = segs.find(
+              (seg) => (seg.kind === 'text' || seg.kind === 'interjection') && seg.text.toLowerCase().includes(lower),
+            )
+            if (hitSeg && (hitSeg.kind === 'text' || hitSeg.kind === 'interjection')) extraText = hitSeg.text
+          } catch {
+            /* ignore */
+          }
+        }
+        const snippet = makeSnippet(String(r.user_text ?? ''), extraText)
         const matchedTurn = Number(r.turn)
         const existing = bySession.get(id)
         if (!existing) {

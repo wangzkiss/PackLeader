@@ -1,9 +1,8 @@
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
+import { buildLiveTimeline } from '../timeline'
 import type { LiveTurn } from '../types'
-import { Markdown } from './Markdown'
-import { ThinkingBar } from './ThinkingBar'
-import { ToolList } from './ToolGroup'
 import { TodoCard } from './TodoCard'
+import { TurnTimelineFlow } from './TurnTimelineFlow'
 
 const mmss = (ms: number): string => {
   const s = Math.max(0, Math.floor(ms / 1000))
@@ -33,12 +32,19 @@ function LiveTurnCardView({
   onPreview?: (path: string) => void
 }) {
   const [now, setNow] = useState(Date.now())
-  const [open, setOpen] = useState(true)
+  const [openMap, setOpenMap] = useState<Record<string, boolean>>({})
+
   useEffect(() => {
     if (live.status !== 'running') return
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [live.status])
+
+  const model = useMemo(() => buildLiveTimeline(live), [live])
+  const processBlocks = useMemo(
+    () => model.blocks.filter((b) => b.kind === 'process'),
+    [model.blocks],
+  )
 
   const runningTool = [...live.tools].reverse().find((t) => t.status === 'run')
   const elapsed = live.status === 'running' ? Math.max(0, now - live.startedAt) : live.ms
@@ -53,28 +59,41 @@ function LiveTurnCardView({
   const sum = [...counts.entries()].map(([n, c]) => `${n} ×${c}`).join(' · ')
   const steps = Math.max(1, live.step || 1)
   const running = live.status === 'running'
+  const lastStep = live.steps[live.steps.length - 1]
+  const liveVerb = running
+    ? runningTool
+      ? `执行 ${runningTool.name}`
+      : lastStep?.text && !lastStep.textDone
+        ? '输出中'
+        : lastStep?.reasoning
+          ? '思考中'
+          : '进行中'
+    : statusText[live.status] ?? live.status
+
   const left = live.todo.filter((i) => !i.done).length
   const tail = !running && live.todo.length
     ? left > 0
       ? { text: `本轮结束·还剩 ${left} 项未完成`, color: '#F0B860' }
       : { text: '本轮结束·全部完成', color: '#4ADE80' }
     : undefined
-  const liveHint = runningTool
-    ? `${runningTool.name}${runningTool.summary ? ` ${runningTool.summary}` : ''}`
-    : live.reasoning
-      ? live.reasoning.replace(/\s+/g, ' ').trim().slice(-46)
-      : ''
-  const lastStep = live.steps[live.steps.length - 1]
-  const finalText = running
-    ? lastStep && lastStep.tools.length === 0
-      ? lastStep.text
-      : ''
-    : lastStep?.text || live.text
-  const mergedReasoning = live.steps
-    .map((s) => s.reasoning.trim())
-    .filter(Boolean)
-    .join('\n\n') || live.reasoning
-  const hasTrace = Boolean(mergedReasoning || live.tools.length > 0 || live.verifies.length > 0)
+
+  const allProcessOpen =
+    processBlocks.length > 0 &&
+    processBlocks.every((b) => openMap[b.id] ?? Boolean(b.kind === 'process' && b.active))
+
+  const toggleAll = () => {
+    if (!processBlocks.length) return
+    const nextOpen = !allProcessOpen
+    const next: Record<string, boolean> = {}
+    for (const b of processBlocks) next[b.id] = nextOpen
+    setOpenMap(next)
+  }
+
+  const toggleBlock = (id: string) => {
+    const blk = processBlocks.find((b) => b.id === id)
+    const cur = openMap[id] ?? Boolean(blk?.kind === 'process' && blk.active)
+    setOpenMap((prev) => ({ ...prev, [id]: !cur }))
+  }
 
   return (
     <div className={`turn live ${live.status}`}>
@@ -94,40 +113,34 @@ function LiveTurnCardView({
           </div>
         </div>
       )}
-      <button className="turn-head" onClick={() => setOpen((v) => !v)}>
+      <button className={`turn-head${processBlocks.length ? '' : ' static'}`} onClick={toggleAll}>
         <span className="turn-status-line">
           <span className={`turn-dot ${running ? 'running' : live.status}`} />
-          <span className="turn-verb">{statusText[live.status] ?? live.status}</span>
+          <span className="turn-verb">{liveVerb}</span>
           <span className="turn-clock">{mmss(elapsed)}</span>
         </span>
         <span className="turn-sum-line">
           <span className="turn-sum-left">
-            {hasTrace ? (open ? '▾ ' : '▸ ') : ''}
+            {processBlocks.length > 0 ? (allProcessOpen ? '▾ ' : '▸ ') : ''}
             {live.tools.length} 次工具调用
             {totalMs > 0 ? ` · 共 ${(totalMs / 1000).toFixed(1)}s` : ''} · {steps} 步
+            {model.stageCount > 0 ? ` · ${model.stageCount} 条阶段结论` : ''}
           </span>
           <span className="turn-sum-right">
-            {running && liveHint && <span className="turn-live-hint">{liveHint}</span>}
             {sum}
             {failed > 0 && <span className="fail"> · {failed} 失败</span>}
           </span>
         </span>
       </button>
 
-      {open && hasTrace && (
-        <div className="turn-process">
-          {mergedReasoning && <ThinkingBar text={mergedReasoning} running={running && !finalText && !runningTool} />}
-          {live.tools.length > 0 && <ToolList tools={live.tools} fileUrls={fileUrls} onPreview={onPreview} />}
-          {live.verifies.map((v, i) => (
-            <div key={`v-${v.round}-${i}`} className={`line-chip ${v.status === 'running' ? 'running' : v.status === 'ok' ? 'ok' : 'bad'}`}>
-              {v.status === 'running' ? '◌ 自动验证运行中 · ' : v.status === 'ok' ? '✓ 自动验证 · ' : '✗ 自动验证失败 · '}
-              {v.label}
-              {v.ms ? ` (${(v.ms / 1000).toFixed(1)}s)` : ''}
-            </div>
-          ))}
-        </div>
-      )}
-      {finalText && <Markdown text={finalText} />}
+      <TurnTimelineFlow
+        blocks={model.blocks}
+        openMap={openMap}
+        onToggleBlock={toggleBlock}
+        fileUrls={fileUrls}
+        onPreview={onPreview}
+      />
+
       <TodoCard items={live.todo} tail={tail} />
       {live.memories.length > 0 && (
         <div className="memories">

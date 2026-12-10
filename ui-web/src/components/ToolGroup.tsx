@@ -3,7 +3,7 @@ import type { ToolRow } from '../types'
 
 const fmtMs = (ms: number): string => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`)
 
-function ToolLine({
+export function ToolLine({
   row,
   fileUrls,
   onPreview,

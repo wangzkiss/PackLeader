@@ -1,9 +1,8 @@
-import { memo, useMemo } from 'react'
-import type { RawEvent, SessionTurn, TodoItem, ToolImage, ToolRow } from '../types'
-import { Markdown } from './Markdown'
-import { ThinkingBar } from './ThinkingBar'
-import { ToolList } from './ToolGroup'
+import { memo, useMemo, useState } from 'react'
+import { buildDetailTimeline, buildSummaryTimeline } from '../timeline'
+import type { RawEvent, SessionTurn, TodoItem } from '../types'
 import { TodoCard } from './TodoCard'
+import { TurnTimelineFlow } from './TurnTimelineFlow'
 
 const mmss = (ms: number): string => {
   const s = Math.max(0, Math.floor(ms / 1000))
@@ -30,108 +29,6 @@ const statusText = (status: string): string => {
   }
 }
 
-interface DetailModel {
-  reasoning: string
-  tools: ToolRow[]
-  approvals: Array<{ tool: string; decision: string }>
-  verifies: Array<{ ok: boolean; label: string }>
-  memories: string[]
-}
-
-const argsSummary = (name: string, args: unknown): string => {
-  const a = (args ?? {}) as Record<string, unknown>
-  const str = (k: string): string => (typeof a[k] === 'string' ? (a[k] as string) : '')
-  if (name === 'todo_write') return '维护执行方案'
-  if (name === 'read' || name === 'write' || name === 'edit' || name === 'list' || name === 'stat' || name === 'hash' || name === 'outline') {
-    const path = str('path')
-    const line = a.start_line ?? a.line ?? a.start
-    return path && line ? `${path}:${line}` : path
-  }
-  if (name === 'grep') return [str('pattern'), str('path')].filter(Boolean).join(' · ')
-  if (name === 'glob') return str('pattern')
-  if (name === 'find') return str('name') || str('pattern')
-  if (name === 'shell') return str('cmd') || str('command')
-  if (name === 'screenshot') return str('target') || 'screen'
-  if (name === 'remember') return String(a.text ?? '').slice(0, 80)
-  try {
-    const raw = JSON.stringify(a)
-    return raw === '{}' ? '' : raw.slice(0, 120)
-  } catch {
-    return ''
-  }
-}
-
-const buildDetail = (events: RawEvent[]): DetailModel => {
-  const results = new Map<string, { ok: boolean; content: string; ms: number; images?: ToolImage[] }>()
-  for (const e of events) {
-    if (e.kind === 'tool/result') {
-      const images = Array.isArray(e.images) ? (e.images as ToolImage[]) : undefined
-      results.set(String(e.callId ?? ''), {
-        ok: Boolean(e.ok),
-        content: String(e.content ?? ''),
-        ms: Number(e.ms ?? 0),
-        ...(images?.length ? { images } : {}),
-      })
-    }
-  }
-  const decided = new Map<string, string>()
-  for (const e of events) {
-    if (e.kind === 'approval/decided') decided.set(String(e.reqId ?? ''), String(e.decision ?? ''))
-  }
-  const reasonings: string[] = []
-  const tools: ToolRow[] = []
-  const approvals: DetailModel['approvals'] = []
-  const verifies: DetailModel['verifies'] = []
-  const memories: string[] = []
-  let stepNo = 1
-  for (const e of events) {
-    switch (e.kind) {
-      case 'step/start': {
-        stepNo = Number(e.step ?? stepNo + 1)
-        break
-      }
-      case 'assistant/message': {
-        const reasoning = String(e.reasoning ?? '').trim()
-        if (reasoning) reasonings.push(reasoning)
-        break
-      }
-      case 'tool/call': {
-        const call = e.call as { id?: string; name?: string; args?: unknown } | undefined
-        const id = String(call?.id ?? '')
-        const res = results.get(id)
-        tools.push({
-          id,
-          name: String(call?.name ?? ''),
-          summary: argsSummary(String(call?.name ?? ''), call?.args),
-          status: res ? (res.ok ? 'ok' : 'fail') : 'run',
-          ok: res?.ok,
-          ms: res?.ms ?? 0,
-          preview: res?.content ?? '',
-          args: call?.args,
-          step: stepNo,
-          ...(res?.images?.length ? { images: res.images } : {}),
-        })
-        break
-      }
-      case 'approval/asked':
-        approvals.push({ tool: String(e.tool ?? ''), decision: decided.get(String(e.reqId ?? '')) ?? '待定' })
-        break
-      case 'verify/end':
-        verifies.push({ ok: Boolean(e.ok), label: String(e.label ?? '') })
-        break
-      case 'memory/saved': {
-        const items = (e.items as Array<{ text?: string }>) ?? []
-        for (const it of items) if (it.text) memories.push(String(it.text))
-        break
-      }
-      default:
-        break
-    }
-  }
-  return { reasoning: reasonings.join('\n\n'), tools, approvals, verifies, memories }
-}
-
-
 function UserBubble({ text, files }: { text: string; files?: Array<{ name?: string }> }) {
   if (!text.trim() && !(files?.length ?? 0)) return null
   return (
@@ -154,24 +51,32 @@ function UserBubble({ text, files }: { text: string; files?: Array<{ name?: stri
 
 function TurnCardView({
   t,
-  open,
   events,
   loading,
-  onToggle,
+  onEnsureDetail,
   onFork,
   fileUrls,
   onPreview,
 }: {
   t: SessionTurn
-  open: boolean
   events?: RawEvent[]
   loading: boolean
-  onToggle: (turn: number) => void
+  onEnsureDetail: (turn: number) => void
   onFork?: (turn: number) => void
   fileUrls?: Record<string, string>
   onPreview?: (path: string) => void
 }) {
-  const detail = useMemo(() => (open && events ? buildDetail(events) : null), [open, events])
+  const [openMap, setOpenMap] = useState<Record<string, boolean>>({})
+
+  const model = useMemo(
+    () => (events ? buildDetailTimeline(events) : buildSummaryTimeline(t)),
+    [events, t],
+  )
+  const processBlocks = useMemo(
+    () => model.blocks.filter((b) => b.kind === 'process'),
+    [model.blocks],
+  )
+
   let totalMs = 0
   let failed = 0
   const counts = new Map<string, number>()
@@ -183,11 +88,31 @@ function TurnCardView({
   const sum = [...counts.entries()].map(([n, c]) => `${n} ×${c}`).join(' · ')
   const todo = (t.todo ?? []) as TodoItem[]
   const steps = t.steps || 1
+
+  const allProcessOpen =
+    processBlocks.length > 0 && processBlocks.every((b) => openMap[b.id] === true)
+  const anyProcessOpen = processBlocks.some((b) => openMap[b.id] === true)
+
+  const toggleAll = () => {
+    if (!processBlocks.length) return
+    const nextOpen = !allProcessOpen
+    const next: Record<string, boolean> = {}
+    for (const b of processBlocks) next[b.id] = nextOpen
+    setOpenMap(next)
+    if (nextOpen && !events) onEnsureDetail(t.turn)
+  }
+
+  const toggleBlock = (id: string) => {
+    const nextOpen = !(openMap[id] === true)
+    setOpenMap((prev) => ({ ...prev, [id]: nextOpen }))
+    if (nextOpen && !events) onEnsureDetail(t.turn)
+  }
+
   return (
     <div className="turn">
       <UserBubble text={t.userText} files={t.files} />
       <div className="turn-head-row">
-        <button className="turn-head" onClick={() => onToggle(t.turn)}>
+        <button className={`turn-head${processBlocks.length ? '' : ' static'}`} onClick={toggleAll}>
           <span className="turn-status-line">
             <span className={`turn-dot ${t.status}`} />
             <span className="turn-verb">{statusText(t.status)}</span>
@@ -195,9 +120,11 @@ function TurnCardView({
           </span>
           <span className="turn-sum-line">
             <span className="turn-sum-left">
-              {open ? '▾' : '▸'} {t.toolCount} 次工具调用
+              {processBlocks.length > 0 ? (allProcessOpen ? '▾ ' : '▸ ') : ''}
+              {t.toolCount} 次工具调用
               {totalMs > 0 ? ` · 共 ${(totalMs / 1000).toFixed(1)}s` : ''}
               {steps > 0 ? ` · ${steps} 步` : ''}
+              {model.stageCount > 0 ? ` · ${model.stageCount} 条阶段结论` : ''}
             </span>
             <span className="turn-sum-right">
               {sum}
@@ -216,22 +143,18 @@ function TurnCardView({
         )}
       </div>
 
-      {open && (
-        <div className="turn-process">
-          {loading && <div className="dim">正在读取这一轮的过程…</div>}
-          {detail?.reasoning && <ThinkingBar text={detail.reasoning} />}
-          {detail && detail.tools.length > 0 && <ToolList tools={detail.tools} fileUrls={fileUrls} onPreview={onPreview} />}
-          {detail?.approvals.map((a, i) => (
-            <div key={`a-${i}`} className="line-chip">
-              审批 · <code>{a.tool}</code> · {a.decision}
-            </div>
-          ))}
-          {detail?.verifies.map((v, i) => (
-            <div key={`v-${i}`} className={`line-chip ${v.ok ? 'ok' : 'bad'}`}>
-              {v.ok ? '✓' : '✗'} 自动验证 · {v.label}
-            </div>
-          ))}
-          {detail?.memories.map((m, i) => (
+      <TurnTimelineFlow
+        blocks={model.blocks}
+        openMap={openMap}
+        onToggleBlock={toggleBlock}
+        loadingDetail={loading && !events}
+        fileUrls={fileUrls}
+        onPreview={onPreview}
+      />
+
+      {anyProcessOpen && model.memories.length > 0 && (
+        <div className="turn-memories">
+          {model.memories.map((m, i) => (
             <div key={`m-${i}`} className="memory-line">
               ✎ {m}
             </div>
@@ -239,7 +162,6 @@ function TurnCardView({
         </div>
       )}
 
-      {t.finalText && <Markdown text={t.finalText} />}
       <TodoCard items={todo} />
     </div>
   )

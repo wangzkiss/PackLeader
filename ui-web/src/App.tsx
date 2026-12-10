@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
+import { createStickController, type StickController } from './stick'
 import {
   hasBridge,
   hasWebView,
@@ -451,6 +452,34 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveLen, items.length])
 
+  // ---- 打开会话后贴到底部（展示最新内容）----
+  // 逻辑在 stick.ts（纯函数，有单测），这里只负责把 DOM 接进去。
+  const itemsLenRef = useRef(0)
+  itemsLenRef.current = items.length
+  const scrollHeightRef = useRef(0)
+
+  const stickRef = useRef<StickController | null>(null)
+  if (!stickRef.current) {
+    stickRef.current = createStickController({
+      frame: (cb) => requestAnimationFrame(cb),
+      cancelFrame: (id) => cancelAnimationFrame(id),
+      now: () => performance.now(),
+      // rAF 里拿最新的 items 长度：闭包捕获的 items.length 会是旧的
+      scrollToBottom: () => virtRef.current.scrollToIndex(itemsLenRef.current - 1, { align: 'end' }),
+      contentHeight: () => scrollRef.current?.scrollHeight ?? scrollHeightRef.current,
+      itemCount: () => itemsLenRef.current,
+    })
+  }
+  const stopStick = useCallback(() => stickRef.current?.stop(), [])
+  const startStickBottom = useCallback(() => stickRef.current?.start(), [])
+
+  // sessionId 一变就等于"换了一份对话"：侧栏点历史、新建会话、启动时恢复上次会话都走这里。
+  // 新建会话时 items 为空，上面的 n > 0 判断自然不会乱滚。
+  useEffect(() => {
+    startStickBottom()
+    return stopStick
+  }, [state.sessionId, startStickBottom, stopStick])
+
   const pickSession = useCallback(
     (id: string) => {
       if (id === state.sessionId) return
@@ -755,7 +784,16 @@ export default function App() {
         <main className="main">
           <div className="transcript">
             <IndexRail turns={state.turns} live={state.live} active={activeIdx} onJump={jumpTo} />
-            <div className="stream" ref={scrollRef} onScroll={syncActiveIdx}>
+            <div
+          className="stream"
+          ref={scrollRef}
+          onScroll={syncActiveIdx}
+          // 用户一动手就放弃贴底：只认明确的用户意图（滚轮/拖动/触摸），
+          // 不监听 scroll 事件本身——程序滚动也会触发 scroll，那会把自己停掉
+          onWheel={stopStick}
+          onPointerDown={stopStick}
+          onTouchStart={stopStick}
+        >
               {items.length === 0 && (
                 <div className="empty">
                   <h2>开始对话</h2>

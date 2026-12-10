@@ -97,6 +97,33 @@ export const SKILL_DEFS: SkillDef[] = [
       { key: 'python', label: 'Python 路径（可选）', placeholder: '留空 = 自动探测（py -3 / python）' },
     ],
   },
+  {
+    id: 'eo-deploy',
+    title: 'EO 部署工具（Jenkins + GitLab）',
+    summary: '能效后端服务打包/发版/分支合并：list/branches 只读探路，build/deploy/redeploy/merge 需逐条确认，prod 单独确认。',
+    tool: 'eo',
+    files: ['SKILL.md', 'eo.py', 'deploy_service.py', 'jenkins_client.py', 'jenkins_config.py', 'gitlab_client.py'],
+    entry: 'eo.py',
+    fields: [
+      { key: 'jenkinsUrl', label: 'Jenkins 地址', placeholder: 'http://10.1.10.141:8080/', defaultValue: 'http://10.1.10.141:8080/' },
+      { key: 'jenkinsUser', label: 'Jenkins 账号', placeholder: 'Jenkins 登录用户名' },
+      { key: 'jenkinsToken', label: 'Jenkins API Token', secret: true, placeholder: '只存本机数据目录，不回显' },
+      { key: 'gitlabUrl', label: 'GitLab 地址（可选）', placeholder: '留空 = 脚本默认值' },
+      { key: 'gitlabToken', label: 'GitLab Token（可选）', secret: true, placeholder: 'merge/branches 需要；不用可留空' },
+      { key: 'python', label: 'Python 路径（可选）', placeholder: '留空 = 自动探测（py -3 / python）' },
+    ],
+  },
+  {
+    id: 'weekly-report',
+    title: '能效周报生成（DOCX）',
+    summary: '按固定版式生成能效项目组周报 Word 文档；内容用 data JSON 传入，依赖 python-docx，不访问网络。',
+    tool: 'weekly-report',
+    files: ['SKILL.md', 'make_weekly_report.py'],
+    entry: 'make_weekly_report.py',
+    fields: [
+      { key: 'python', label: 'Python 路径（可选）', placeholder: '留空 = 自动探测（py -3 / python）' },
+    ],
+  },
 ]
 
 export const skillDefOf = (id: string): SkillDef | undefined => SKILL_DEFS.find((d) => d.id === id)
@@ -244,6 +271,12 @@ export async function skillRuntime(dataDir: string, def: SkillDef, st: SkillStat
     )
     env.ARCHERY_CONFIG = file
     // 配置文件常驻（脚本每次调用都读它），不算临时文件；权限靠数据目录本身
+  } else if (def.id === 'eo-deploy') {
+    env.JENKINS_URL = cfg.jenkinsUrl || 'http://10.1.10.141:8080/'
+    if (cfg.jenkinsUser) env.JENKINS_USER = cfg.jenkinsUser
+    if (cfg.jenkinsToken) env.JENKINS_TOKEN = cfg.jenkinsToken
+    if (cfg.gitlabUrl) env.GITLAB_URL = cfg.gitlabUrl
+    if (cfg.gitlabToken) env.GITLAB_TOKEN = cfg.gitlabToken
   } else if (def.id === 'jumpserver') {
     if (cfg.url) env.JS_URL = cfg.url
     if (cfg.username) env.JS_USERNAME = cfg.username

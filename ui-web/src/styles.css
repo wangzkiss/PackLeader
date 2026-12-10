@@ -642,6 +642,11 @@ pre,
   white-space: nowrap;
 }
 
+.turn-stage-badge {
+  color: #93b4ff;
+  font-weight: 600;
+}
+
 .turn-sum-right {
   flex: 1;
   min-width: 0;

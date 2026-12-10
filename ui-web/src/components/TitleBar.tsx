@@ -9,7 +9,7 @@ const Gear = () => (
   </svg>
 )
 
-export function TitleBar({ title, connected, onSettings }: { title: string; connected: boolean; onSettings: () => void }) {
+export function TitleBar({ title, connected, onSettings, onSkills }: { title: string; connected: boolean; onSettings: () => void; onSkills: () => void }) {
   return (
     <header className="titlebar">
       <div className="brand">
@@ -23,6 +23,17 @@ export function TitleBar({ title, connected, onSettings }: { title: string; conn
       <div className="win-actions">
         <button className="win-btn gear-btn" title="设置（模型端点 / API Key）" onClick={onSettings}>
           <Gear />
+        </button>
+        <button className="win-btn gear-btn" title="技能插件（启停 / 凭据 / 说明）" onClick={onSkills}>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+            <path
+              d="M6 1.5v3M10 1.5v3M4.5 4.5h7a1 1 0 0 1 1 1v2.5a4.5 4.5 0 0 1-3.5 4.39V14a1 1 0 0 1-2 0v-1.61A4.5 4.5 0 0 1 3.5 8V5.5a1 1 0 0 1 1-1Z"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
         </button>
         <button className="win-btn" title="最小化" onClick={() => windowAction('minimize')}>
           <span className="glyph">&#xE921;</span>

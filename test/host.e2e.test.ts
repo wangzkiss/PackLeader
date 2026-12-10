@@ -749,3 +749,25 @@ test('host: 读模型 history-index / history-turn / resync 与多供应商增�
     await llm.close()
   }
 })
+
+test('host: 显式传入 --data-dir 时，工具日志默认隔离在 <dataDir>/logs，不污染用户真实日志目录', async () => {
+  const { host, dataDir, close } = await setup()
+  try {
+    const ready = await host.next('ready')
+    assert.equal(ready.logsDir, join(dataDir, 'logs'), '自定义 --data-dir 应默认把日志隔离到 <dataDir>/logs')
+
+    host.send({ cmd: 'task', text: '写个文件验证日志落盘位置' })
+    const ap = await host.next('approval')
+    host.send({ cmd: 'approve', reqId: ap.reqId, decision: 'allowed-once' })
+    await host.next('turn-end')
+
+    const { readdir } = await import('node:fs/promises')
+    const files = await readdir(join(dataDir, 'logs'))
+    assert.ok(
+      files.some((f) => f.startsWith('tool-calls-') && f.endsWith('.jsonl')),
+      `工具日志应落在隔离目录下，实际文件：${files.join(', ')}`,
+    )
+  } finally {
+    await close()
+  }
+})

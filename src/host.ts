@@ -37,7 +37,7 @@ import {
   visionFrom,
 } from './core/settings.ts'
 import type { PerfMode, Provider } from './core/settings.ts'
-import { PerfLog, resolveLogsDir } from './core/perf.ts'
+import { PerfLog, resolveLogsDir, shouldEmitResSample, type ResThrottleState } from './core/perf.ts'
 import { registerSecret } from './core/redact.ts'
 import { SKILL_DEFS, publicSkills, registerSkillSecrets, type SkillState } from './core/skills.ts'
 import type { AskRequest } from './core/tools.ts'
@@ -49,44 +49,30 @@ import { createDefaultTools } from './tools/index.ts'
 import type { Audit } from './core/audit.ts'
 import { PREVIEW_CHARS, TurnTimeline } from './core/timeline.ts'
 
-// 事件归属哪个会话：正在跑的那一轮产生的事件都带上它。
-// 界面据此把「别的会话里跑着的那一轮」认出来（不画进当前聊天区，只提示状态）。
-// 同一时间只允许一轮在跑，所以一个变量够用。
-let eventSession: string | undefined
-
-// 只有轮次里产生的事件才带会话归属。ready / sessions / config 这些是全局状态，
-// 给它们补上「正在跑的那个会话」会让界面把它们当成别的会话的事件丢掉。
-const TURN_EVENT_TYPES = new Set([
-  'turn-start', 'step', 'text', 'reasoning', 'assistant-end', 'tool-start', 'tool-end',
-  'verify-start', 'verify-end', 'user-insert',
-  'approval', 'question', 'usage', 'context-usage', 'turn-end', 'memory-saved', 'memory-undone',
-])
-
 // 事件序号：每个出站消息一个单调 seq，界面据此发现丢行（断档）并重新同步。
 // 和历史里的 session event seq 不是一个东西，但同样是「只增不减」。
 let uiSeq = 0
-const decorate = (e: Record<string, unknown>): Record<string, unknown> =>
-  e.session === undefined && eventSession && TURN_EVENT_TYPES.has(String(e.type))
-    ? { ...e, session: eventSession }
-    : e
 const writeEvent = (e: Record<string, unknown>): void => {
-  process.stdout.write(`${JSON.stringify({ ...decorate(e), seq: ++uiSeq, at: Date.now() })}\n`)
+  process.stdout.write(`${JSON.stringify({ ...e, seq: ++uiSeq, at: Date.now() })}\n`)
 }
 
 // 流式增量在 host 侧合批：每个 token 一行会让界面每秒解析几十次 JSON。
-// 40ms 一冲（约 25 行/秒）；任何非增量事件到来前强制冲刷，保证顺序。
+// 40ms 一冲（约 25 行/秒）；切换会话、切换类型或任何非增量事件到来前强制冲刷，保证多会话并发不串台。
 let deltaTimer: ReturnType<typeof setTimeout> | undefined
+let deltaSession: string | undefined
 const deltaBuf: { text: string; reasoning: string } = { text: '', reasoning: '' }
 const flushDeltas = (): void => {
   if (deltaTimer) {
     clearTimeout(deltaTimer)
     deltaTimer = undefined
   }
+  const sess = deltaSession
+  deltaSession = undefined
   for (const type of ['reasoning', 'text'] as const) {
     const delta = deltaBuf[type]
     if (!delta) continue
     deltaBuf[type] = ''
-    writeEvent({ type, delta })
+    writeEvent(sess ? { type, delta, session: sess } : { type, delta })
   }
 }
 
@@ -94,8 +80,11 @@ const send = (e: Record<string, unknown>): void => {
   const type = String(e.type)
   if (type === 'text' || type === 'reasoning') {
     const other = type === 'text' ? 'reasoning' : 'text'
-    // 类型切换时先把另一种冲掉：思考→正文、正文→思考的顺序不能被打乱
+    const sess = typeof e.session === 'string' && e.session ? e.session : undefined
+    // 会话切换或类型切换时先把缓冲区冲掉：多会话并发与思考→正文顺序都不能被打乱
+    if ((deltaBuf.text || deltaBuf.reasoning) && deltaSession !== sess) flushDeltas()
     if (deltaBuf[other]) flushDeltas()
+    deltaSession = sess
     deltaBuf[type] += String(e.delta ?? '')
     if (!deltaTimer) {
       deltaTimer = setTimeout(flushDeltas, 40)
@@ -111,6 +100,8 @@ const send = (e: Record<string, unknown>): void => {
 
 interface Opts {
   dataDir: string
+  /** dataDir 是否由 --data-dir / PACKLEADER_HOME 显式指定（用于隔离测试与自定义数据目录的默认日志） */
+  dataDirSet: boolean
   root: string
   mode: Mode
   /** mode 是否由命令行/环境变量显式指定（否则就以 config.json 里记的档为准） */
@@ -161,6 +152,7 @@ function parseArgs(argv: string[]): Opts {
   if (!['read-only', 'guarded', 'full'].includes(mode)) throw new Error('--mode 只能是 read-only / guarded / full')
   return {
     dataDir: resolve(s('data-dir') ?? process.env.PACKLEADER_HOME ?? join(homedir(), '.packleader')),
+    dataDirSet: s('data-dir') !== undefined || Boolean(process.env.PACKLEADER_HOME?.trim()),
     root: resolve(s('cwd') ?? process.cwd()),
     mode,
     modeSet: s('mode') !== undefined || process.env.PL_MODE !== undefined,
@@ -177,69 +169,103 @@ function parseArgs(argv: string[]): Opts {
     vision: flags.vision === true || process.env.PL_VISION === '1',
     visionSet: flags.vision === true || flags['no-vision'] === true || process.env.PL_VISION !== undefined,
     llmTimeouts: {},
+    logsDir: s('logs-dir'),
   }
 }
 
 // ---------- 审批 ----------
 
-/** 提问通道：把问题发给界面，等用户点一个选项（跳过则返回 null） */
+/** 提问通道：把问题发给界面，等用户点一个选项（跳过则返回 null）；按会话隔离挂起态 */
 class HostAsker {
-  private pending = new Map<string, (v: string | null) => void>()
-  /** 最近一次挂起的提问：切回这个会话时要重新画出来，否则看着在跑却没地方答 */
-  last: Record<string, unknown> | undefined
+  private pending = new Map<string, { sessionId: string; payload: Record<string, unknown>; resolve: (v: string | null) => void }>()
 
-  ask(req: AskRequest): Promise<string | null> {
+  lastFor(sessionId: string): Record<string, unknown> | undefined {
+    let hit: Record<string, unknown> | undefined
+    for (const item of this.pending.values()) {
+      if (item.sessionId === sessionId) hit = item.payload
+    }
+    return hit
+  }
+
+  ask(req: AskRequest, sessionId: string): Promise<string | null> {
     const reqId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-    const payload = { type: 'question', reqId, question: req.question, options: req.options }
-    this.last = payload
+    const payload = { type: 'question', session: sessionId, reqId, question: req.question, options: req.options }
     send(payload)
-    return new Promise<string | null>((resolve) => this.pending.set(reqId, resolve))
+    return new Promise<string | null>((resolve) => this.pending.set(reqId, { sessionId, payload, resolve }))
   }
 
   answer(reqId: string, value: string | null): void {
-    const r = this.pending.get(reqId)
-    if (!r) return
+    const item = this.pending.get(reqId)
+    if (!item) return
     this.pending.delete(reqId)
-    if (!this.pending.size) this.last = undefined
-    r(value)
+    item.resolve(value)
+  }
+
+  rejectSession(sessionId: string): void {
+    for (const [k, item] of [...this.pending]) {
+      if (item.sessionId !== sessionId) continue
+      this.pending.delete(k)
+      item.resolve(null)
+    }
   }
 
   rejectAll(): void {
-    for (const [k, r] of [...this.pending]) {
+    for (const [k, item] of [...this.pending]) {
       this.pending.delete(k)
-      r(null)
+      item.resolve(null)
     }
-    this.last = undefined
   }
 }
 
-class HostApprover implements Approver {
-  private pending = new Map<string, (d: Decision) => void>()
-  /** 最近一次挂起的审批：切回这个会话时要重新画出来，否则看着在跑却没地方点 */
-  last: Record<string, unknown> | undefined
+class HostApprover {
+  private pending = new Map<string, { sessionId: string; payload: Record<string, unknown>; resolve: (d: Decision) => void }>()
 
-  ask(req: ApprovalRequest): Promise<Decision> {
-    const payload = { type: 'approval', reqId: req.reqId, tool: req.tool, reason: req.reason, detail: req.detail ?? '' }
-    this.last = payload
+  lastFor(sessionId: string): Record<string, unknown> | undefined {
+    let hit: Record<string, unknown> | undefined
+    for (const item of this.pending.values()) {
+      if (item.sessionId === sessionId) hit = item.payload
+    }
+    return hit
+  }
+
+  ask(req: ApprovalRequest, sessionId: string): Promise<Decision> {
+    const payload = {
+      type: 'approval',
+      session: sessionId,
+      reqId: req.reqId,
+      tool: req.tool,
+      reason: req.reason,
+      detail: req.detail ?? '',
+    }
     send(payload)
-    return new Promise<Decision>((resolve) => this.pending.set(req.reqId, resolve))
+    return new Promise<Decision>((resolve) => this.pending.set(req.reqId, { sessionId, payload, resolve }))
+  }
+
+  forSession(sessionId: string): Approver {
+    return { ask: (req) => this.ask(req, sessionId) }
   }
 
   decide(reqId: string, decision: Decision): void {
-    const r = this.pending.get(reqId)
-    if (!r) return
+    const item = this.pending.get(reqId)
+    if (!item) return
     this.pending.delete(reqId)
-    if (!this.pending.size) this.last = undefined
-    r(decision)
+    item.resolve(decision)
   }
 
-  /** GUI 被关掉 / 轮次被中断时：悬着的审批一律拒（fail-closed） */
-  rejectAll(): void {
-    for (const [id, r] of this.pending) {
+  rejectSession(sessionId: string): void {
+    for (const [id, item] of [...this.pending]) {
+      if (item.sessionId !== sessionId) continue
       this.pending.delete(id)
-      r('denied')
+      item.resolve('denied')
     }
-    this.last = undefined
+  }
+
+  /** GUI 被关掉时：所有悬着的审批一律拒（fail-closed） */
+  rejectAll(): void {
+    for (const [id, item] of [...this.pending]) {
+      this.pending.delete(id)
+      item.resolve('denied')
+    }
   }
 }
 
@@ -277,7 +303,15 @@ async function main(): Promise<void> {
     const raw = process.env.PL_PERF ?? saved.perf ?? 'basic'
     return (PERF_MODES as readonly string[]).includes(raw) ? (raw as PerfMode) : 'basic'
   })()
-  const perf = new PerfLog('host', { mode: perfMode })
+  // 日志根：命令行 --logs-dir > 自定义 dataDir 下的 logs > PL_LOGS > config.json 的 logsDir > 默认 ~/.packleader/logs
+  // 显式 --data-dir 是「整套隔离」的意思：测试/独立实例的日志必须跟着数据目录走，
+  // 不能被用户真实 config.json 的 logsDir 或继承来的 PL_LOGS 环境变量拽回 ~/.packleader/logs。
+  const logsRoot =
+    opts.logsDir?.trim() ||
+    (opts.dataDirSet
+      ? join(opts.dataDir, 'logs')
+      : process.env.PL_LOGS?.trim() || saved.logsDir?.trim() || resolveLogsDir(saved))
+  const perf = new PerfLog('host', { mode: perfMode, dir: logsRoot })
   const bootT0 = Date.now()
   perf.point('start', { mode: perfMode, pid: process.pid, node: process.version })
   // 没有 key 也要开窗口：第一次用的人是先在界面上填端点/Key 的。
@@ -309,8 +343,6 @@ async function main(): Promise<void> {
   opts.llmTimeouts = llmTimeoutsOf(saved)
 
   const { Audit: AuditClass } = await import('./core/audit.ts')
-  // 日志根：命令行 > PL_LOGS > config.json > ~/.packleader/logs（和 GUI 用同一套）
-  const logsRoot = opts.logsDir ?? resolveLogsDir(saved)
   const audit: Audit = await AuditClass.open(join(opts.dataDir, 'audit.sqlite'), { logsDir: logsRoot })
   // 把当前 key 登记进脉教器：日志/审计落盘时按字面遮掉它
   registerSecret(opts.apiKey)
@@ -339,9 +371,11 @@ async function main(): Promise<void> {
   }, 100)
   lagTimer.unref?.()
 
-  // 每 5 秒一条资源采样：内存涨不停 / CPU 顶满，是「越用越卡」的两条主线
+  // 每 5 秒采样一次资源占用：活跃期 / CPU 偏高 / 内存明显波动 / 状态切换立即落盘；
+  // 完全空闲且无变化时降频到每 60 秒记一条心跳，避免挂机期间日志被 97% 重复空行撑大。
   let cpuPrev = process.cpuUsage()
   let cpuPrevAt = Date.now()
+  const resThrottle: ResThrottleState = { lastWriteAt: 0, lastRss: -1, lastBusy: null }
   const resTimer = setInterval(() => {
     const now = Date.now()
     const du = process.cpuUsage(cpuPrev)
@@ -349,11 +383,16 @@ async function main(): Promise<void> {
     cpuPrev = process.cpuUsage()
     cpuPrevAt = now
     const m = process.memoryUsage()
+    const cpu = gap > 0 ? Math.round(((du.user + du.system) / 1000 / gap) * 100) / 10 : 0
+    const rssMb = Math.round(m.rss / 1048576)
+    const heapMb = Math.round(m.heapUsed / 1048576)
+    const busy = lagState.busy
+    if (!shouldEmitResSample(resThrottle, { cpu, rssMb, busy }, now)) return
     perf.point('res', {
-      cpu: gap > 0 ? Math.round(((du.user + du.system) / 1000 / gap) * 100) / 10 : 0,
-      rss_mb: Math.round(m.rss / 1048576),
-      heap_mb: Math.round(m.heapUsed / 1048576),
-      busy: lagState.busy,
+      cpu,
+      rss_mb: rssMb,
+      heap_mb: heapMb,
+      busy,
     })
   }, 5000)
   resTimer.unref?.()
@@ -403,7 +442,6 @@ async function main(): Promise<void> {
   }
 
   const approver = new HostApprover()
-  const broker = new ApprovalBroker('ask', approver)
 
   const meta = (): { cwd: string; model: string; baseURL: string; mode: string; version: string } => ({
     cwd: opts.root,
@@ -430,336 +468,6 @@ async function main(): Promise<void> {
   // 把这个会话自己的工作目录恢复出来（要在 send(state()) 之前定好，界面一上来就显示对）
   await adoptSessionRoot(session)
 
-  // 这一轮的时间线：思考块、工具调用、统计（turn-end 报给界面 / 审计）。
-  // 界面自己也实时算同一套数字，这里报一份是为了两边口径一致、也能离线折。
-  let timeline: TurnTimeline | null = null
-  let reasonT0 = 0
-
-  // 思考块到这儿为止：记下这一段花了多久（模型是思考→调工具→再思考，一段一段给）
-  const closeThought = (): void => {
-    if (!reasonT0) return
-    const ms = Math.max(0, Date.now() - reasonT0)
-    timeline?.closeThought(ms)
-    if (runningTurn) {
-      const cur = runningTurn.steps[runningTurn.steps.length - 1]
-      if (cur) {
-        cur.reasoningMs = (cur.reasoningMs ?? 0) + ms
-        cur.reasoningStartedAt = undefined
-      }
-    }
-    reasonT0 = 0
-  }
-
-  // 这一轮的耗时账：首字多久出来、一共多少个 delta——「看着像卡住」多半是首字慢
-  let turnPerf: { t0: number; deltas: number; texts: number; firstMs: number } | null = null
-
-  const renderer: Renderer = {
-    onTurnStart: (turn, text, files) => {
-      turnPerf = { t0: Date.now(), deltas: 0, texts: 0, firstMs: 0 }
-      lagState.busy = true
-      runningTurn = {
-        turn,
-        userText: text,
-        files: files ?? [],
-        startedAt: turnPerf.t0,
-        step: 1,
-        reasoning: '',
-        text: '',
-        tools: [],
-        steps: [{ n: 1, reasoning: '', text: '', tools: [] }],
-        verifies: [],
-        todo: [],
-        memories: [],
-      }
-      send({ type: 'turn-start', turn, text, files: files ?? [] })
-      // 提问索引（界面左侧那列白杠）是按会话事件算的，原先只在开关会话时给一次。
-      // 用户刚发的这句话要是不重发，白杠就得等重新打开会话才长出来。
-      send({ type: 'index', session: eventSession ?? session.id, historyCount: session.events.length, questions: questionPositions() })
-    },
-    onStepStart: (step) => {
-      closeThought()
-      runningStep = step
-      if (runningTurn) {
-        runningTurn.step = step
-        const cur = runningTurn.steps[runningTurn.steps.length - 1]
-        if (!cur || cur.reasoning || cur.text || cur.tools.length || cur.verifies?.length || cur.interjections?.length) {
-          runningTurn.steps.push({ n: step, reasoning: '', text: '', tools: [] })
-        } else {
-          cur.n = step
-        }
-      }
-      send({ type: 'step', step })
-    },
-    onText: (delta) => {
-      // 出正文就是开始回答了，前面那段思考到此为止
-      closeThought()
-      timeline?.answer()
-      if (runningTurn) {
-        const cur = runningTurn.steps[runningTurn.steps.length - 1]
-        if (cur) {
-          cur.text += delta
-          runningTurn.text = cur.text
-        } else {
-          runningTurn.text += delta
-        }
-      }
-      if (turnPerf) {
-        turnPerf.texts++
-        if (!turnPerf.firstMs) turnPerf.firstMs = Date.now() - turnPerf.t0
-      }
-      send({ type: 'text', delta })
-    },
-    onReasoning: (delta) => {
-      if (!reasonT0) reasonT0 = Date.now()
-      timeline?.reason(delta)
-      if (runningTurn) {
-        runningTurn.reasoning += delta
-        const cur = runningTurn.steps[runningTurn.steps.length - 1]
-        if (cur) {
-          cur.reasoning += delta
-          if (!cur.reasoningStartedAt) cur.reasoningStartedAt = reasonT0
-        }
-      }
-      if (turnPerf) {
-        turnPerf.deltas++
-        if (!turnPerf.firstMs) {
-          // 首字延迟：上游 / 代理慢不慢，看这一条就知道
-          turnPerf.firstMs = Date.now() - turnPerf.t0
-          perf.span('first-delta', turnPerf.firstMs, { model: llm.cfg.model, kind: 'reasoning' })
-        }
-      }
-      send({ type: 'reasoning', delta })
-    },
-    onAssistantEnd: (text) => {
-      closeThought()
-      if (runningTurn) {
-        const cur = runningTurn.steps[runningTurn.steps.length - 1]
-        if (cur) {
-          if (text) cur.text = text
-          cur.textDone = true
-        }
-        if (text) runningTurn.text = text
-      }
-      send({ type: 'assistant-end', text })
-    },
-    onUsage: (usage) => {
-      // 模型响应一到就把「当前上下文用了多少」推给界面：不必等这一轮跑完，
-      // 长轮次里用户也能看到上下文正在长起来（参考图里那个百分比就是这么来的）
-      send({
-        type: 'context-usage',
-        ...usage,
-        contextWindow: contextWindowFor(usage.model),
-      })
-    },
-    onNotice: (text) => send({ type: 'notice', text }),
-    onToolStart: (call: ToolCall) => {
-      closeThought()
-      const summary = summarizeCall(call.name, call.args)
-      timeline?.toolStart(call, summary)
-      if (runningTurn) {
-        const row: LiveToolRow = {
-          id: call.id,
-          name: call.name,
-          summary,
-          status: 'run',
-          args: call.args,
-          step: runningTurn.step,
-        }
-        runningTurn.tools.push(row)
-        const cur = runningTurn.steps[runningTurn.steps.length - 1]
-        if (cur) cur.tools.push({ ...row })
-      }
-      send({ type: 'tool-start', id: call.id, name: call.name, summary, args: call.args })
-    },
-    onToolEnd: (call: ToolCall, result) => {
-      timeline?.toolEnd(call.id, { ok: result.ok, ms: result.ms, content: result.content })
-      // 慢工具单独记一条：一轮卡这么久，多半就卡在这（键用 tool，别用 name——会盖掉记录自己的 name）
-      if (result.ms >= 5000) perf.span('slow-tool', result.ms, { tool: call.name, ok: result.ok })
-      const preview = result.content.slice(0, PREVIEW_CHARS)
-      const images = result.images ?? []
-      if (runningTurn) {
-        const patch = (list: LiveToolRow[]): void => {
-          for (const t of list) {
-            if (t.id !== call.id) continue
-            t.status = result.ok ? 'ok' : 'fail'
-            t.ok = result.ok
-            t.ms = result.ms
-            t.preview = preview
-            if (images.length) t.images = images
-          }
-        }
-        patch(runningTurn.tools)
-        for (const st of runningTurn.steps) patch(st.tools)
-        const data = result.data as { items?: Array<{ text: string; done: boolean }> } | undefined
-        if (call.name === 'todo_write' && Array.isArray(data?.items)) {
-          runningTurn.todo = data.items
-        }
-      }
-      send({
-        type: 'tool-end',
-        id: call.id,
-        name: call.name,
-        ok: result.ok,
-        ms: result.ms,
-        bytes: result.content.length,
-        // 结果开头一段：界面上点开某一行看的就是它（完整内容还在会话日志里）
-        preview,
-        error: result.ok ? '' : result.content.slice(0, 500),
-        // 结构化结果：界面据此画专用卡片（todo → 计划卡）
-        data: result.data,
-        // 工具产出的图片（截图）：界面可以画缩略图，模型那边走 give-back
-        images,
-      })
-    },
-    onVerifyStart: (label, round) => {
-      if (runningTurn) {
-        const item = { round, label, status: 'running' as const }
-        runningTurn.verifies.push({ ...item })
-        const cur = runningTurn.steps[runningTurn.steps.length - 1]
-        if (cur) {
-          cur.verifies = cur.verifies ?? []
-          cur.verifies.push({ ...item })
-        }
-      }
-      send({ type: 'verify-start', label, round })
-    },
-    onVerifyEnd: (r, round) => {
-      const out = r.output.slice(0, 3000)
-      if (runningTurn) {
-        const patchVerify = (list: LiveTurnSnapshot['verifies']): boolean => {
-          const hit = list.find((v) => v.round === round && v.status === 'running')
-          if (!hit) return false
-          hit.label = r.label || hit.label
-          hit.status = r.ok ? 'ok' : 'fail'
-          hit.ms = r.ms
-          hit.exitCode = r.exitCode
-          hit.output = out
-          return true
-        }
-        const doneItem = { round, label: r.label, status: (r.ok ? 'ok' : 'fail') as 'ok' | 'fail', ms: r.ms, exitCode: r.exitCode, output: out }
-        if (!patchVerify(runningTurn.verifies)) runningTurn.verifies.push({ ...doneItem })
-        let patchedStep = false
-        for (let i = runningTurn.steps.length - 1; i >= 0; i--) {
-          const st = runningTurn.steps[i]!
-          if (st.verifies && patchVerify(st.verifies)) {
-            patchedStep = true
-            break
-          }
-        }
-        if (!patchedStep) {
-          const cur = runningTurn.steps[runningTurn.steps.length - 1]
-          if (cur) {
-            cur.verifies = cur.verifies ?? []
-            cur.verifies.push({ ...doneItem })
-          }
-        }
-      }
-      send({
-        type: 'verify-end',
-        label: r.label,
-        round,
-        ok: r.ok,
-        exitCode: r.exitCode,
-        ms: r.ms,
-        timedOut: r.timedOut,
-        output: out,
-      })
-    },
-  }
-
-  /** 静态记忆规则放进 systemPrompt（保持不变以利于 Prompt Cache）；具体记忆条目走 runtimeContext */
-  const MEMORY_RULE_PROMPT =
-    '记忆规则：每轮结束前，把值得长期记住的事实写进记忆（remember 工具），默认就记，不要问用户要不要记。' +
-    '决定了某个做法、发现了项目的坑或约定、用户表达了偏好或禁忌，都记一条；一条只写一件事，写成陈述句。'
-
-  const formatMemoryContext = (items: Array<{ text: string }>): string => {
-    if (!items.length) return ''
-    const shown = items.slice(-40)
-    const body = shown.map((i) => `- ${i.text}`).join('\n')
-    const more = items.length > shown.length ? `\n（更早的 ${items.length - shown.length} 条省略）` : ''
-    return `当前工作目录已有的记忆（${items.length} 条）：\n${body}${more}`
-  }
-
-  /** 已启用技能的使用要点进 runtimeContext（启停变化才更新快照，不碰 system 前缀） */
-  const formatSkillsContext = (): string => {
-    const lines: string[] = []
-    for (const def of SKILL_DEFS) {
-      const st = skillStates?.[def.id]
-      if (!st?.enabled) continue
-      const cfg = st.config
-      if (def.id === 'archery') {
-        lines.push(
-          `- archery：Archery 只读数据库查询已启用（地址 ${cfg.url || 'http://10.1.10.129'}）。` +
-            '查生产库用它，不要用 shell 直连数据库；查陌生表先 desc 看注释再写 SQL；写操作走网页工单，不要尝试绕过。',
-        )
-      } else if (def.id === 'jumpserver') {
-        lines.push(
-          `- jumpserver：JumpServer 堡垒机已启用（地址 ${cfg.url || 'http://js.everhomes.com'}，默认 koko 通道）。` +
-            '在服务器上跑命令用它，不要用 shell 直接 ssh；先 assets 找 id 再 run；修改/删除类命令逐条征得用户同意后带 allowMutating=true。',
-        )
-      }
-    }
-    return lines.length ? `已启用的技能插件：\n${lines.join('\n')}` : ''
-  }
-
-  const asker = new HostAsker()
-
-  const buildAgent = async (): Promise<Agent> => {
-    const curMemory = memory
-    return new Agent({
-      session,
-      llm,
-      tools,
-      policy: policyOf(session),
-      broker,
-      checkpoints,
-      audit,
-      dataDir: opts.dataDir,
-      renderer,
-      maxSteps: opts.maxSteps,
-      verify: opts.noVerify ? null : opts.verify === '' ? undefined : { label: opts.verify },
-      systemPrompt: MEMORY_RULE_PROMPT,
-      runtimeContext: async () =>
-        [formatMemoryContext(await curMemory.all()), formatSkillsContext()].filter(Boolean).join('\n\n'),
-      ask: (req) => asker.ask(req),
-      // 关掉看图时，截图只给路径、不读 base64
-      vision: opts.vision,
-    })
-  }
-
-  let agent = await buildAgent()
-
-  // 索引悬停预览用：这一轮的回答开头（找下一条 assistant/message，
-  // 碰到新的提问就停——那是下一轮的答案了）
-  const answerAfter = (start: number): string => {
-    for (let i = start + 1; i < session.events.length; i++) {
-      const event = session.events[i]!
-      if (event.kind === 'user/message') return ''
-      if (event.kind === 'assistant/message') {
-        const text = event.text.replace(/\s+/g, ' ').trim()
-        if (text) return text.slice(0, 160)
-      }
-    }
-    return ''
-  }
-
-  const questionPositions = (): Array<{ eventIndex: number; seq: number; text: string; answer: string; at: number }> =>
-    session.events.flatMap((event, eventIndex) =>
-      event.kind === 'user/message' && !event.text.startsWith('[自动验证]')
-        ? [{
-            eventIndex,
-            seq: event.seq,
-            text: event.text.replace(/\s+/g, ' ').trim().slice(0, 100),
-            answer: answerAfter(eventIndex),
-            at: event.at,
-          }]
-        : [],
-    )
-
-  // 正在跑的那一轮：属于哪个会话、跑到第几步。切会话不打断它，界面靠这两个值
-  // 判断「当前会话忙不忙」，以及切回来时要显示「运行中」。
-  // running 必须在这之前声明：state() 里要用它判断「这一轮是不是正跑着」，
-  // 声明放到下面会让 state() 头一次调用就撞上 TDZ（Cannot access 'running' before initialization）。
   interface LiveToolRow {
     id: string
     name: string
@@ -797,11 +505,357 @@ async function main(): Promise<void> {
     todo: Array<{ text: string; done: boolean }>
     memories: Array<{ id: string; text: string }>
   }
+  interface ActiveRun {
+    sessionId: string
+    session: Session
+    agent: Agent
+    memory: MemoryStore
+    controller: AbortController
+    promise?: Promise<void>
+    stopWatchdog?: ReturnType<typeof setTimeout>
+    timeline: TurnTimeline
+    reasonT0: number
+    turnPerf: { t0: number; deltas: number; texts: number; firstMs: number } | null
+    step: number
+    liveTurn: LiveTurnSnapshot | null
+  }
 
-  let running = false
-  let runningSession: string | undefined
-  let runningStep = 0
-  let runningTurn: LiveTurnSnapshot | null = null
+  /** 每个正在运行的会话一份独立上下文：多个会话可以同时跑，互不串台、互不阻塞 */
+  const activeRuns = new Map<string, ActiveRun>()
+
+  // 索引悬停预览用：这一轮的回答开头（找下一条 assistant/message，碰到新的提问就停）
+  const answerAfter = (forSession: Session, start: number): string => {
+    for (let i = start + 1; i < forSession.events.length; i++) {
+      const event = forSession.events[i]!
+      if (event.kind === 'user/message') return ''
+      if (event.kind === 'assistant/message') {
+        const text = event.text.replace(/\s+/g, ' ').trim()
+        if (text) return text.slice(0, 160)
+      }
+    }
+    return ''
+  }
+
+  const questionPositions = (
+    forSession: Session = session,
+  ): Array<{ eventIndex: number; seq: number; text: string; answer: string; at: number }> =>
+    forSession.events.flatMap((event, eventIndex) =>
+      event.kind === 'user/message' && !event.text.startsWith('[自动验证]')
+        ? [{
+            eventIndex,
+            seq: event.seq,
+            text: event.text.replace(/\s+/g, ' ').trim().slice(0, 100),
+            answer: answerAfter(forSession, eventIndex),
+            at: event.at,
+          }]
+        : [],
+    )
+
+  /** 为某一轮运行构造独立渲染器：所有出站事件显式带上该会话 id，避免并发串台 */
+  const createRunRenderer = (run: ActiveRun): Renderer => {
+    const sid = run.sessionId
+    const emit = (e: Record<string, unknown>): void => send({ ...e, session: sid })
+    const closeThought = (): void => {
+      if (!run.reasonT0) return
+      const ms = Math.max(0, Date.now() - run.reasonT0)
+      run.timeline.closeThought(ms)
+      if (run.liveTurn) {
+        const cur = run.liveTurn.steps[run.liveTurn.steps.length - 1]
+        if (cur) {
+          cur.reasoningMs = (cur.reasoningMs ?? 0) + ms
+          cur.reasoningStartedAt = undefined
+        }
+      }
+      run.reasonT0 = 0
+    }
+    return {
+      onTurnStart: (turn, text, files) => {
+        run.turnPerf = { t0: Date.now(), deltas: 0, texts: 0, firstMs: 0 }
+        lagState.busy = true
+        run.step = 1
+        run.liveTurn = {
+          turn,
+          userText: text,
+          files: files ?? [],
+          startedAt: run.turnPerf.t0,
+          step: 1,
+          reasoning: '',
+          text: '',
+          tools: [],
+          steps: [{ n: 1, reasoning: '', text: '', tools: [] }],
+          verifies: [],
+          todo: [],
+          memories: [],
+        }
+        emit({ type: 'turn-start', turn, text, files: files ?? [] })
+        emit({
+          type: 'index',
+          historyCount: run.session.events.length,
+          questions: questionPositions(run.session),
+        })
+      },
+      onStepStart: (step) => {
+        closeThought()
+        run.step = step
+        if (run.liveTurn) {
+          run.liveTurn.step = step
+          const cur = run.liveTurn.steps[run.liveTurn.steps.length - 1]
+          if (!cur || cur.reasoning || cur.text || cur.tools.length || cur.verifies?.length || cur.interjections?.length) {
+            run.liveTurn.steps.push({ n: step, reasoning: '', text: '', tools: [] })
+          } else {
+            cur.n = step
+          }
+        }
+        emit({ type: 'step', step })
+      },
+      onText: (delta) => {
+        closeThought()
+        run.timeline.answer()
+        if (run.liveTurn) {
+          const cur = run.liveTurn.steps[run.liveTurn.steps.length - 1]
+          if (cur) {
+            cur.text += delta
+            run.liveTurn.text = cur.text
+          } else {
+            run.liveTurn.text += delta
+          }
+        }
+        if (run.turnPerf) {
+          run.turnPerf.texts++
+          if (!run.turnPerf.firstMs) run.turnPerf.firstMs = Date.now() - run.turnPerf.t0
+        }
+        emit({ type: 'text', delta })
+      },
+      onReasoning: (delta) => {
+        if (!run.reasonT0) run.reasonT0 = Date.now()
+        run.timeline.reason(delta)
+        if (run.liveTurn) {
+          run.liveTurn.reasoning += delta
+          const cur = run.liveTurn.steps[run.liveTurn.steps.length - 1]
+          if (cur) {
+            cur.reasoning += delta
+            if (!cur.reasoningStartedAt) cur.reasoningStartedAt = run.reasonT0
+          }
+        }
+        if (run.turnPerf) {
+          run.turnPerf.deltas++
+          if (!run.turnPerf.firstMs) {
+            run.turnPerf.firstMs = Date.now() - run.turnPerf.t0
+            perf.span('first-delta', run.turnPerf.firstMs, { model: llm.cfg.model, kind: 'reasoning' })
+          }
+        }
+        emit({ type: 'reasoning', delta })
+      },
+      onAssistantEnd: (text) => {
+        closeThought()
+        if (run.liveTurn) {
+          const cur = run.liveTurn.steps[run.liveTurn.steps.length - 1]
+          if (cur) {
+            if (text) cur.text = text
+            cur.textDone = true
+          }
+          if (text) run.liveTurn.text = text
+        }
+        emit({ type: 'assistant-end', text })
+      },
+      onUsage: (usage) => {
+        emit({
+          type: 'context-usage',
+          ...usage,
+          contextWindow: contextWindowFor(usage.model),
+        })
+      },
+      onNotice: (text) => emit({ type: 'notice', text }),
+      onToolStart: (call: ToolCall) => {
+        closeThought()
+        const summary = summarizeCall(call.name, call.args)
+        run.timeline.toolStart(call, summary)
+        if (run.liveTurn) {
+          const row: LiveToolRow = {
+            id: call.id,
+            name: call.name,
+            summary,
+            status: 'run',
+            args: call.args,
+            step: run.liveTurn.step,
+          }
+          run.liveTurn.tools.push(row)
+          const cur = run.liveTurn.steps[run.liveTurn.steps.length - 1]
+          if (cur) cur.tools.push({ ...row })
+        }
+        emit({ type: 'tool-start', id: call.id, name: call.name, summary, args: call.args })
+      },
+      onToolEnd: (call: ToolCall, result) => {
+        run.timeline.toolEnd(call.id, { ok: result.ok, ms: result.ms, content: result.content })
+        if (result.ms >= 5000) perf.span('slow-tool', result.ms, { tool: call.name, ok: result.ok })
+        const preview = result.content.slice(0, PREVIEW_CHARS)
+        const images = result.images ?? []
+        if (run.liveTurn) {
+          const patch = (list: LiveToolRow[]): void => {
+            for (const t of list) {
+              if (t.id !== call.id) continue
+              t.status = result.ok ? 'ok' : 'fail'
+              t.ok = result.ok
+              t.ms = result.ms
+              t.preview = preview
+              if (images.length) t.images = images
+            }
+          }
+          patch(run.liveTurn.tools)
+          for (const st of run.liveTurn.steps) patch(st.tools)
+          const data = result.data as { items?: Array<{ text: string; done: boolean }> } | undefined
+          if (call.name === 'todo_write' && Array.isArray(data?.items)) {
+            run.liveTurn.todo = data.items
+          }
+        }
+        emit({
+          type: 'tool-end',
+          id: call.id,
+          name: call.name,
+          ok: result.ok,
+          ms: result.ms,
+          bytes: result.content.length,
+          preview,
+          error: result.ok ? '' : result.content.slice(0, 500),
+          data: result.data,
+          images,
+        })
+      },
+      onVerifyStart: (label, round) => {
+        if (run.liveTurn) {
+          const item = { round, label, status: 'running' as const }
+          run.liveTurn.verifies.push({ ...item })
+          const cur = run.liveTurn.steps[run.liveTurn.steps.length - 1]
+          if (cur) {
+            cur.verifies = cur.verifies ?? []
+            cur.verifies.push({ ...item })
+          }
+        }
+        emit({ type: 'verify-start', label, round })
+      },
+      onVerifyEnd: (r, round) => {
+        const out = r.output.slice(0, 3000)
+        if (run.liveTurn) {
+          const patchVerify = (list: LiveTurnSnapshot['verifies']): boolean => {
+            const hit = list.find((v) => v.round === round && v.status === 'running')
+            if (!hit) return false
+            hit.label = r.label || hit.label
+            hit.status = r.ok ? 'ok' : 'fail'
+            hit.ms = r.ms
+            hit.exitCode = r.exitCode
+            hit.output = out
+            return true
+          }
+          const doneItem = { round, label: r.label, status: (r.ok ? 'ok' : 'fail') as 'ok' | 'fail', ms: r.ms, exitCode: r.exitCode, output: out }
+          if (!patchVerify(run.liveTurn.verifies)) run.liveTurn.verifies.push({ ...doneItem })
+          let patchedStep = false
+          for (let i = run.liveTurn.steps.length - 1; i >= 0; i--) {
+            const st = run.liveTurn.steps[i]!
+            if (st.verifies && patchVerify(st.verifies)) {
+              patchedStep = true
+              break
+            }
+          }
+          if (!patchedStep) {
+            const cur = run.liveTurn.steps[run.liveTurn.steps.length - 1]
+            if (cur) {
+              cur.verifies = cur.verifies ?? []
+              cur.verifies.push({ ...doneItem })
+            }
+          }
+        }
+        emit({
+          type: 'verify-end',
+          label: r.label,
+          round,
+          ok: r.ok,
+          exitCode: r.exitCode,
+          ms: r.ms,
+          timedOut: r.timedOut,
+          output: out,
+        })
+      },
+    }
+  }
+
+  /** 静态记忆规则放进 systemPrompt（保持不变以利于 Prompt Cache）；具体记忆条目走 runtimeContext */
+  const MEMORY_RULE_PROMPT =
+    '记忆规则：每轮结束前，把值得长期记住的事实写进记忆（remember 工具），默认就记，不要问用户要不要记。' +
+    '决定了某个做法、发现了项目的坑或约定、用户表达了偏好或禁忌，都记一条；一条只写一件事，写成陈述句。'
+
+  const formatMemoryContext = (items: Array<{ text: string }>): string => {
+    if (!items.length) return ''
+    const shown = items.slice(-40)
+    const body = shown.map((i) => `- ${i.text}`).join('\n')
+    const more = items.length > shown.length ? `\n（更早的 ${items.length - shown.length} 条省略）` : ''
+    return `当前工作目录已有的记忆（${items.length} 条）：\n${body}${more}`
+  }
+
+  /** 已启用技能的使用要点进 runtimeContext（启停变化才更新快照，不碰 system 前缀） */
+  const formatSkillsContext = (): string => {
+    const lines: string[] = []
+    for (const def of SKILL_DEFS) {
+      const st = skillStates?.[def.id]
+      if (!st?.enabled) continue
+      const cfg = st.config
+      if (def.id === 'archery') {
+        lines.push(
+          `- archery：Archery 只读数据库查询已启用（地址 ${cfg.url || 'http://10.1.10.129'}）。` +
+            '查生产库用它，不要用 shell 直连数据库；查陌生表先 desc 看注释再写 SQL；写操作走网页工单，不要尝试绕过。',
+        )
+      } else if (def.id === 'eo-deploy') {
+        lines.push(
+          `- eo：EO 部署工具已启用（Jenkins ${cfg.jenkinsUrl || 'http://10.1.10.141:8080/'}）。` +
+            '能效后端打包/发版/合并用它；先 list/branches 探路；build/deploy/redeploy/merge 逐条征得用户同意后带 allowMutating=true；prod 单独确认。',
+        )
+      } else if (def.id === 'weekly-report') {
+        lines.push('- weekly-report：能效周报 DOCX 生成已启用；内容用 data JSON 传入，必须来自用户给的事实，不要编造。')
+      } else if (def.id === 'jumpserver') {
+        lines.push(
+          `- jumpserver：JumpServer 堡垒机已启用（地址 ${cfg.url || 'http://js.everhomes.com'}，默认 koko 通道）。` +
+            '在服务器上跑命令用它，不要用 shell 直接 ssh；先 assets 找 id 再 run；修改/删除类命令逐条征得用户同意后带 allowMutating=true。',
+        )
+      }
+    }
+    return lines.length ? `已启用的技能插件：\n${lines.join('\n')}` : ''
+  }
+
+  const asker = new HostAsker()
+
+  const buildAgent = async (
+    forSession: Session = session,
+    overrides?: { memory?: MemoryStore; tools?: ReturnType<typeof createDefaultTools>; renderer?: Renderer; signal?: AbortSignal },
+  ): Promise<Agent> => {
+    const sid = forSession.id
+    const sessRoot = rootOf(forSession)
+    const curMemory = overrides?.memory ?? (sessRoot === opts.root ? memory : new MemoryStore(opts.dataDir, sessRoot))
+    const curTools =
+      overrides?.tools ??
+      (sessRoot === opts.root ? tools : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: curMemory, skills: () => skillStates }))
+    const sessBroker = new ApprovalBroker('ask', approver.forSession(sid))
+    return new Agent({
+      session: forSession,
+      llm,
+      tools: curTools,
+      policy: policyOf(forSession),
+      broker: sessBroker,
+      checkpoints,
+      audit,
+      dataDir: opts.dataDir,
+      renderer: overrides?.renderer,
+      maxSteps: opts.maxSteps,
+      verify: opts.noVerify ? null : opts.verify === '' ? undefined : { label: opts.verify },
+      systemPrompt: MEMORY_RULE_PROMPT,
+      runtimeContext: async () =>
+        [formatMemoryContext(await curMemory.all()), formatSkillsContext()].filter(Boolean).join('\n\n'),
+      ask: (req) => asker.ask(req, sid),
+      signal: overrides?.signal,
+      // 关掉看图时，截图只给路径、不读 base64
+      vision: opts.vision,
+    })
+  }
+
+  let agent = await buildAgent()
 
   /** 最后一轮有没有收尾（进程被杀/崩掉时 turn/start 后面就不会有 turn/end 了） */
   const unfinishedTurn = (): boolean => {
@@ -853,46 +907,48 @@ async function main(): Promise<void> {
     hasKey: Boolean(p.apiKey),
   })
 
-  const state = (): Record<string, unknown> => ({
-    type: 'ready',
-    session: session.id,
-    title: session.title(),
-    cwd: opts.root,
-    mode: policy.mode,
-    model: llm.cfg.model,
-    baseURL: opts.baseURL,
-    apiKeyMasked: maskKey(opts.apiKey),
-    hasKey: Boolean(opts.apiKey),
-    maxSteps: opts.maxSteps,
-    verify: opts.verify,
-    vision: opts.vision,
-    // 供应商列表：界面上的下拉/列表按它画；Key 只给门牌号
-    providers: providerList.map(publicProvider),
-    activeProvider: activeId,
-    usage: sessionUsage(),
-    contextWindow: contextWindowFor(sessionUsage().latestModel),
-    historyCount: session.events.length,
-    questions: questionPositions(),
-    // 轮区间：界面先画轮摘要行，滚到跟前再展开细节（不把上千条事件一次建完）
-    outline: session.outline(),
-    // 工具调用日志目录：界面上「设置」里直接显示出来，方便按日志改
-    logsDir: audit.logsDir,
-    // 有轮次在跑时把归属会话报出来：可能不是当前会话（切走了它还在跑）
-    runningSession: runningSession ?? null,
-    runningStep: runningSession ? runningStep : 0,
-    runningTurn: running && runningSession === session.id ? runningTurn : null,
-    // 上一次进程退出时这一轮没跑完：界面上如实标出来，别看着像正常结束
-    // 正在跑的这一轮本来就没闭合，不算「没跑完」——切回正在跑的会话时别多一条黄字吓人
-    unfinished: running && runningSession === session.id ? false : unfinishedTurn(),
-    // 切回正在跑的会话时，挂着的审批/提问要重新画出来，否则看着在跑却没法继续
-    pendingApproval: approver.last ?? null,
-    pendingQuestion: asker.last ?? null,
-  })
-
-  let controller: AbortController | undefined
-  let current: Promise<void> | undefined
-  /** 停止键的兜底：工具有不响应中断的，到时强制解锁界面 */
-  let stopWatchdog: ReturnType<typeof setTimeout> | undefined
+  const state = (): Record<string, unknown> => {
+    const curRun = activeRuns.get(session.id)
+    const runningSessions = [...activeRuns.keys()]
+    const primaryRunning = curRun ? session.id : (runningSessions[0] ?? null)
+    const primaryStep = curRun ? curRun.step : (primaryRunning ? (activeRuns.get(primaryRunning)?.step ?? 0) : 0)
+    return {
+      type: 'ready',
+      session: session.id,
+      title: session.title(),
+      cwd: opts.root,
+      mode: policy.mode,
+      model: llm.cfg.model,
+      baseURL: opts.baseURL,
+      apiKeyMasked: maskKey(opts.apiKey),
+      hasKey: Boolean(opts.apiKey),
+      maxSteps: opts.maxSteps,
+      verify: opts.verify,
+      vision: opts.vision,
+      // 供应商列表：界面上的下拉/列表按它画；Key 只给门牌号
+      providers: providerList.map(publicProvider),
+      activeProvider: activeId,
+      usage: sessionUsage(),
+      contextWindow: contextWindowFor(sessionUsage().latestModel),
+      historyCount: session.events.length,
+      questions: questionPositions(),
+      // 轮区间：界面先画轮摘要行，滚到跟前再展开细节（不把上千条事件一次建完）
+      outline: session.outline(),
+      // 工具调用日志目录：界面上「设置」里直接显示出来，方便按日志改
+      logsDir: audit.logsDir,
+      // 所有正在跑的会话列表 + 兼容旧字段 runningSession/runningStep
+      runningSessions,
+      runningSession: primaryRunning,
+      runningStep: primaryStep,
+      runningTurn: curRun ? curRun.liveTurn : null,
+      // 上一次进程退出时这一轮没跑完：界面上如实标出来，别看着像正常结束
+      // 正在跑的这一轮本来就没闭合，不算「没跑完」——切回正在跑的会话时别多一条黄字吓人
+      unfinished: curRun ? false : unfinishedTurn(),
+      // 切回正在跑的会话时，挂着的审批/提问要重新画出来，否则看着在跑却没法继续
+      pendingApproval: approver.lastFor(session.id) ?? null,
+      pendingQuestion: asker.lastFor(session.id) ?? null,
+    }
+  }
 
   // 本会话的用量（audit.cost() 是全库累计，界面上看着会误导）
   const sessionUsage = (forSession: Session = session): {
@@ -949,18 +1005,18 @@ async function main(): Promise<void> {
     return { text: `${text}\n\n[附件] 指定的 ${paths.length} 个文件都没读到（可能已被删除或没有权限）` }
   }
 
-  const runTask = async (
-    text: string,
-    files?: Attachment[],
-    target?: { session: Session; agent: Agent },
-  ): Promise<void> => {
-    if (running) {
-      // 同一时间只允许一轮：如果它在别的会话里跑着，说清是哪个会话，别让人以为卡住
-      const where = runningSession && runningSession !== session.id ? '（在另一个会话里跑着）' : ''
+  /**
+   * 为指定会话开启一轮：不同会话可以同时并发运行；同一会话内同时只允许一轮在跑。
+   * 同步占坑 activeRuns，避免连点两次发送在 prepare() 期间竞态重入。
+   */
+  const startTurn = (targetSession: Session, text: string, paths: string[]): void => {
+    const sid = targetSession.id
+    if (activeRuns.has(sid)) {
       send({
         type: 'error',
-        message: `上一轮还没结束${where}：等它跑完，或切回去点停止`,
-        runningSession: runningSession ?? null,
+        session: sid,
+        message: '当前会话上一轮还没结束：可以直接发消息插话，或点停止',
+        runningSession: sid,
       })
       return
     }
@@ -974,92 +1030,121 @@ async function main(): Promise<void> {
       })
       return
     }
-    // 这一轮绑定发起时的会话与 agent：中途切到别的会话时，内容、记忆、用量都要落回原会话
-    const turnSession = target?.session ?? session
-    const turnAgent = target?.agent ?? agent
-    running = true
-    controller = new AbortController()
-    const myController = controller
-    turnAgent.signal = controller.signal
-    eventSession = turnSession.id
-    runningSession = turnSession.id
-    runningStep = 0
+
     const t0 = Date.now()
-    // 时间线按这一轮的起点算，状态行那颗计时器读的就是它
-    timeline = new TurnTimeline(t0)
-    reasonT0 = 0
-    try {
-      const r = await turnAgent.runTurn(text, files)
-      // 本轮记下的记忆：按时间戳挑出这一轮新写的，落进会话事件（历史回放要用）
-      try {
-        const fresh = (await memory.all()).filter((m) => m.at >= t0 - 1)
-        if (fresh.length) {
-          const items = fresh.map((m) => ({ id: m.id, text: m.text, at: m.at }))
-          await turnSession.append({ kind: 'memory/saved', items })
-          if (runningTurn) runningTurn.memories.push(...items.map((m) => ({ id: m.id, text: m.text })))
-          send({ type: 'memory-saved', items })
-        }
-      } catch (e) {
-        send({ type: 'error', message: `记忆收尾失败：${(e as Error).message}` })
-      }
-      if (turnPerf) {
-        perf.span('turn', Date.now() - turnPerf.t0, {
-          reason: r.reason,
-          first_ms: turnPerf.firstMs,
-          deltas: turnPerf.deltas,
-          texts: turnPerf.texts,
-          steps: runningStep,
-        })
-        turnPerf = null
-      }
-      lagState.busy = false
-      send({ type: 'turn-end', reason: r.reason, ms: Date.now() - t0, text: r.text, stats: timeline?.stats() ?? null })
-    } catch (e) {
-      if (turnPerf) {
-        perf.span('turn', Date.now() - turnPerf.t0, {
-          reason: 'error',
-          first_ms: turnPerf.firstMs,
-          deltas: turnPerf.deltas,
-          error: (e as Error).message.slice(0, 200),
-        })
-        turnPerf = null
-      }
-      lagState.busy = false
-      send({ type: 'error', message: (e as Error).message })
-      send({ type: 'turn-end', reason: 'error', ms: Date.now() - t0, text: '', stats: timeline?.stats() ?? null })
-    } finally {
-      // 只有「还是当前这一轮」才清状态：兜底强制收尾后用户可能已经发起了新一轮，
-      // 旧的那一轮随后收尾不能把新一轮的 running 抹掉
-      if (controller === myController) {
-        running = false
-        controller = undefined
-        turnAgent.signal = undefined
-        if (stopWatchdog) {
-          clearTimeout(stopWatchdog)
-          stopWatchdog = undefined
-        }
-        const usage = sessionUsage(turnSession)
-        send({ type: 'usage', ...usage, contextWindow: contextWindowFor(usage.latestModel) })
-        // 上面的收尾事件还得带这一轮的会话，清空放最后
-        eventSession = undefined
-        runningSession = undefined
-        runningStep = 0
-        runningTurn = null
-      }
+    const sessRoot = rootOf(targetSession)
+    const turnMemory = sessRoot === opts.root ? memory : new MemoryStore(opts.dataDir, sessRoot)
+    const turnTools =
+      sessRoot === opts.root
+        ? tools
+        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: turnMemory, skills: () => skillStates })
+    const runController = new AbortController()
+    const run: ActiveRun = {
+      sessionId: sid,
+      session: targetSession,
+      agent: undefined as unknown as Agent,
+      memory: turnMemory,
+      controller: runController,
+      timeline: new TurnTimeline(t0),
+      reasonT0: 0,
+      turnPerf: null,
+      step: 0,
+      liveTurn: null,
     }
+    activeRuns.set(sid, run)
+    lagState.busy = true
+
+    const execPromise = (async (): Promise<void> => {
+      const turnRenderer = createRunRenderer(run)
+      const turnAgent = await buildAgent(targetSession, {
+        memory: turnMemory,
+        tools: turnTools,
+        renderer: turnRenderer,
+        signal: runController.signal,
+      })
+      run.agent = turnAgent
+      try {
+        const prepared = await prepare(text, paths, targetSession)
+        const r = await turnAgent.runTurn(prepared.text, prepared.files)
+        // 本轮记下的记忆：按时间戳挑出这一轮新写的，落进会话事件（历史回放要用）
+        try {
+          const fresh = (await turnMemory.all()).filter((m) => m.at >= t0 - 1)
+          if (fresh.length) {
+            const items = fresh.map((m) => ({ id: m.id, text: m.text, at: m.at }))
+            await targetSession.append({ kind: 'memory/saved', items })
+            if (run.liveTurn) run.liveTurn.memories.push(...items.map((m) => ({ id: m.id, text: m.text })))
+            send({ type: 'memory-saved', session: sid, items })
+          }
+        } catch (e) {
+          send({ type: 'error', session: sid, message: `记忆收尾失败：${(e as Error).message}` })
+        }
+        if (run.turnPerf) {
+          perf.span('turn', Date.now() - run.turnPerf.t0, {
+            reason: r.reason,
+            first_ms: run.turnPerf.firstMs,
+            deltas: run.turnPerf.deltas,
+            texts: run.turnPerf.texts,
+            steps: run.step,
+          })
+          run.turnPerf = null
+        }
+        send({
+          type: 'turn-end',
+          session: sid,
+          reason: r.reason,
+          ms: Date.now() - t0,
+          text: r.text,
+          stats: run.timeline.stats(),
+        })
+      } catch (e) {
+        if (run.turnPerf) {
+          perf.span('turn', Date.now() - run.turnPerf.t0, {
+            reason: 'error',
+            first_ms: run.turnPerf.firstMs,
+            deltas: run.turnPerf.deltas,
+            error: (e as Error).message.slice(0, 200),
+          })
+          run.turnPerf = null
+        }
+        send({ type: 'error', session: sid, message: (e as Error).message })
+        send({
+          type: 'turn-end',
+          session: sid,
+          reason: 'error',
+          ms: Date.now() - t0,
+          text: '',
+          stats: run.timeline.stats(),
+        })
+      } finally {
+        // 只有「还是这一轮」才清状态：兜底强制收尾后同会话可能已发起新一轮
+        if (activeRuns.get(sid) === run) {
+          if (run.stopWatchdog) {
+            clearTimeout(run.stopWatchdog)
+            run.stopWatchdog = undefined
+          }
+          turnAgent.signal = undefined
+          const usage = sessionUsage(targetSession)
+          send({ type: 'usage', session: sid, ...usage, contextWindow: contextWindowFor(usage.latestModel) })
+          activeRuns.delete(sid)
+          lagState.busy = activeRuns.size > 0
+        }
+      }
+    })()
+
+    run.promise = execPromise
   }
 
   /**
-   * 切会话 / 切目录 / 删会话之前，先把当前这一轮停干净：
-   * abort 掉模型请求与工具，把挂着的审批、提问当作取消，再等它走完收尾（最多 5 秒）。
+   * 切目录 / 删会话之前，只停掉指定会话正在跑的那一轮，不影响其他并发会话。
    * 返回 false 表示没停下来（有工具不响应中断）。
    */
-  const stopCurrentTurn = async (): Promise<boolean> => {
-    if (!running) return true
-    controller?.abort()
-    approver.rejectAll()
-    asker.rejectAll()
-    const c = current
+  const stopSessionTurn = async (sid: string): Promise<boolean> => {
+    const run = activeRuns.get(sid)
+    if (!run) return true
+    run.controller.abort()
+    approver.rejectSession(sid)
+    asker.rejectSession(sid)
+    const c = run.promise
     if (c) {
       let timer: ReturnType<typeof setTimeout> | undefined
       const cap = new Promise<void>((ok) => {
@@ -1071,7 +1156,7 @@ async function main(): Promise<void> {
         if (timer) clearTimeout(timer)
       }
     }
-    return !running
+    return !activeRuns.has(sid)
   }
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
@@ -1090,66 +1175,40 @@ async function main(): Promise<void> {
       case 'task': {
         const text = String(cmd.text ?? '').trim()
         const paths = Array.isArray(cmd.files) ? (cmd.files as unknown[]).filter((x): x is string => typeof x === 'string') : []
-        const run = async (): Promise<void> => {
-          // 这一轮绑定发起时的会话与 agent：中途切到别的会话也不会把内容写错地方
-          const target = { session, agent }
-          const p = await prepare(text, paths, target.session)
-          await runTask(p.text, p.files, target)
-        }
-        // 关键：不能 await —— 否则执行期间读不到 stdin，approve/abort 永远进不来（死锁）
+        // 关键：不能 await —— 否则执行期间读不到 stdin，approve/abort 与其他会话的 task 都进不来
         if (text || paths.length) {
-          const p = run()
-          current = p
-          // 只清自己：强制收尾之后新的一轮可能已经把 current 换掉了
-          void p.finally(() => {
-            if (current === p) current = undefined
-          })
+          startTurn(session, text, paths)
         }
         break
       }
-      // 插队：这一轮还在跑的时候，用户这句话（连同附件）直接落进当前会话，模型下一步就能看到
-      // （不做新一轮：不重新计 turn、不动正在跑的工具）
+      // 插队：当前会话还在跑时，用户这句话直接落进当前会话；若当前会话没在跑，等同于正常发一轮
       case 'insert': {
         const text = String(cmd.text ?? '').trim()
         const paths = Array.isArray(cmd.files) ? (cmd.files as unknown[]).filter((x): x is string => typeof x === 'string') : []
         if (!text && !paths.length) break
-        if (running) {
-          // 正在跑的是别的会话：这条插话落不进那一轮的上下文，说清楚别让人以为没生效
-          if (runningSession && runningSession !== session.id) {
-            send({ type: 'error', message: '另一个会话还在跑：插话要用在那个会话里，先切回去', runningSession })
-            break
-          }
+        const active = activeRuns.get(session.id)
+        if (active) {
           // 附件照样先入库再追加：图片会被 deriveMessages 读成 base64，文本类内联，
           // 所以插话带图和带文件跟正常发一轮是同一套处理
-          const target = session
+          const target = active.session
           const p = await prepare(text, paths, target)
           await target.append({ kind: 'user/message', text: p.text, ...(p.files?.length ? { files: p.files } : {}) })
           const display = text || p.text
-          const rt = runningTurn as LiveTurnSnapshot | null
-          if (rt) {
-            const cur = rt.steps[rt.steps.length - 1]
+          if (active.liveTurn) {
+            const cur = active.liveTurn.steps[active.liveTurn.steps.length - 1]
             if (cur) {
               cur.interjections = cur.interjections ?? []
               cur.interjections.push({ text: display, ...(p.files?.length ? { files: p.files } : {}), at: Date.now() })
             }
           }
-          send({ type: 'user-insert', text: display, files: p.files ?? [] })
+          send({ type: 'user-insert', session: target.id, text: display, files: p.files ?? [] })
           const n = p.files?.length ?? 0
           send({ type: 'notice', text: n ? `已插话（带 ${n} 个附件）：模型下一步就能看到` : '已插话：模型下一步就能看到' })
           // 插话也是一条 user/message，索引里同样多一根白杠
-          send({ type: 'index', session: session.id, historyCount: session.events.length, questions: questionPositions() })
+          send({ type: 'index', session: target.id, historyCount: target.events.length, questions: questionPositions(target) })
         } else {
-          // 没在跑就等同于正常发一轮
-          const run = async (): Promise<void> => {
-            const target = { session, agent }
-            const p = await prepare(text, paths, target.session)
-            await runTask(p.text, p.files, target)
-          }
-          const p = run()
-          current = p
-          void p.finally(() => {
-            if (current === p) current = undefined
-          })
+          // 当前会话没在跑（即使别的会话在跑）就等同于在当前会话正常发一轮
+          startTurn(session, text, paths)
         }
         break
       }
@@ -1256,36 +1315,37 @@ async function main(): Promise<void> {
         break
       }
       case 'abort': {
-        // 界面只在「当前会话在跑」时给停止键，但保险起见再核对一次：
-        // 别让一次误点把另一个会话里跑着的活干掉
-        const want = String(cmd.session ?? '')
-        if (runningSession && want && want !== runningSession) {
-          send({ type: 'error', message: '当前会话没有在跑的轮次（另一个会话在跑，切回去再停）' })
+        // 按目标会话精确停止，绝不波及其他并发会话
+        const want = String(cmd.session ?? '').trim()
+        const targetId = want || session.id
+        const active = activeRuns.get(targetId) ?? (!want && activeRuns.size === 1 ? [...activeRuns.values()][0] : undefined)
+        if (!active) {
+          if (activeRuns.size > 0) {
+            send({ type: 'error', message: '当前会话没有在跑的轮次（另一个会话在跑，切回去再停）' })
+          }
           break
         }
-        controller?.abort()
-        approver.rejectAll()
-        asker.rejectAll()
+        active.controller.abort()
+        approver.rejectSession(active.sessionId)
+        asker.rejectSession(active.sessionId)
         // 连点两下停止：只回一句，别再造一颗兜底定时器
-        if (stopWatchdog) {
+        if (active.stopWatchdog) {
           send({ type: 'notice', text: '正在中断中，等这一轮退出' })
           break
         }
         send({ type: 'notice', text: '已中断当前轮' })
-        // 兜底：有工具不响应中断（长命令、挂着子进程树）时，20 秒后强制解锁界面，
+        // 兜底：有工具不响应中断（长命令、挂着子进程树）时，20 秒后强制解锁该会话，
         // 不让「点了停止」永远停在「执行中」
-        stopWatchdog = setTimeout(() => {
-          stopWatchdog = undefined
-          if (!running) return
-          running = false
-          runningSession = undefined
-          runningStep = 0
-          runningTurn = null
-          controller = undefined
+        const sid = active.sessionId
+        active.stopWatchdog = setTimeout(() => {
+          active.stopWatchdog = undefined
+          if (activeRuns.get(sid) !== active) return
+          activeRuns.delete(sid)
+          lagState.busy = activeRuns.size > 0
           send({ type: 'notice', text: '这一轮 20 秒还没有退出（有工具不响应中断），已强制结束并解锁界面' })
-          send({ type: 'turn-end', reason: 'cancelled', ms: 0, text: '', stats: timeline?.stats() ?? null })
+          send({ type: 'turn-end', session: sid, reason: 'cancelled', ms: 0, text: '', stats: active.timeline.stats() })
         }, 20_000)
-        stopWatchdog.unref?.()
+        active.stopWatchdog.unref?.()
         break
       }
       case 'answer': {
@@ -1737,7 +1797,7 @@ async function main(): Promise<void> {
         // 只在「当前会话自己这一轮在跑」时停：换了工具根，这一轮继续跑在旧根上会让人意外。
         // 另一个会话在跑不受影响（它用着自己那份 tools/agent）。
         const dir = resolve(String(cmd.dir ?? ''))
-        if (running && runningSession === session.id && !(await stopCurrentTurn())) {
+        if (activeRuns.has(session.id) && !(await stopSessionTurn(session.id))) {
           send({ type: 'error', message: '这一轮没停下来（可能有工具不响应），稍后再切目录' })
           break
         }
@@ -1750,7 +1810,7 @@ async function main(): Promise<void> {
         break
       }
       case 'new-session': {
-        // 新建会话不打断正在跑的那一轮：它在原会话里继续跑
+        // 新建会话不打断正在跑的轮次：它们在原会话里继续并发跑
         session = await Session.create(opts.dataDir, meta())
         attachReadModel(session)
         agent = await buildAgent()
@@ -1759,8 +1819,8 @@ async function main(): Promise<void> {
       }
       case 'delete-session': {
         const id = String(cmd.id ?? '')
-        // 删掉的正是正在跑的那个会话：先停下再删，否则它还会往已删除的目录里写
-        if (running && runningSession === id && !(await stopCurrentTurn())) {
+        // 删掉的正是正在跑的会话：只先停下这一个会话再删，不影响其他并发会话
+        if (activeRuns.has(id) && !(await stopSessionTurn(id))) {
           send({ type: 'error', message: '这一轮没停下来（可能有工具不响应），稍后再删' })
           break
         }
@@ -1868,7 +1928,7 @@ async function main(): Promise<void> {
         break
       }
       case 'compact': {
-        if (running && runningSession === session.id) {
+        if (activeRuns.has(session.id)) {
           send({ type: 'error', message: '当前会话正在运行，等这一轮结束后再执行 /compact' })
           break
         }
@@ -1891,7 +1951,7 @@ async function main(): Promise<void> {
         break
       }
       case 'undo': {
-        if (running && runningSession === session.id) {
+        if (activeRuns.has(session.id)) {
           send({ type: 'error', message: '当前会话正在运行，先停止再撤销' })
           break
         }
@@ -1913,13 +1973,19 @@ async function main(): Promise<void> {
         break
       }
       case 'load-session': {
-        // 切会话不中断正在跑的那一轮：它在原会话里继续跑（事件带它自己的 session），
-        // 切回来还能接着看、接着停。要停就切回去点停止。
+        // 切会话不中断正在跑的轮次：多个会话可以在后台继续跑（事件带各自的 session），
+        // 切回正在跑的会话直接复用内存里那个活 Session 实例，保证插话与实时投影一致。
         try {
           // 切走之前把旧会话的节流索引落盘，不然下次列表页要重新解析一遍
           await session.flushIndex().catch(() => {})
-          session = await Session.open(opts.dataDir, String(cmd.id ?? ''))
-          attachReadModel(session)
+          const targetId = String(cmd.id ?? '')
+          const active = activeRuns.get(targetId)
+          if (active) {
+            session = active.session
+          } else {
+            session = await Session.open(opts.dataDir, targetId)
+            attachReadModel(session)
+          }
           // 切到它自己的工作目录：不同会话可以待在不同项目里
           await adoptSessionRoot(session)
           agent = await buildAgent()
@@ -2091,10 +2157,11 @@ async function main(): Promise<void> {
     }
   }
 
-  // GUI 关掉（stdin 结束）时：中断在跑的轮次，把所有悬着的审批拒掉，再退出
-  controller?.abort()
-  await current
+  // GUI 关掉（stdin 结束）时：中断所有在跑的轮次，把所有悬着的审批/提问拒掉，再退出
+  for (const r of activeRuns.values()) r.controller.abort()
   approver.rejectAll()
+  asker.rejectAll()
+  await Promise.allSettled([...activeRuns.values()].map((r) => r.promise).filter(Boolean))
   flushDeltas()
   await session.flushIndex().catch(() => {})
   perf.summary({ uptime_ms: Date.now() - bootT0 })

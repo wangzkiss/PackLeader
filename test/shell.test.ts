@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { existsSync } from 'node:fs'
-import { resolveShell, runShell } from '../src/tools/shell.ts'
+import { createShellTools, resolveShell, runShell } from '../src/tools/shell.ts'
 
 const isWin = process.platform === 'win32'
 
@@ -54,4 +54,28 @@ test('shell: Windows 上每条命令都带 UTF-8 前缀', () => {
   const shell = resolveShell()
   const line = shell.args('echo hi').join(' ')
   assert.ok(/OutputEncoding|chcp 65001/.test(line), `前缀丢了：${line}`)
+})
+
+test('shell: 工具超时不再抛 timeoutMs is not defined，且保留已有 stdout', async () => {
+  const [tool] = createShellTools({ cwd: process.cwd() })
+  // 用原生命令直接写 stdout：PowerShell 的 Write-Output 走格式化管道，进程被强杀时
+  // 缓冲区里的对象还没落到管道就丢了——测「保留已有 stdout」必须用真正写出去的字节
+  const cmd = isWin
+    ? "[Console]::Out.WriteLine('partial-before-timeout'); [Console]::Out.Flush(); Start-Sleep -Seconds 5"
+    : "echo 'partial-before-timeout'; sleep 5"
+  const out = await tool!.run(
+    { root: process.cwd(), spillDir: process.cwd(), maxOutputBytes: 65536, readFiles: new Set() },
+    { command: cmd, timeout_ms: 450 },
+  )
+  assert.match(out.content, /partial-before-timeout/, '超时前的输出必须保留，不能被异常吞掉')
+  assert.match(out.content, /命令超时被终止：超过 450ms/)
+})
+
+test('shell: 子进程环境注入 PYTHONIOENCODING=utf-8 与 PYTHONUTF8=1', async () => {
+  const cmd = isWin
+    ? 'Write-Output "$env:PYTHONIOENCODING|$env:PYTHONUTF8"'
+    : 'printf "%s|%s\\n" "$PYTHONIOENCODING" "$PYTHONUTF8"'
+  const r = await runShell(cmd, { cwd: process.cwd() })
+  assert.equal(r.exitCode, 0)
+  assert.match(r.stdout.trim(), /^utf-8\|1$/)
 })

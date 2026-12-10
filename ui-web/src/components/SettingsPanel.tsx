@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { Provider, SkillItem } from '../types'
-import { SkillsSection } from './SkillsSection'
+import type { Provider } from '../types'
+
 
 export interface SettingsSave {
   mode: 'edit' | 'add'
@@ -36,9 +36,6 @@ interface Props {
   onRemove: (id: string) => void
   onNeedModels: (req: PullRequest) => void
   onClose: () => void
-  skills: SkillItem[]
-  onSkillsLoad: () => void
-  onSkillsSave: (payload: Record<string, { enabled: boolean; config: Record<string, string> }>) => void
 }
 
 interface ModelDraftRow {
@@ -93,9 +90,6 @@ export function SettingsPanel({
   onRemove,
   onNeedModels,
   onClose,
-  skills,
-  onSkillsLoad,
-  onSkillsSave,
 }: Props) {
   const uidRef = useRef(1)
   const makeRow = (m = '', k = ''): ModelDraftRow => ({ uid: uidRef.current++, model: m, k })
@@ -673,7 +667,6 @@ export function SettingsPanel({
           />
           <div className="settings-hint">性能日志 / 界面日志 / 工具流水都落这里；改完下次启动生效。</div>
 
-          <SkillsSection skills={skills} onLoad={onSkillsLoad} onSave={onSkillsSave} />
         </div>
 
         <div className="settings-foot">

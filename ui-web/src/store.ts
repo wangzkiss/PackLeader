@@ -58,6 +58,7 @@ export interface State {
   historyCount: number
   running: boolean
   runningSession: string | null
+  runningSessions: string[]
   runningStep: number
   sessions: SessionItem[]
   sessionsLoaded: boolean
@@ -121,6 +122,7 @@ export const initialState = (): State => ({
   historyCount: 0,
   running: false,
   runningSession: null,
+  runningSessions: [],
   runningStep: 0,
   sessions: [],
   sessionsLoaded: false,
@@ -219,10 +221,22 @@ const ensureLive = (s: State): LiveTurn | null => {
   return { ...liveBase(turn), step: Math.max(1, s.runningStep || 1) }
 }
 
+const addRunning = (list: string[], id: string): string[] =>
+  !id || list.includes(id) ? list : [...list, id]
+
+const dropRunning = (list: string[], id: string): string[] =>
+  list.filter((x) => x !== id)
+
+const sessionLabelOf = (s: State, id: string): string => {
+  const hit = s.sessions.find((x) => x.id === id)
+  const title = (hit?.title ?? '').trim()
+  return title ? `「${title.slice(0, 18)}${title.length > 18 ? '…' : ''}」` : '后台会话'
+}
+
 const TURN_TYPES = new Set([
   'turn-start', 'step', 'text', 'reasoning', 'assistant-end', 'tool-start', 'tool-end',
   'verify-start', 'verify-end', 'user-insert',
-  'approval', 'question', 'usage', 'context-usage', 'turn-end', 'memory-saved', 'memory-undone',
+  'approval', 'question', 'usage', 'context-usage', 'turn-end', 'memory-saved', 'memory-undone', 'index',
 ])
 
 const applyEvent = (s: State, e: HostEvent): State => {
@@ -234,18 +248,28 @@ const applyEvent = (s: State, e: HostEvent): State => {
     next = { ...next, lastSeq: e.seq }
   }
 
-  // 后台会话（切走了它还在跑）的事件不画进当前聊天区，只在结束时提示一句并清掉运行态
+  // 后台会话（切走了它还在跑）的事件不画进当前聊天区，只在起止/等待确认时同步运行集与提示
   if (e.session && s.sessionId && e.session !== s.sessionId && TURN_TYPES.has(e.type)) {
+    const bgId = String(e.session)
     if (e.type === 'turn-end') {
+      const runningSessions = dropRunning(next.runningSessions, bgId)
       next = toast(
-        { ...next, runningSession: null, runningStep: 0, bgEndedNonce: next.bgEndedNonce + 1 },
+        {
+          ...next,
+          runningSessions,
+          runningSession: runningSessions[0] ?? null,
+          bgEndedNonce: next.bgEndedNonce + 1,
+        },
         'info',
-        '后台会话跑完了',
+        `${sessionLabelOf(next, bgId)}已跑完`,
       )
     } else if (e.type === 'turn-start') {
-      next = { ...next, runningSession: String(e.session), runningStep: 1 }
-    } else if (e.type === 'step') {
-      next = { ...next, runningStep: Number(e.step ?? next.runningStep) }
+      const runningSessions = addRunning(next.runningSessions, bgId)
+      next = { ...next, runningSessions, runningSession: next.runningSession ?? bgId }
+    } else if (e.type === 'approval') {
+      next = toast(next, 'info', `${sessionLabelOf(next, bgId)}需要审批确认`)
+    } else if (e.type === 'question') {
+      next = toast(next, 'info', `${sessionLabelOf(next, bgId)}正在等待你的回答`)
     }
     return next
   }
@@ -257,7 +281,12 @@ const applyEvent = (s: State, e: HostEvent): State => {
       const mode = (String(e.mode ?? s.mode) as Mode) ?? s.mode
       const providers = (Array.isArray(e.providers) ? e.providers : s.providers) as Provider[]
       const baseURL = String(e.baseURL ?? '')
-      const isRunningHere = Boolean(e.runningSession) && String(e.runningSession) === sessionId
+      const runningSessions = Array.isArray(e.runningSessions)
+        ? (e.runningSessions as unknown[]).map(String).filter(Boolean)
+        : e.runningSession
+          ? [String(e.runningSession)]
+          : []
+      const isRunningHere = runningSessions.includes(sessionId)
       const rt = e.runningTurn as Partial<LiveTurn> | null | undefined
       let live: LiveTurn | null = changed ? null : s.live
       if (isRunningHere && (!live || (rt && ((rt.steps?.length ?? 0) > live.steps.length || (rt.tools?.length ?? 0) > live.tools.length || (rt.reasoning?.length ?? 0) > live.reasoning.length)))) {
@@ -297,7 +326,8 @@ const applyEvent = (s: State, e: HostEvent): State => {
         contextWindow: e.contextWindow === null || e.contextWindow === undefined ? null : Number(e.contextWindow),
         historyCount: Number(e.historyCount ?? 0),
         running: isRunningHere,
-        runningSession: e.runningSession ? String(e.runningSession) : null,
+        runningSessions,
+        runningSession: isRunningHere ? sessionId : (runningSessions[0] ?? null),
         runningStep: Number(e.runningStep ?? 0),
         approval: (e.pendingApproval as Approval) ?? (changed ? null : s.approval),
         question: (e.pendingQuestion as Question) ?? (changed ? null : s.question),
@@ -361,7 +391,17 @@ const applyEvent = (s: State, e: HostEvent): State => {
       const live = liveBase(turn)
       live.userText = String(e.text ?? '')
       live.files = Array.isArray(e.files) ? (e.files as LiveTurn['files']) : []
-      return { ...next, live, running: true, runningSession: s.sessionId, approval: null, question: null }
+      const sid = String(e.session ?? s.sessionId)
+      const runningSessions = addRunning(next.runningSessions, sid)
+      return {
+        ...next,
+        live,
+        running: true,
+        runningSessions,
+        runningSession: sid || s.sessionId,
+        approval: null,
+        question: null,
+      }
     }
     case 'step': {
       const live = ensureLive(s)
@@ -563,7 +603,18 @@ const applyEvent = (s: State, e: HostEvent): State => {
       }
     }
     case 'turn-end': {
-      if (!s.live) return { ...next, running: false, runningSession: null, runningStep: 0, historyNonce: s.historyNonce + 1 }
+      const sid = String(e.session ?? s.sessionId)
+      const runningSessions = dropRunning(next.runningSessions, sid)
+      if (!s.live) {
+        return {
+          ...next,
+          running: false,
+          runningSessions,
+          runningSession: runningSessions[0] ?? null,
+          runningStep: 0,
+          historyNonce: s.historyNonce + 1,
+        }
+      }
       const status = String(e.reason ?? 'done') as LiveTurn['status']
       const now = typeof e.at === 'number' && e.at > 0 ? e.at : Date.now()
       const steps = updateLastStep(s.live, (cur) => closeStepThought(cur, now))
@@ -571,7 +622,8 @@ const applyEvent = (s: State, e: HostEvent): State => {
         ...next,
         live: { ...s.live, status, ms: Number(e.ms ?? 0), text: s.live.text || String(e.text ?? ''), steps },
         running: false,
-        runningSession: null,
+        runningSessions,
+        runningSession: runningSessions[0] ?? null,
         runningStep: 0,
         historyNonce: s.historyNonce + 1,
       }
@@ -699,8 +751,13 @@ const applyEvent = (s: State, e: HostEvent): State => {
     }
     case 'notice':
       return toast(next, 'info', String(e.text ?? ''))
-    case 'error':
-      return toast(next, 'error', String(e.message ?? '出错了'))
+    case 'error': {
+      const prefix =
+        e.session && s.sessionId && String(e.session) !== s.sessionId
+          ? `${sessionLabelOf(next, String(e.session))}：`
+          : ''
+      return toast(next, 'error', `${prefix}${String(e.message ?? '出错了')}`)
+    }
     default:
       return next
   }

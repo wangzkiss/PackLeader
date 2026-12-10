@@ -55,7 +55,12 @@ function runPython(
     const killTree = () => {
       if (process.platform === 'win32' && child.pid) {
         try {
-          spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
+          const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore',
+          })
+          killer.on('error', () => undefined)
+          killer.unref?.()
         } catch {
           child.kill()
         }
@@ -303,6 +308,122 @@ export function createSkillTools(opts: {
           return outcomeOf(r, py.file)
         }
         return exec(ctx, def, cli, timeoutMs)
+      },
+    })
+  }
+
+  // ---------- eo：Jenkins 打包/发版/合并 ----------
+  {
+    const def = defOf('eo-deploy')
+    const EO_ACTIONS = ['list', 'branches', 'build', 'deploy', 'redeploy', 'merge'] as const
+    const WRITE_ACTIONS = new Set(['build', 'deploy', 'redeploy', 'merge'])
+    tools.push({
+      name: 'eo',
+      description:
+        'EO 部署工具（Jenkins + GitLab）：对能效后端服务打包/发版/分支合并。action=list 列服务（kind=services）或环境（kind=envs）；branches 列某服务分支（service 必填）；build 只打包（services+branch）；deploy 打包+发版（services+branch+envs）；redeploy 不打包重发；merge 分支合并（services+from+to，可选 squash/removeSource/deploy）。' +
+        'services 语法：alarm / alarm,workorder / alarm:dev,workorder:2.6.0；envs：dev/test/prod 逗号分隔。可选 pushswr、mergeFrom（部署前预合并）、squash、concurrency（多服务并发数，默认 4，1=串行；多工程打包发布默认并发，不要逐个串行调用）。' +
+        '纪律：先 list/branches 确认服务与分支；build/deploy/redeploy/merge 是修改类操作，先向用户展示服务+分支+环境+影响并得到本次明确同意，再带 allowMutating=true 重发；prod 生产环境必须单独确认。构建日志落技能目录 logs/，失败用 logtail 看尾部。凭据在设置面板配置，不要索要或回显。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: [...EO_ACTIONS], description: '要做的动作' },
+          kind: { type: 'string', enum: ['services', 'envs'], description: 'list 的子项' },
+          service: { type: 'string', description: 'branches 的服务名' },
+          services: { type: 'string', description: '服务（逗号分隔，可 name:branch）' },
+          branch: { type: 'string', description: '分支名' },
+          envs: { type: 'string', description: '环境 dev/test/prod，逗号分隔' },
+          from: { type: 'string', description: 'merge 源分支' },
+          to: { type: 'string', description: 'merge 目标分支' },
+          pushswr: { type: 'boolean', description: '打包推 SWR 私仓' },
+          mergeFrom: { type: 'string', description: '部署前预合并的源分支' },
+          squash: { type: 'boolean', description: '合并压缩 commit' },
+          removeSource: { type: 'boolean', description: 'merge 后删源分支' },
+          deploy: { type: 'string', description: 'merge 后自动部署的环境' },
+          concurrency: { type: 'number', description: '多服务并发数（默认 4，1=串行）' },
+          allowMutating: { type: 'boolean', description: '用户已逐条明确同意后放行修改类操作；默认 false' },
+        },
+        required: ['action'],
+      },
+      permission: 'write',
+      dangerOf: (args) => {
+        const a = String(args.action ?? '')
+        if (!WRITE_ACTIONS.has(a)) return null
+        const envs = String(args.envs ?? args.deploy ?? '')
+        const prod = /prod/i.test(envs)
+        return { why: prod ? 'EO 生产环境发版（必须单独确认）' : `EO ${a}（修改类操作，需逐条确认）`, match: `${a} ${args.services ?? ''} ${envs}`.trim() }
+      },
+      run: async (ctx, args) => {
+        const action = needString(args, 'action')
+        if (!(EO_ACTIONS as readonly string[]).includes(action))
+          return { content: `未知 action：${action}（可用：${EO_ACTIONS.join('/')}）`, exitCode: 2 }
+        const allow = args.allowMutating === true
+        if (WRITE_ACTIONS.has(action) && !allow) {
+          return {
+            content:
+              `[拒绝执行] ${action} 是修改类操作。先向用户展示：服务 + 分支 + 环境 + 影响，得到本次明确同意后带 allowMutating=true 重发（界面还会弹审批卡）。prod 必须单独确认。`,
+            exitCode: 3,
+          }
+        }
+        const cli: string[] = [action]
+        if (action === 'list') cli.push(optString(args, 'kind') === 'envs' ? 'envs' : 'services')
+        else if (action === 'branches') cli.push(needString(args, 'service'))
+        else if (action === 'merge') {
+          cli.push(needString(args, 'services'), '--from', needString(args, 'from'), '--to', needString(args, 'to'))
+          if (args.squash === true) cli.push('--squash')
+          if (args.removeSource === true) cli.push('--remove-source')
+          const dep = optString(args, 'deploy')
+          if (dep) cli.push('--deploy', dep)
+        } else {
+          cli.push(needString(args, 'services'), needString(args, 'branch'))
+          if (action !== 'build') cli.push(optString(args, 'envs') || 'dev')
+          if (args.pushswr === true) cli.push('--pushswr')
+          const mf = optString(args, 'mergeFrom')
+          if (mf) cli.push('--merge-from', mf)
+          if (args.squash === true) cli.push('--squash')
+        }
+        const conc = optNumber(args, 'concurrency')
+        if (conc !== undefined && action !== 'list' && action !== 'branches') {
+          cli.push('--concurrency', String(Math.max(1, Math.min(16, Math.round(conc)))))
+        }
+        return exec(ctx, def, cli, 600_000)
+      },
+    })
+  }
+
+  // ---------- weekly-report：周报 DOCX ----------
+  {
+    const def = defOf('weekly-report')
+    tools.push({
+      name: 'weekly-report',
+      description:
+        '生成能效项目组周报 DOCX（固定版式：本周工作/问题/下周计划）。data 传 JSON 字符串（title/week/dates/author/this_week/issues/next_week，结构见技能说明）；不传 data 按脚本内置样例生成（仅版式验证）。out 为输出 docx 绝对路径（建议用户工作目录）。内容必须来自用户给的事实，不要编造；依赖 python-docx，不访问网络。',
+      parameters: {
+        type: 'object',
+        properties: {
+          data: { type: 'string', description: '周报内容 JSON 字符串（可选）' },
+          out: { type: 'string', description: '输出 docx 绝对路径（可选）' },
+        },
+      },
+      permission: 'write',
+      run: async (ctx, args) => {
+        const st = opts.states()?.[def.id]
+        if (!st?.enabled) return { content: '技能 weekly-report 未启用：在 设置 → 技能插件 里打开它。', exitCode: 1 }
+        const rt = await skillRuntime(opts.dataDir, def, st)
+        const py = resolvePython(st.config.python)
+        if (!py) return { content: '找不到 Python：在设置里填 Python 路径。', exitCode: 1 }
+        const cli: string[] = []
+        const data = optString(args, 'data')
+        const out = optString(args, 'out')
+        if (data) cli.push('--data', data)
+        if (out) cli.push('--out', out)
+        const r = await runPython(py, rt.script, cli, {
+          cwd: rt.dir,
+          env: rt.env,
+          timeoutMs: 120_000,
+          signal: ctx.signal,
+          maxBytes: ctx.maxOutputBytes,
+        })
+        return outcomeOf(r, py.file)
       },
     })
   }

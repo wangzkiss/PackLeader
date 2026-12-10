@@ -24,6 +24,7 @@ import { LiveTurnCard } from './components/LiveTurnCard'
 import { Composer } from './components/Composer'
 import { ApprovalCard, QuestionCard } from './components/Cards'
 import { SettingsPanel } from './components/SettingsPanel'
+import { SkillsPanel } from './components/SkillsPanel'
 import type { SettingsSave } from './components/SettingsPanel'
 import { SessionDialog } from './components/SessionDialog'
 import { ContextCard, ModeMenu, ModelMenu } from './components/Menus'
@@ -65,6 +66,7 @@ function ToastItem({ t, drop }: { t: { id: number; kind: string; text: string };
 export default function App() {
   const [state, dispatch] = useReducer(reducer, undefined, initialState)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [skillsOpen, setSkillsOpen] = useState(false)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [fileUrls, setFileUrls] = useState<Record<string, string>>({})
   const [preview, setPreview] = useState<string | null>(null)
@@ -538,12 +540,12 @@ export default function App() {
 
   return (
     <div className="app" onDragOver={onDragOver} onDrop={onDrop} onPaste={onPaste}>
-      <TitleBar title={state.title} connected={state.connected} onSettings={openSettings} />
+      <TitleBar title={state.title} connected={state.connected} onSettings={openSettings} onSkills={() => setSkillsOpen(true)} />
       <div className="body">
         <Sidebar
           sessions={state.sessions}
           activeId={state.sessionId}
-          runningSession={state.runningSession}
+          runningSessions={state.runningSessions}
           searchQuery={state.searchQuery}
           searchHits={state.searchHits}
           onSearch={onSearch}
@@ -716,10 +718,15 @@ export default function App() {
               ...(req.apiKey ? { apiKey: req.apiKey } : {}),
             })
           }
-          skills={state.skills}
-          onSkillsLoad={() => void sendCmd({ cmd: 'skills-list' })}
-          onSkillsSave={(skills) => void sendCmd({ cmd: 'skills-save', skills })}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      {skillsOpen && (
+        <SkillsPanel
+          skills={state.skills}
+          onLoad={() => void sendCmd({ cmd: 'skills-list' })}
+          onSave={(skills) => void sendCmd({ cmd: 'skills-save', skills })}
+          onClose={() => setSkillsOpen(false)}
         />
       )}
       {state.dialog && (

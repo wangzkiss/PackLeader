@@ -1,9 +1,10 @@
 import { memo, useMemo, useState } from 'react'
 import { buildDetailTimeline, buildSummaryTimeline, type TextBlock } from '../timeline'
-import type { RawEvent, SessionTurn, TodoItem } from '../types'
+import type { LiveFile, RawEvent, SessionTurn, TodoItem } from '../types'
 import { Markdown } from './Markdown'
 import { TodoCard } from './TodoCard'
 import { TurnTimelineFlow } from './TurnTimelineFlow'
+import { stripAttachmentBlock, UserMessageAttachments } from './UserMessageAttachments'
 
 const mmss = (ms: number): string => {
   const s = Math.max(0, Math.floor(ms / 1000))
@@ -30,21 +31,24 @@ const statusText = (status: string): string => {
   }
 }
 
-function UserBubble({ text, files }: { text: string; files?: Array<{ name?: string }> }) {
-  if (!text.trim() && !(files?.length ?? 0)) return null
+function UserBubble({
+  text,
+  files,
+  fileUrls,
+  onPreview,
+}: {
+  text: string
+  files?: LiveFile[]
+  fileUrls?: Record<string, string>
+  onPreview?: (path: string) => void
+}) {
+  const cleanText = stripAttachmentBlock(text)
+  if (!cleanText.trim() && !(files?.length ?? 0)) return null
   return (
     <div className="user-row">
       <div className="user-bubble">
-        {text.trim() && <div className="user-text">{text}</div>}
-        {files && files.length > 0 && (
-          <div className="user-files">
-            {files.map((f, i) => (
-              <span key={i} className="user-file">
-                {f.name || '附件'}
-              </span>
-            ))}
-          </div>
-        )}
+        {cleanText.trim() && <div className="user-text">{cleanText}</div>}
+        <UserMessageAttachments files={files} fileUrls={fileUrls} onPreview={onPreview} />
       </div>
     </div>
   )
@@ -123,7 +127,7 @@ function TurnCardView({
 
   return (
     <div className="turn">
-      <UserBubble text={t.userText} files={t.files} />
+      <UserBubble text={t.userText} files={t.files} fileUrls={fileUrls} onPreview={onPreview} />
       <div className="turn-head-row">
         <button className={`turn-head${hasTrace ? '' : ' static'}`} onClick={toggleTurn}>
           <span className="turn-status-line">

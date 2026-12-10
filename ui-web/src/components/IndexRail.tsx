@@ -1,6 +1,7 @@
 import { memo, useMemo, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import type { LiveTurn, SessionTurn } from '../types'
+import { stripAttachmentBlock } from './UserMessageAttachments'
 
 interface Props {
   turns: SessionTurn[]
@@ -26,8 +27,20 @@ function IndexRailView({ turns, live, active, onJump }: Props) {
   const [hover, setHover] = useState<{ floatIdx: number; idx: number; y: number } | null>(null)
 
   const entries = useMemo(() => {
-    const list = turns.map((t) => ({ key: `t-${t.turn}`, turn: t.turn, userText: t.userText, finalText: t.finalText }))
-    if (live) list.push({ key: `live-${live.turn}`, turn: live.turn, userText: live.userText, finalText: live.text })
+    const list = turns.map((t) => ({
+      key: `t-${t.turn}`,
+      turn: t.turn,
+      userText: stripAttachmentBlock(t.userText),
+      finalText: t.finalText,
+    }))
+    if (live) {
+      list.push({
+        key: `live-${live.turn}`,
+        turn: live.turn,
+        userText: stripAttachmentBlock(live.userText),
+        finalText: live.text,
+      })
+    }
     return list
   }, [turns, live])
 

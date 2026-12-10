@@ -4,6 +4,7 @@ import { formatDuration } from '../timeline'
 import { Markdown } from './Markdown'
 import { ThinkingBar } from './ThinkingBar'
 import { ToolLine } from './ToolGroup'
+import { stripAttachmentBlock, UserMessageAttachments } from './UserMessageAttachments'
 
 /** 阶段结论自动折叠高度阈值（约 10 行正文） */
 const STAGE_COLLAPSE_PX = 216
@@ -54,21 +55,22 @@ function StageConclusion({ block }: { block: TextBlock }) {
   )
 }
 
-function InterjectionChip({ block }: { block: InterjectionBlock }) {
+function InterjectionChip({
+  block,
+  fileUrls,
+  onPreview,
+}: {
+  block: InterjectionBlock
+  fileUrls?: Record<string, string>
+  onPreview?: (path: string) => void
+}) {
+  const cleanText = stripAttachmentBlock(block.text)
   return (
     <div className="interjection-card">
       <span className="interjection-tag">补充指令</span>
       <div className="interjection-body">
-        {block.text.trim() && <div className="interjection-text">{block.text}</div>}
-        {block.files && block.files.length > 0 && (
-          <div className="user-files">
-            {block.files.map((f, i) => (
-              <span key={`${f.path}-${i}`} className="user-file">
-                {f.name || '附件'}
-              </span>
-            ))}
-          </div>
-        )}
+        {cleanText.trim() && <div className="interjection-text">{cleanText}</div>}
+        <UserMessageAttachments files={block.files} fileUrls={fileUrls} onPreview={onPreview} />
       </div>
     </div>
   )
@@ -284,7 +286,7 @@ export function TurnTimelineFlow({
           )
         }
         if (block.kind === 'interjection') {
-          return <InterjectionChip key={block.id} block={block} />
+          return <InterjectionChip key={block.id} block={block} fileUrls={fileUrls} onPreview={onPreview} />
         }
         if (block.isFinal) {
           return (

@@ -730,11 +730,67 @@ pre,
   word-break: break-word;
 }
 
+.user-img-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.user-img-grid:first-child {
+  margin-top: 0;
+}
+
+.user-img-thumb {
+  width: 78px;
+  height: 78px;
+  padding: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(15, 23, 42, 0.28);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: zoom-in;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.user-img-thumb:hover {
+  transform: translateY(-1px);
+  border-color: rgba(255, 255, 255, 0.65);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+}
+
+.user-img-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.user-img-placeholder {
+  color: rgba(255, 255, 255, 0.72);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.interjection-card .user-img-thumb {
+  width: 64px;
+  height: 64px;
+  border-color: rgba(96, 165, 250, 0.35);
+}
+
 .user-files {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 6px;
+}
+
+.user-files:first-child {
+  margin-top: 0;
 }
 
 .user-file {

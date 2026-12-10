@@ -3,6 +3,7 @@ import { buildLiveTimeline } from '../timeline'
 import type { LiveTurn } from '../types'
 import { TodoCard } from './TodoCard'
 import { TurnTimelineFlow } from './TurnTimelineFlow'
+import { stripAttachmentBlock, UserMessageAttachments } from './UserMessageAttachments'
 
 const mmss = (ms: number): string => {
   const s = Math.max(0, Math.floor(ms / 1000))
@@ -95,21 +96,15 @@ function LiveTurnCardView({
     setOpenMap((prev) => ({ ...prev, [id]: !cur }))
   }
 
+  const displayUserText = useMemo(() => stripAttachmentBlock(live.userText), [live.userText])
+
   return (
     <div className={`turn live ${live.status}`}>
-      {(live.userText.trim() || live.files.length > 0) && (
+      {(displayUserText.trim() || live.files.length > 0) && (
         <div className="user-row">
           <div className="user-bubble">
-            {live.userText.trim() && <div className="user-text">{live.userText}</div>}
-            {live.files.length > 0 && (
-              <div className="user-files">
-                {live.files.map((f) => (
-                  <span key={f.path} className="user-file">
-                    {f.name}
-                  </span>
-                ))}
-              </div>
-            )}
+            {displayUserText.trim() && <div className="user-text">{displayUserText}</div>}
+            <UserMessageAttachments files={live.files} fileUrls={fileUrls} onPreview={onPreview} />
           </div>
         </div>
       )}

@@ -28,6 +28,7 @@ import { SkillsPanel } from './components/SkillsPanel'
 import type { SettingsSave } from './components/SettingsPanel'
 import { SessionDialog } from './components/SessionDialog'
 import { ContextCard, ModeMenu, ModelMenu } from './components/Menus'
+import { isImageAttachment } from './components/UserMessageAttachments'
 
 interface MenuState {
   kind: 'model' | 'mode' | 'context'
@@ -77,6 +78,7 @@ export default function App() {
   const [, setTick] = useState(0)
   const reqRef = useRef(0)
   const requestedTurns = useRef(new Set<string>())
+  const requestedFiles = useRef(new Set<string>())
   const lastSessionRef = useRef('')
   const wasRunning = useRef(false)
   const [activeIdx, setActiveIdx] = useState(0)
@@ -211,35 +213,63 @@ export default function App() {
   }, [state.searchQuery])
 
   // 图片附件 & 工具截图：壳读成 base64 才能显示缩略图 / 大图
+  const ensureImageUrl = useCallback(
+    (path?: string) => {
+      if (!path || fileUrls[path] || requestedFiles.current.has(path)) return
+      requestedFiles.current.add(path)
+      requestFile(path, path)
+    },
+    [fileUrls],
+  )
   useEffect(() => {
     for (const f of state.pendingFiles) {
-      if (/\.(png|jpe?g|gif|webp)$/i.test(f.name) && !fileUrls[f.path]) requestFile(f.path, f.path)
+      if (isImageAttachment(f)) ensureImageUrl(f.path)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.pendingFiles])
+  }, [state.pendingFiles, ensureImageUrl])
   useEffect(() => {
-    for (const t of state.live?.tools ?? []) {
-      for (const img of t.images ?? []) {
-        if (img.path && !fileUrls[img.path]) requestFile(img.path, img.path)
-      }
+    for (const f of state.live?.files ?? []) {
+      if (isImageAttachment(f)) ensureImageUrl(f.path)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.live?.tools])
-  useEffect(() => {
-    for (const events of Object.values(state.detail)) {
-      for (const ev of events) {
-        if (ev.kind !== 'tool/result' || !Array.isArray(ev.images)) continue
-        for (const img of ev.images as Array<{ path?: string }>) {
-          if (img.path && !fileUrls[img.path]) requestFile(img.path, img.path)
+    for (const st of state.live?.steps ?? []) {
+      for (const ij of st.interjections ?? []) {
+        for (const f of ij.files ?? []) {
+          if (isImageAttachment(f)) ensureImageUrl(f.path)
         }
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.detail])
+    for (const t of state.live?.tools ?? []) {
+      for (const img of t.images ?? []) ensureImageUrl(img.path)
+    }
+  }, [state.live, ensureImageUrl])
   useEffect(() => {
-    if (preview && !fileUrls[preview]) requestFile(preview, preview)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [preview])
+    for (const t of state.turns) {
+      for (const f of t.files ?? []) {
+        if (isImageAttachment(f)) ensureImageUrl(f.path)
+      }
+      for (const seg of t.segments ?? []) {
+        if (seg.kind !== 'interjection') continue
+        for (const f of seg.files ?? []) {
+          if (isImageAttachment(f)) ensureImageUrl(f.path)
+        }
+      }
+    }
+  }, [state.turns, ensureImageUrl])
+  useEffect(() => {
+    for (const events of Object.values(state.detail)) {
+      for (const ev of events) {
+        if (ev.kind === 'tool/result' && Array.isArray(ev.images)) {
+          for (const img of ev.images as Array<{ path?: string }>) ensureImageUrl(img.path)
+        } else if (ev.kind === 'user/message' && Array.isArray(ev.files)) {
+          for (const f of ev.files as Array<{ path?: string; name?: string; mime?: string }>) {
+            if (isImageAttachment(f)) ensureImageUrl(f.path)
+          }
+        }
+      }
+    }
+  }, [state.detail, ensureImageUrl])
+  useEffect(() => {
+    if (preview) ensureImageUrl(preview)
+  }, [preview, ensureImageUrl])
 
   const openSettings = useCallback(() => {
     void sendCmd({ cmd: 'load-config' })

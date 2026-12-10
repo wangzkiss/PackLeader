@@ -179,11 +179,14 @@ function SidebarView({
             {names.map((g) => {
               const rows = buckets.get(g) ?? []
               const isCollapsed = g ? collapsed.has(g) : false
+              const hasRunning = Boolean(g && rows.some((s) => runningSet.has(s.id)))
               return (
-                <div key={g || '__none'} className="group">
+                <div key={g || '__none'} className={`group${g ? ' named' : ''}`}>
                   {g && (
                     <button
-                      className={`group-head${dropGroup === g ? ' drop-over' : ''}`}
+                      type="button"
+                      className={`group-head${!isCollapsed ? ' open' : ''}${dropGroup === g ? ' drop-over' : ''}`}
+                      title={`${g}（${rows.length} 个对话，点击${isCollapsed ? '展开' : '收起'}）`}
                       onClick={() => toggleGroup(g)}
                       onDragOver={(e) => {
                         if (!dragId) return
@@ -199,8 +202,34 @@ function SidebarView({
                         setDropGroup(null)
                       }}
                     >
-                      <span className="group-caret">{isCollapsed ? '▸' : '▾'}</span>
+                      <span className="group-icon" aria-hidden>
+                        <svg className="group-folder-svg" width="15" height="15" viewBox="0 0 20 20" fill="none">
+                          {isCollapsed ? (
+                            <path
+                              d="M2.5 5.4A1.7 1.7 0 0 1 4.2 3.7h3.4c.44 0 .86.17 1.18.48l1.14 1.12h5.88A1.7 1.7 0 0 1 17.5 7v7.3A1.7 1.7 0 0 1 15.8 16H4.2a1.7 1.7 0 0 1-1.7-1.7V5.4Z"
+                              stroke="currentColor"
+                              strokeWidth="1.45"
+                              strokeLinejoin="round"
+                            />
+                          ) : (
+                            <path
+                              d="M2.5 5.4A1.7 1.7 0 0 1 4.2 3.7h3.3c.44 0 .86.17 1.18.48l1.05 1.02h5.67a1.6 1.6 0 0 1 1.6 1.6v1.2H5.2a1.5 1.5 0 0 0-1.44 1.08L2.5 13.5V5.4Zm1.7 10.6h11.35a1.5 1.5 0 0 0 1.44-1.08l1.28-4.42A1 1 0 0 0 17.31 9.2H5.35a1 1 0 0 0-.96.72l-1.35 4.66A1.1 1.1 0 0 0 4.2 16Z"
+                              stroke="currentColor"
+                              strokeWidth="1.35"
+                              strokeLinejoin="round"
+                            />
+                          )}
+                        </svg>
+                        <svg className="group-caret-svg" width="12" height="12" viewBox="0 0 12 12" fill="none">
+                          {isCollapsed ? (
+                            <path d="M4.2 2.6 8.4 6 4.2 9.4V2.6Z" fill="currentColor" />
+                          ) : (
+                            <path d="M2.6 4.2 6 8.4 9.4 4.2H2.6Z" fill="currentColor" />
+                          )}
+                        </svg>
+                      </span>
                       <span className="group-name">{g}</span>
+                      {isCollapsed && hasRunning && <span className="session-run-dot" title="该分组有运行中的对话" />}
                       <span className="group-count">{rows.length}</span>
                     </button>
                   )}

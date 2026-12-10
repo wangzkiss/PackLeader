@@ -3,16 +3,17 @@ import type { ClipboardEvent, DragEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   hasBridge,
+  hasWebView,
   notifyWebReady,
   onHostLine,
   onShellMessage,
   pasteImage,
   pickFiles,
-  pickFolder,
   reportPerf,
   requestFile,
   sendCmd,
   sendFiles,
+  setDeskZoom,
 } from './bridge'
 import { initialState, reducer, type QueuedMessage } from './store'
 import type { HostEvent, Mode, SessionItem } from './types'
@@ -27,6 +28,7 @@ import { SettingsPanel } from './components/SettingsPanel'
 import { SkillsPanel } from './components/SkillsPanel'
 import type { SettingsSave } from './components/SettingsPanel'
 import { SessionDialog } from './components/SessionDialog'
+import { FolderPickerDialog, type DirListing } from './components/FolderPickerDialog'
 import { ContextCard, ModeMenu, ModelMenu } from './components/Menus'
 import { isImageAttachment } from './components/UserMessageAttachments'
 
@@ -68,6 +70,9 @@ export default function App() {
   const [state, dispatch] = useReducer(reducer, undefined, initialState)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
+  const [folderOpen, setFolderOpen] = useState(false)
+  const [dirListing, setDirListing] = useState<DirListing | null>(null)
+  const [dirLoading, setDirLoading] = useState(false)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [fileUrls, setFileUrls] = useState<Record<string, string>>({})
   const [preview, setPreview] = useState<string | null>(null)
@@ -75,6 +80,10 @@ export default function App() {
     const v = Number(localStorage.getItem('pl.side.w'))
     return Number.isFinite(v) && v >= 180 ? v : 252
   })
+  const zoomRef = useRef((() => {
+    const v = Number(localStorage.getItem('pl.zoom'))
+    return Number.isFinite(v) ? Math.max(0.85, Math.min(1.3, Math.round(v * 20) / 20)) : 1
+  })())
   const [, setTick] = useState(0)
   const reqRef = useRef(0)
   const requestedTurns = useRef(new Set<string>())
@@ -95,6 +104,18 @@ export default function App() {
       try {
         e = JSON.parse(line) as HostEvent
       } catch {
+        return
+      }
+      if (e.type === 'dirs-listed') {
+        setDirLoading(false)
+        setDirListing({
+          path: String(e.path ?? ''),
+          parent: typeof e.parent === 'string' ? e.parent : null,
+          drives: Array.isArray(e.drives) ? (e.drives as string[]) : [],
+          shortcuts: Array.isArray(e.shortcuts) ? (e.shortcuts as Array<{ label: string; path: string }>) : [],
+          dirs: Array.isArray(e.dirs) ? (e.dirs as Array<{ name: string; path: string }>) : [],
+          ...(typeof e.error === 'string' && e.error ? { error: e.error } : {}),
+        })
         return
       }
       dispatch({ type: 'event', e })
@@ -126,12 +147,18 @@ export default function App() {
         dispatch({ type: 'event', e: { type: 'notice', text: m.text } })
       } else if (m.t === 'folder' && typeof m.path === 'string') {
         void sendCmd({ cmd: 'cwd', dir: m.path })
+      } else if (m.t === 'open-settings') {
+        void sendCmd({ cmd: 'load-config' })
+        setSkillsOpen(false)
+        setFolderOpen(false)
+        setSettingsOpen(true)
       } else if (m.t === 'file-data' && typeof m.path === 'string' && typeof m.data === 'string') {
         setFileUrls((prev) => ({ ...prev, [m.path as string]: `data:${String(m.mime)};base64,${String(m.data)}` }))
       }
     })
     void sendCmd({ cmd: 'list-sessions' })
     void sendCmd({ cmd: 'resync' })
+    setDeskZoom(zoomRef.current)
     window.setTimeout(notifyWebReady, 0)
     return () => {
       off()
@@ -167,6 +194,48 @@ export default function App() {
       reportPerf(0, 0)
     }
   }, [state.running])
+
+  // Ctrl + 滚轮 / Ctrl + +/-/0 缩放边界控制（85% ~ 130%，避免字体过小看不清或把布局撑乱）
+  useEffect(() => {
+    const MIN_ZOOM = 0.85
+    const MAX_ZOOM = 1.3
+    const STEP = 0.05
+    const applyZoom = (next: number) => {
+      const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(next * 100) / 100))
+      if (!setDeskZoom(clamped)) return
+      zoomRef.current = clamped
+      try {
+        localStorage.setItem('pl.zoom', String(clamped))
+      } catch {
+        /* ignore */
+      }
+    }
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey || e.deltaY === 0 || !hasWebView()) return
+      e.preventDefault()
+      const delta = e.deltaY < 0 ? STEP : -STEP
+      applyZoom(zoomRef.current + delta)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey || e.metaKey || !hasWebView()) return
+      if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+        e.preventDefault()
+        applyZoom(zoomRef.current + STEP)
+      } else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
+        e.preventDefault()
+        applyZoom(zoomRef.current - STEP)
+      } else if (e.key === '0' || e.code === 'Numpad0') {
+        e.preventDefault()
+        applyZoom(1)
+      }
+    }
+    window.addEventListener('wheel', onWheel, { passive: false })
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('wheel', onWheel)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [])
 
   // 运行中的读秒
   useEffect(() => {
@@ -276,11 +345,23 @@ export default function App() {
     setSettingsOpen(true)
   }, [])
 
+  const browseFolder = useCallback((dir: string) => {
+    setDirLoading(true)
+    void sendCmd({ cmd: 'list-dirs', dir, requestId: ++reqRef.current })
+  }, [])
+
+  const openFolderPicker = useCallback(() => {
+    setFolderOpen(true)
+    setDirLoading(true)
+    void sendCmd({ cmd: 'list-dirs', dir: state.cwd || '', requestId: ++reqRef.current })
+  }, [state.cwd])
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       if (preview) { setPreview(null); return }
       if (menu) { setMenu(null); return }
+      if (folderOpen) { setFolderOpen(false); return }
       if (settingsOpen) { setSettingsOpen(false); return }
       if (skillsOpen) { setSkillsOpen(false); return }
       if (state.dialog) { dispatch({ type: 'close-dialog' }); return }
@@ -288,7 +369,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [preview, menu, settingsOpen, skillsOpen, state.dialog, state.running, state.sessionId])
+  }, [preview, menu, folderOpen, settingsOpen, skillsOpen, state.dialog, state.running, state.sessionId])
 
   const items = useMemo(() => {
     const list: Array<{ k: 'turn'; turn: number } | { k: 'live' }> = state.turns.map((t) => ({ k: 'turn' as const, turn: t.turn }))
@@ -768,7 +849,7 @@ export default function App() {
               onRemoveFile={(path) => dispatch({ type: 'remove-file', path })}
               onPreview={setPreview}
               cwd={state.cwd}
-              onPickFolder={pickFolder}
+              onPickFolder={openFolderPicker}
               contextLabel={contextPct}
               onContext={(rect) => openMenu('context', rect)}
               usageText={usageText}
@@ -838,6 +919,19 @@ export default function App() {
             setSkillsOpen(false)
           }}
           onClose={() => setSkillsOpen(false)}
+        />
+      )}
+      {folderOpen && (
+        <FolderPickerDialog
+          currentCwd={state.cwd}
+          listing={dirListing}
+          loading={dirLoading}
+          onBrowse={browseFolder}
+          onPick={(dir) => {
+            setFolderOpen(false)
+            void sendCmd({ cmd: 'cwd', dir })
+          }}
+          onClose={() => setFolderOpen(false)}
         />
       )}
       {state.dialog && (

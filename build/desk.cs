@@ -19,6 +19,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -139,6 +140,7 @@ namespace PackLeader
             _web = new WebView2();
             _web.Dock = DockStyle.Fill;
             _web.DefaultBackgroundColor = Color.FromArgb(0x0E, 0x10, 0x15);
+            _web.ZoomFactorChanged += OnZoomFactorChanged;
             Controls.Add(_web);
 
             Load += OnLoad;
@@ -243,6 +245,102 @@ namespace PackLeader
         private double _fps = -1;
         private int _jank;
 
+        private const string AutostartRunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string AutostartValueName = "PackLeader";
+
+        private string ResolveLauncherExe()
+        {
+            string beside = Path.Combine(_opt.Root, "PackLeader.exe");
+            if (File.Exists(beside)) return beside;
+            string installed = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                @"Programs\PackLeader\PackLeader.exe");
+            if (File.Exists(installed)) return installed;
+            return Application.ExecutablePath;
+        }
+
+        private bool IsAutostartEnabled()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(AutostartRunKey, false))
+                {
+                    if (k == null) return false;
+                    string cur = k.GetValue(AutostartValueName) as string;
+                    return !string.IsNullOrWhiteSpace(cur);
+                }
+            }
+            catch { return false; }
+        }
+
+        private void ToggleAutostart(bool enable)
+        {
+            try
+            {
+                string exe = ResolveLauncherExe();
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(AutostartRunKey))
+                {
+                    if (k == null) return;
+                    if (enable)
+                    {
+                        k.SetValue(AutostartValueName, "\"" + exe + "\" --tray");
+                    }
+                    else
+                    {
+                        k.DeleteValue(AutostartValueName, false);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("autostart: " + ex.Message);
+                PostToast("更新开机自动启动失败：" + ex.Message);
+            }
+        }
+
+        private string ResolveLogsDirectory()
+        {
+            string envLogs = Environment.GetEnvironmentVariable("PL_LOGS");
+            if (!string.IsNullOrWhiteSpace(envLogs)) return envLogs.Trim();
+            string dataDir = !string.IsNullOrWhiteSpace(_opt.DataDir)
+                ? _opt.DataDir
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".packleader");
+            try
+            {
+                string cfgFile = Path.Combine(dataDir, "config.json");
+                if (File.Exists(cfgFile))
+                {
+                    string raw = File.ReadAllText(cfgFile, Encoding.UTF8);
+                    string custom = JsonField(raw, "logsDir");
+                    if (!string.IsNullOrWhiteSpace(custom)) return custom.Trim();
+                }
+            }
+            catch { }
+            return Path.Combine(dataDir, "logs");
+        }
+
+        private void OpenLogsFolder()
+        {
+            try
+            {
+                string dir = ResolveLogsDirectory();
+                Directory.CreateDirectory(dir);
+                Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"") { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                Log("open-logs: " + ex.Message);
+                PostToast("打开日志目录失败：" + ex.Message);
+            }
+        }
+
+        private void OpenSettingsFromTray()
+        {
+            Restore();
+            if (_web.CoreWebView2 == null) return;
+            try { _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"open-settings\"}"); } catch { }
+        }
+
         private void CreateTray()
         {
             _tray = new NotifyIcon();
@@ -250,10 +348,64 @@ namespace PackLeader
             _tray.Text = "PackLeader";
             _tray.Visible = true;
             _tray.DoubleClick += delegate { Restore(); };
+
             ContextMenuStrip menu = new ContextMenuStrip();
-            menu.Items.Add("打开", null, delegate { Restore(); });
-            menu.Items.Add("退出", null, delegate { _exiting = true; _tray.Visible = false; Close(); });
+            menu.Renderer = new DarkTrayMenuRenderer();
+            menu.ShowImageMargin = true;
+            menu.ShowCheckMargin = false;
+            menu.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
+            menu.BackColor = Color.FromArgb(0x1B, 0x1F, 0x27);
+            menu.ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
+            menu.Padding = new Padding(4, 6, 4, 6);
+            menu.DropShadowEnabled = true;
+
+            ToolStripMenuItem openItem = MakeTrayItem("打开主窗口", delegate { Restore(); });
+            ToolStripMenuItem settingsItem = MakeTrayItem("设置", delegate { OpenSettingsFromTray(); });
+            ToolStripMenuItem autostartItem = MakeTrayItem("开机自动启动", null);
+            autostartItem.Click += delegate
+            {
+                bool next = !IsAutostartEnabled();
+                ToggleAutostart(next);
+                autostartItem.Checked = IsAutostartEnabled();
+            };
+            ToolStripMenuItem logsItem = MakeTrayItem("打开日志目录", delegate { OpenLogsFolder(); });
+            ToolStripMenuItem exitItem = MakeTrayItem("退出", delegate
+            {
+                _exiting = true;
+                _tray.Visible = false;
+                Close();
+            });
+
+            menu.Items.Add(openItem);
+            menu.Items.Add(settingsItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(autostartItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(logsItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(exitItem);
+
+            menu.Opening += delegate
+            {
+                autostartItem.Checked = IsAutostartEnabled();
+                try
+                {
+                    int round = 2; // DWMWCP_ROUND
+                    DwmSetWindowAttribute(menu.Handle, 33, ref round, sizeof(int));
+                }
+                catch { }
+            };
+
             _tray.ContextMenuStrip = menu;
+        }
+
+        private static ToolStripMenuItem MakeTrayItem(string text, EventHandler onClick)
+        {
+            ToolStripMenuItem item = new ToolStripMenuItem(text);
+            item.ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
+            item.Padding = new Padding(4, 5, 18, 5);
+            if (onClick != null) item.Click += onClick;
+            return item;
         }
 
         private void StartResSampler()
@@ -381,6 +533,7 @@ namespace PackLeader
                 if (t == "pick-folder") { PickFolder(); return; }
                 if (t == "read-file") { ReadFileForUi(line); return; }
                 if (t == "window") { WindowAction(line); return; }
+                if (t == "zoom") { HandleZoomMessage(line); return; }
                 if (t == "perf") { ReadPerf(line); return; }
             }
 
@@ -494,6 +647,46 @@ namespace PackLeader
                     while (end < json.Length && char.IsDigit(json[end])) end++;
                     int n;
                     if (int.TryParse(json.Substring(j, end - j), out n)) _jank += n;
+                }
+            }
+            catch { }
+        }
+
+        private const double MinZoom = 0.85;
+        private const double MaxZoom = 1.30;
+        private bool _clampingZoom;
+
+        private void ApplyZoomFactor(double factor)
+        {
+            double clamped = Math.Max(MinZoom, Math.Min(MaxZoom, factor));
+            if (Math.Abs(_web.ZoomFactor - clamped) < 0.001) return;
+            _clampingZoom = true;
+            try { _web.ZoomFactor = clamped; }
+            catch { }
+            finally { _clampingZoom = false; }
+        }
+
+        private void OnZoomFactorChanged(object sender, EventArgs e)
+        {
+            if (_clampingZoom) return;
+            double z = _web.ZoomFactor;
+            if (z < MinZoom || z > MaxZoom) ApplyZoomFactor(z);
+        }
+
+        private void HandleZoomMessage(string json)
+        {
+            try
+            {
+                int i = json.IndexOf("\"factor\":", StringComparison.Ordinal);
+                if (i < 0) return;
+                int j = i + 9;
+                int end = j;
+                while (end < json.Length && (char.IsDigit(json[end]) || json[end] == '.' || json[end] == '-')) end++;
+                double v;
+                if (double.TryParse(json.Substring(j, end - j), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out v))
+                {
+                    ApplyZoomFactor(v);
                 }
             }
             catch { }
@@ -740,6 +933,104 @@ namespace PackLeader
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+    }
+
+    /** 托盘右键菜单暗色自绘：与主界面（#1b1f27 / #262c38）视觉完全一致 */
+    internal sealed class DarkTrayColorTable : ProfessionalColorTable
+    {
+        private static readonly Color Bg = Color.FromArgb(0x1B, 0x1F, 0x27);
+        private static readonly Color Border = Color.FromArgb(0x30, 0x36, 0x42);
+        private static readonly Color Hover = Color.FromArgb(0x27, 0x2E, 0x3B);
+        private static readonly Color Sep = Color.FromArgb(0x2B, 0x31, 0x3D);
+
+        public override Color ToolStripDropDownBackground { get { return Bg; } }
+        public override Color ImageMarginGradientBegin { get { return Bg; } }
+        public override Color ImageMarginGradientMiddle { get { return Bg; } }
+        public override Color ImageMarginGradientEnd { get { return Bg; } }
+        public override Color MenuBorder { get { return Border; } }
+        public override Color MenuItemBorder { get { return Color.Transparent; } }
+        public override Color MenuItemSelected { get { return Hover; } }
+        public override Color MenuItemSelectedGradientBegin { get { return Hover; } }
+        public override Color MenuItemSelectedGradientEnd { get { return Hover; } }
+        public override Color SeparatorDark { get { return Sep; } }
+        public override Color SeparatorLight { get { return Color.Transparent; } }
+    }
+
+    internal sealed class DarkTrayMenuRenderer : ToolStripProfessionalRenderer
+    {
+        public DarkTrayMenuRenderer() : base(new DarkTrayColorTable())
+        {
+            RoundedEdges = false;
+        }
+
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            Rectangle rc = new Rectangle(4, 1, e.Item.Width - 8, e.Item.Height - 2);
+            if (e.Item.Selected && e.Item.Enabled)
+            {
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (SolidBrush br = new SolidBrush(Color.FromArgb(0x28, 0x2F, 0x3D)))
+                using (System.Drawing.Drawing2D.GraphicsPath path = RoundRect(rc, 6))
+                {
+                    e.Graphics.FillPath(br, path);
+                }
+            }
+        }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            e.TextColor = e.Item.Enabled ? Color.FromArgb(0xE8, 0xEA, 0xEE) : Color.FromArgb(0x7C, 0x85, 0x95);
+            base.OnRenderItemText(e);
+        }
+
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            int cx = e.ImageRectangle.Left + e.ImageRectangle.Width / 2;
+            int cy = e.ImageRectangle.Top + e.ImageRectangle.Height / 2;
+            using (Pen pen = new Pen(Color.FromArgb(0xE8, 0xEA, 0xEE), 1.6f))
+            {
+                pen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                pen.LineJoin = System.Drawing.Drawing2D.LineJoin.Round;
+                e.Graphics.DrawLines(pen, new Point[]
+                {
+                    new Point(cx - 5, cy),
+                    new Point(cx - 1, cy + 4),
+                    new Point(cx + 5, cy - 4),
+                });
+            }
+        }
+
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            int y = e.Item.Height / 2;
+            using (Pen pen = new Pen(Color.FromArgb(0x2C, 0x32, 0x3E)))
+            {
+                e.Graphics.DrawLine(pen, 10, y, e.Item.Width - 10, y);
+            }
+        }
+
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        {
+            using (Pen pen = new Pen(Color.FromArgb(0x32, 0x38, 0x45)))
+            {
+                Rectangle r = new Rectangle(0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
+                e.Graphics.DrawRectangle(pen, r);
+            }
+        }
+
+        private static System.Drawing.Drawing2D.GraphicsPath RoundRect(Rectangle r, int rad)
+        {
+            int d = rad * 2;
+            var p = new System.Drawing.Drawing2D.GraphicsPath();
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
     }
 
 

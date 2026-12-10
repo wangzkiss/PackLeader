@@ -15,8 +15,9 @@
 
 import { createInterface } from 'node:readline'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { existsSync } from 'node:fs'
+import { mkdir, readdir, stat, writeFile } from 'node:fs/promises'
 import { ApprovalBroker, type ApprovalRequest, type Approver } from './core/approval.ts'
 import { Checkpoints } from './core/checkpoint.ts'
 import { Agent, type PendingInsert, type Renderer } from './core/loop.ts'
@@ -1857,11 +1858,94 @@ async function main(): Promise<void> {
         }
         break
       }
+      case 'list-dirs': {
+        // 暗色目录选择器弹框用：列给定目录的子文件夹 + 盘符/快捷入口，不依赖系统原生白框
+        const reqId = cmd.requestId ?? null
+        const rawDir = typeof cmd.dir === 'string' && cmd.dir.trim() ? cmd.dir.trim() : opts.root
+        const target = resolve(rawDir)
+        const drives: string[] = []
+        if (process.platform === 'win32') {
+          for (let c = 65; c <= 90; c++) {
+            const root = `${String.fromCharCode(c)}:\\`
+            try {
+              if (existsSync(root)) drives.push(root)
+            } catch {
+              /* 忽略不可访问盘符 */
+            }
+          }
+        } else {
+          drives.push('/')
+        }
+        const home = homedir()
+        const candShortcuts: Array<{ label: string; path: string }> = [
+          { label: '用户目录', path: home },
+          { label: '桌面', path: join(home, 'Desktop') },
+          { label: '文档', path: join(home, 'Documents') },
+          { label: '下载', path: join(home, 'Downloads') },
+        ]
+        const shortcuts = candShortcuts.filter((x) => {
+          try {
+            return existsSync(x.path)
+          } catch {
+            return false
+          }
+        })
+        try {
+          const st = await stat(target)
+          if (!st.isDirectory()) {
+            send({ type: 'dirs-listed', requestId: reqId, path: target, parent: dirname(target), drives, shortcuts, dirs: [], error: '该路径不是文件夹' })
+            break
+          }
+          const entries = await readdir(target, { withFileTypes: true })
+          const dirs = entries
+            .filter((e) => e.isDirectory())
+            .map((e) => ({ name: e.name, path: join(target, e.name) }))
+            .sort((a, b) => {
+              const aDot = a.name.startsWith('.') ? 1 : 0
+              const bDot = b.name.startsWith('.') ? 1 : 0
+              if (aDot !== bDot) return aDot - bDot
+              return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+            })
+          const p = dirname(target)
+          send({
+            type: 'dirs-listed',
+            requestId: reqId,
+            path: target,
+            parent: p === target ? null : p,
+            drives,
+            shortcuts,
+            dirs,
+          })
+        } catch (e) {
+          const p = dirname(target)
+          send({
+            type: 'dirs-listed',
+            requestId: reqId,
+            path: target,
+            parent: p === target ? null : p,
+            drives,
+            shortcuts,
+            dirs: [],
+            error: `无法读取目录：${(e as Error).message}`,
+          })
+        }
+        break
+      }
       case 'cwd': {
         // 切 workspace：策略与工具都要重建（GUI 里换项目）。
         // 只在「当前会话自己这一轮在跑」时停：换了工具根，这一轮继续跑在旧根上会让人意外。
         // 另一个会话在跑不受影响（它用着自己那份 tools/agent）。
         const dir = resolve(String(cmd.dir ?? ''))
+        try {
+          const st = await stat(dir)
+          if (!st.isDirectory()) {
+            send({ type: 'error', message: `不是有效的文件夹：${dir}` })
+            break
+          }
+        } catch {
+          send({ type: 'error', message: `目录不存在或无权限访问：${dir}` })
+          break
+        }
         if (activeRuns.has(session.id) && !(await stopSessionTurn(session.id))) {
           send({ type: 'error', message: '这一轮没停下来（可能有工具不响应），稍后再切目录' })
           break
@@ -1871,6 +1955,13 @@ async function main(): Promise<void> {
         // 这个会话从此认这个目录：切走再切回来还在这里
         await Session.setMeta(opts.dataDir, session.id, { cwd: dir })
         session.meta.cwd = dir
+        // 非隔离实例同步记录上次工作目录，供下次双击启动时默认落入
+        if (!opts.dataDirSet && process.env.LOCALAPPDATA) {
+          const stateDir = join(process.env.LOCALAPPDATA, 'PackLeader')
+          void mkdir(stateDir, { recursive: true })
+            .then(() => writeFile(join(stateDir, 'last-cwd.txt'), dir, 'utf8'))
+            .catch(() => {})
+        }
         send({ type: 'cwd', cwd: dir })
         break
       }

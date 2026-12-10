@@ -771,3 +771,38 @@ test('host: 显式传入 --data-dir 时，工具日志默认隔离在 <dataDir>/
     await close()
   }
 })
+
+test('host: list-dirs 列出子目录与盘符，且 cwd 切换校验目录存在性', async () => {
+  const { host, root, close } = await setup()
+  try {
+    await host.next('ready')
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(join(root, 'alpha'), { recursive: true })
+    await mkdir(join(root, '.hidden'), { recursive: true })
+
+    host.send({ cmd: 'list-dirs', dir: root, requestId: 9 })
+    const res = await host.next('dirs-listed')
+    assert.equal(res.requestId, 9)
+    assert.equal(res.path, root)
+    const dirs = res.dirs as Array<{ name: string; path: string }>
+    assert.deepEqual(
+      dirs.map((d) => d.name),
+      ['alpha', '.hidden'],
+      '常规目录排在隐藏目录前面',
+    )
+    assert.ok(Array.isArray(res.drives) && (res.drives as string[]).length > 0)
+
+    // 切换到存在的子目录成功
+    const alphaDir = join(root, 'alpha')
+    host.send({ cmd: 'cwd', dir: alphaDir })
+    const cwdEvt = await host.next('cwd')
+    assert.equal(cwdEvt.cwd, alphaDir)
+
+    // 切换到不存在的目录返回明确错误
+    host.send({ cmd: 'cwd', dir: join(root, 'no-such-dir-xyz') })
+    const errEvt = await host.next('error')
+    assert.match(String(errEvt.message), /目录不存在/)
+  } finally {
+    await close()
+  }
+})

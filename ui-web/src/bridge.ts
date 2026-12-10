@@ -50,6 +50,7 @@ if (wv) {
 }
 
 export const hasBridge = (): boolean => Boolean(wv) || Boolean(new URLSearchParams(location.search).get('bridge'))
+export const hasWebView = (): boolean => Boolean(wv)
 
 export function onHostLine(cb: LineHandler): () => void {
   handlers.add(cb)
@@ -77,6 +78,13 @@ export function onShellMessage(cb: (m: Record<string, unknown>) => void): () => 
 /** 窗口控制（无边框壳） */
 export function windowAction(action: 'minimize' | 'maximize' | 'close'): void {
   wv?.postMessage(JSON.stringify({ t: 'window', action }))
+}
+
+/** 设置桌面壳 WebView2 缩放倍率（范围由壳与前端双重限制在 [0.85, 1.30]） */
+export function setDeskZoom(factor: number): boolean {
+  if (!wv) return false
+  wv.postMessage(JSON.stringify({ t: 'zoom', factor }))
+  return true
 }
 
 /** 原生目录选择框；壳会用 {t:'folder', path} 回传 */

@@ -1,638 +1,466 @@
 # PackLeader：轻量单机 Agent 设计方案
 
-> 目标形态：**A 档（单机 Agent）** —— 会读文件、会跑命令、会改代码，有审批、有审计、能撤销、能续跑。
-> 设计底座参考：`E:\Desktop\ai\deepseek-harness-master`（DeepSeek Harness `0.2.1-rc.2`，Cordis「一切皆插件」架构，MIT）。
-> 设计原则：**不自己发明 agent 语义**——session / tool pipeline / approval seam 的形状直接对齐 DSH，能换实现，不换契约。
-
----
-
-## 0. 实现状态（v0.1，2026-11-24）
-
-已落地为本目录的 **PackLeader v0.1**：2500+ 行源码 + 650+ 行测试，**32 个测试全绿**（含真实子进程的 CLI e2e）；`node scripts/demo.ts` 可离线跑通「读 → 改 → 审计 → 撤销」。
-
-**已在真实模型端点验证**（`deepseek-flash`，推理型）：修 bug 任务 8 步完成并自证测试转绿；`--continue` 跨进程续聊成功重放工具历史；`pl undo` 把代码退回改动前、测试重新失败；在 **5.5 GB / 14.7 万文件的 DSH monorepo** 上只读问答，产出的 25 个环节引用抽查 4 处全部准确（20 步 / 33 次调用 / 工具耗时 4.6s / 缓存命中 82%）。
-
-真跑抓出的问题都已修复并补了回归测试：`shell` 硬编码 `pwsh.exe`（机器只有 PS 5.1）、`glob` 不支持 `{}`、一轮内多次编辑触发撤销假冲突、`grep`/`glob` 缺 `path` 参数、`grep` 大仓库 12.5s（现 1.0s）、`read` 溢出再截断、以及**步数用尽后不给答案**（现为强制收尾）。
-
-**一处重要偏离**：运行时**没有直接依赖 DSH 的包**，而是按本文定义的 seam 形状自实现。原因：
-
-1. DSH 所有包用 `workspace:*` 互相引用，link 到外部工程解析不出来
-2. npm 上只发布到 `0.1.0-rc.6`，与本地源码 `0.2.1-rc.2` 的 seam 不兼容
-3. 仓库里有 7 个包（`compaction/basic`、`fs/local`、`sandbox/*`、`session/persistence-jsonl`、`session/projection`、`subprocess/local`）尚未构建
-
-**代价与收益**：多写约 400 行主循环，换来「零依赖、零构建、改一行立刻生效」——验证阶段这比复用更划算。**替换路径保留**：`src/core/types.ts` 与 `src/core/tools.ts` 的词汇就是 DSH 的 seam 形状，将来接 `dsh-agent-loop` 时只需替换 `src/core/loop.ts` 与 `src/llm/openai.ts`，session / audit / checkpoint / tools 原样保留。
-
-其余设计（三档权限、一次性审批、事件溯源、审计投影、写前快照、截断落盘）与下文一致；实现与设计的逐条对应见 [README.md](README.md)。
+> **文档状态（2026-12-10）**：本文已按 `v0.1.0` 的实际实现重写。原版是 v0.1 之前的选型稿（基于 DSH 插件树 / Cordis / Ink 的方案），其中 5 个新包、`cordis.patch.yml`、Ink TUI 等结论**已不成立**。
+> 保留原方案的部分作为决策记录，见 §13「与 v0.1 设想的偏差」——那里解释了为什么最后没走插件树路线。
+> 本文所有数字取自仓库源码与运行期实测，不取设计预期：`src/` 12707 行 / 29 个工具 / 266 个测试全绿。
 
 ---
 
 ## 1. 目标与非目标
 
-### 1.1 量化目标
+### 1.1 目标
 
-| 指标 | 目标 | 说明 |
-|---|---|---|
-| 冷启动 | < 1.5 s | Node 22 + Cordis 19 个插件行 |
-| 常驻内存 | < 250 MB RSS | 不挂 Web/Host/浏览器层 |
-| 单轮工具→结果 | < 1.5 s（不含模型） | 本地文件/命令 |
-| 代码量 | 新增 ≈ 3.5–4.5k 行 TS | 5 个新包，其余全复用 |
-| 依赖 | ≤ 20 个 Cordis 行、≤ 12 个 npm 直接依赖 | 对比 sdk-minimal 的 33 个包 |
-| 分发 | `npm i -g dsh-lite`（~15 MB）或 SEA 单文件 exe（~90 MB） | 二选一 |
+1. **单机、单进程、可审计**：一个 CLI 进程读完事，不依赖服务端、数据库服务、容器。
+2. **零构建**：Node ≥ 22.18 直接跑 TypeScript，没有 bundler、没有编译步骤；核心链路零运行时依赖（唯例外是 `server-ops` 技能的 `ssh2`）。
+3. **改代码要能看见**：动文件之前让人看到具体改哪几行，而不是只给一个路径。
+4. **出错能收拾**：写前有快照、每步有审计、会话可续跑。
+5. **轻**：核心不引入框架，模块之间靠 `interface` 组合，不靠依赖注入容器。
 
 ### 1.2 明确不做（边界即轻量）
 
-- ❌ 云端账号 / 设备注册 / 遥测 / 计费
-- ❌ 多机远程、P2P、中继、提权服务
-- ❌ 插件市场与安装器（插件仍可用 profile patch 手动加，但不做市场）
-- ❌ 浏览器 Web UI / Electron 桌面壳 / HTTP 服务
-- ❌ 沙箱虚拟化（用「目录白名单 + 审批」代替容器级隔离）
-- ❌ MCP、LSP、子代理、工作流、技能库、定时任务、Goal（可后续按需加回）
-
-> 一句话：**一个进程、一个窗口、一个 `.dsh-lite` 目录，除此之外什么都不连。**
-
-### 1.3 为什么「结合 DSH」是正确路径
-
-| 这类产品的真正难点 | DSH 是否已有 | 复用方式 |
-|---|---|---|
-| 会话事件日志（可回放、可续跑、可 fork） | ✅ `dsh-session` + `session-persistence-jsonl` | 直接用 |
-| 模型可见即已记录的强约束 | ✅ `deriveMessages()` 从日志投影 | 直接用 |
-| 工具流水线（pre/guards/approval/execute/post/finalize） | ✅ `dsh-tools` | 直接用 |
-| 审批 seam（ask/never、fail-closed、审计事件） | ✅ `dsh-user-approval` | 直接用，补一个 CLI 应答者 |
-| 权限预设（沙箱 + 审批捆绑） | ✅ `dsh-permission-presets` | 直接用，改预设表 |
-| 上下文压缩与计量 | ✅ `compaction-basic` + `token-meter` | 直接用，调阈值 |
-| 文件/命令工具 | ✅ `tool-fs` / `tool-fs-search` / `tool-{bash,pwsh}-persistent` | 直接用 |
-| 单进程一次性运行器 | ✅ `dsh-headless`（参考，不直接依赖） | 抄它的启动方式 |
-| **审计视图 / 撤销 / 终端界面 / OpenAI 兼容适配器** | ❌ | **这就是我们要写的 5 个包** |
-
-结论：**工作量从「写一个 agent（2–3 个月）」降到「写一个发行版（3–4 周）」。**
-
----
-
-## 2. 总体架构
-
-```
-┌───────────────────────── dsh lite (单个 Node 进程) ─────────────────────────┐
-│                                                                             │
-│  lite-app        CLI 解析 / 组装 / --resume --yes --mode                     │
-│      │                                                                      │
-│  lite-tui  ◄──── Ink(React) 渲染 ──── 审批弹窗 / diff / 工具卡片             │
-│      │                                                                      │
-│  ── Cordis 插件树（19 行）────────────────────────────────────────────────  │
-│    llm(openai-compat) → agent → agent-loop                                  │
-│                          │                                                  │
-│                          ├─ session（JSONL，append-only）                    │
-│                          ├─ tools ──► tool-fs / tool-fs-search / bash|pwsh   │
-│                          │        └─► sandbox-policy + user-approval        │
-│                          ├─ system-prompt / token-meter / compaction-basic   │
-│                          └─ fs-local / subprocess-local                      │
-│                                                                             │
-│  lite-audit  ── 旁路订阅 session/event ──► audit.sqlite（只读视图，可重建）    │
-│  lite-checkpoint ── 订阅 fs/*-intent ──► .dsh-lite/ckpt/<session>/<turn>/     │
-└─────────────────────────────────────────────────────────────────────────────┘
-            │                                        │
-     ~/.dsh-lite/sessions/*.jsonl            ~/.dsh-lite/audit.sqlite
-     ~/.dsh-lite/ckpt/**                     ~/.dsh-lite/config.yml
-```
-
-**关键取舍**：TUI 与 agent 同进程（不走 HTTP/WS）。这样省掉 Host、鉴权、序列化、端口管理四层，代价是无法远程接管——而 A 档本来就不需要。
-
----
-
-## 3. 包裁剪：从 sdk-minimal 到 lite
-
-`sdk-minimal`（33 个依赖）是 DSH 官方最轻的模板，正好当起点。裁剪表：
-
-| # | 包 | 决策 | 理由 |
-|---|---|---|---|
-| 1 | `dsh-agent` | ✅ 留 | Agent 接口与注册表 |
-| 2 | `dsh-agent-loop` | ✅ 留 | **核心，绝不重写** |
-| 3 | `dsh-llm` | ✅ 留 | 流式词汇表与 seam |
-| 4 | `dsh-llm-retry` | ✅ 留 | 重试/退避，省得自己写 |
-| 5 | `dsh-session` | ✅ 留 | 事件日志 |
-| 6 | `dsh-session-persistence-jsonl` | ✅ 留 | 落盘 |
-| 7 | `dsh-session-projection` | ✅ 留 | 被 permission-presets 硬依赖 |
-| 8 | `dsh-system-prompt` | ✅ 留 | 提示词组装 |
-| 9 | `dsh-tools` | ✅ 留 | 工具流水线 |
-| 10 | `dsh-token-meter` | ✅ 留 | 预算与计量 |
-| 11 | `dsh-compaction-basic` | ✅ 留 | 上下文压缩 |
-| 12 | `dsh-fs-local` | ✅ 留 | 文件系统 seam 的本机实现 |
-| 13 | `dsh-tool-fs` | ✅ 留 | read/write/edit |
-| 14 | `dsh-tool-fs-search` | ✅ 留 | glob/grep（内置 ripgrep） |
-| 15 | `dsh-subprocess-local` | ✅ 留 | 起进程 |
-| 16 | `dsh-tool-pwsh-persistent` / `dsh-tool-bash-persistent` | ✅ 留（按平台） | 执行命令 |
-| 17 | `dsh-sandbox-local` + `dsh-sandbox-policy` | ✅ 留 | 权限模型的执行侧 |
-| 18 | `dsh-user-approval` | ✅ 留 | 审批 seam |
-| 19 | `dsh-permission-presets` | ✅ 留 | read-only/guarded/full 三档 |
-| 20 | `cordis-plugin-timer` | ✅ 留 | 超时/重试依赖 |
-| 21 | `dsh-deepseek-llm-api-extensions` | ❌ 删 | 只服务 DeepSeek 官方 wire |
-| 22 | `dsh-llm-deepseek-api-key` | 🔁 换 | 换成本项目的 `llm-openai` 适配器 |
-| 23 | `dsh-sdk-app` + `sdk-jsonrpc-server` | ❌ 删 | 不做 SDK/JSON-RPC |
-| 24 | `dsh-mcp-resources` | ❌ 删 | 不做 MCP |
-| 25 | `dsh-jobs-local` | ❌ 删 | 不做后台任务 |
-| 26 | `dsh-attachment-local` | ❌ 删 | 不做附件 |
-| 27 | `dsh-compaction-image-offload` | ❌ 删 | 不做图片卸载 |
-| 28 | `dsh-terminal` + `terminal-bash` | ❌ 删 | 不做持久终端，先用一次性 pwsh/bash |
-| 29 | `dsh-session-title` | ❌ 删（可选留） | 标题让模型自己起，省一次调用 |
-| 30 | `dsh-session-log-deepseek` | ❌ 删 | 云端日志 |
-| 31 | `dsh-plugin-package-inventory-deepseek` | ❌ 删 | 只服务官方 API |
-| 32 | `dsh-working-directory` + `tool-working-directory` | ⚠️ 建议留 | 多目录会话很实用，成本极低 |
-| 33 | `dsh-session-persistence-jsonl` 的 zstd | 配 `compression: none` | 启动更快，便于人工排查 |
-
-**新增（本项目代码）**：
-
-| 包 | 行数估算 | 职责 |
-|---|---|---|
-| `@dsh-lite/llm-openai` | ~450 | `ctx.llm` 适配器：`/v1/chat/completions` + SSE + tool_calls + usage |
-| `@dsh-lite/approval-cli` | ~250 | `approval/request` 应答者：TUI 弹窗 / `--yes` / `--deny` |
-| `@dsh-lite/audit` | ~600 | 事件 → `audit.sqlite`；`lite audit` 子命令；可重建 |
-| `@dsh-lite/checkpoint` | ~500 | 写前快照；`/undo`；`lite undo` |
-| `@dsh-lite/tui` | ~1,500 | Ink 界面：会话流、工具卡片、diff、审批、输入框、状态栏 |
-| `@dsh-lite/app` | ~300 | CLI + 组装 + 启动 |
-| **合计** | **≈ 3,600** | 不含测试 |
-
----
-
-## 4. 插件树（`cordis.patch.yml`，可直接抄）
-
-```yaml
-# packages/bundle/lite/cordis.patch.yml
-# 本文件即完整的 Cordis 树：不叠 dsh-base，逐行声明所需服务。
-- insert:
-    - id: lite-app
-      name: '@dsh-lite/app'
-      config:
-        home: !!js process.env.DSH_LITE_HOME ?? dshHomePath('.')
-        defaultPreset: guarded
-
-    # ── 模型通路（本项目自写，OpenAI 兼容）────────────────────────────
-    - id: llm-openai
-      name: '@dsh-lite/llm-openai'
-      config:
-        baseURL: !!js process.env.DSH_LITE_BASE_URL ?? 'https://api.deepseek.com/v1'
-        apiKeyEnv: DSH_LITE_API_KEY
-        model: !!js process.env.DSH_LITE_MODEL ?? 'deepseek-chat'
-        contextWindow: 131072
-        streamIdleTimeoutMs: 300000
-
-    # ── 内核：会话 / 提示词 / 工具 / 循环 ─────────────────────────────
-    - id: session
-      name: '@deepseek-ai/dsh-session'
-    - id: session-projection
-      name: '@deepseek-ai/dsh-session-projection'
-    - id: system-prompt
-      name: '@deepseek-ai/dsh-system-prompt'
-      config:
-        includeHarnessIdentity: false
-        includeRuntimeContext: true
-        personaPrefix: |-
-          你是一个在本机工作的软件工程助手。先读再改；改之前说清要改什么；
-          命令输出很长时自行截断；不确定就问。
-    - id: tools
-      name: '@deepseek-ai/dsh-tools'
-    - id: agent
-      name: '@deepseek-ai/dsh-agent'
-    - id: agent-loop
-      name: '@deepseek-ai/dsh-agent-loop'
-      config:
-        agents: []
-    - id: llm-retry
-      name: '@deepseek-ai/dsh-llm-retry'
-    - id: timer
-      name: '@deepseek-ai/cordis-plugin-timer'
-    - id: token-meter
-      name: '@deepseek-ai/dsh-token-meter'
-    - id: compaction
-      name: '@deepseek-ai/dsh-compaction-basic'
-      config:
-        # 触发线压到 70%，留出工具结果的余量
-        thresholdRatio: 0.7
-        keepRecentTokens: 20000
-
-    # ── 能力：文件 / 搜索 / 命令 ──────────────────────────────────────
-    - id: filesystem
-      name: '@deepseek-ai/dsh-fs-local'
-    - id: sandbox
-      name: '@deepseek-ai/dsh-sandbox-local'
-    - id: sandbox-policy
-      name: '@deepseek-ai/dsh-sandbox-policy'
-      config:
-        mode: workspace-write
-        workspaceRoot: !!js process.cwd()
-    - id: subprocess
-      name: '@deepseek-ai/dsh-subprocess-local'
-    - id: working-directory
-      name: '@deepseek-ai/dsh-working-directory'
-    - id: tool-working-directory
-      name: '@deepseek-ai/dsh-tool-working-directory'
-    - id: tool-fs
-      name: '@deepseek-ai/dsh-tool-fs'
-      config: { read: true, readImage: false, write: true, edit: true }
-    - id: tool-fs-search
-      name: '@deepseek-ai/dsh-tool-fs-search'
-    - id: shell-pwsh
-      name: '@deepseek-ai/dsh-tool-pwsh-persistent'
-      disabled: !!js process.platform !== 'win32'
-      config: { timeoutMs: 300000 }
-    - id: shell-bash
-      name: '@deepseek-ai/dsh-tool-bash-persistent'
-      disabled: !!js process.platform === 'win32'
-      config: { timeoutMs: 300000 }
-    - id: todo
-      name: '@deepseek-ai/dsh-tool-todo'          # 可选，多步任务很有用
-
-    # ── 权限：三档预设 + 逐条审批 ────────────────────────────────────
-    - id: user-approval
-      name: '@deepseek-ai/dsh-user-approval'
-      config:
-        policy: ask                               # 默认询问；never 供 CI
-    - id: permission-presets
-      name: '@deepseek-ai/dsh-permission-presets'
-      config:
-        defaultPreset: guarded
-        presets:
-          read-only:   { sandbox: read-only,           approval: never }
-          guarded:     { sandbox: workspace-write,     approval: ask   }
-          full:        { sandbox: danger-full-access,  approval: never }
-    - id: approval-cli
-      name: '@dsh-lite/approval-cli'
-    - id: timeout-policy
-      name: '@deepseek-ai/dsh-timeout-policy'      # 可选
-    - id: repeat-reminder
-      name: '@deepseek-ai/dsh-repeat-tool-reminder' # 可选：模型反复调同一工具时提醒
-
-    # ── 本项目增值：审计 + 撤销 + 界面 ───────────────────────────────
-    - id: audit
-      name: '@dsh-lite/audit'
-      config: { db: !!js dshHomePath('audit.sqlite'), flushMs: 500 }
-    - id: checkpoint
-      name: '@dsh-lite/checkpoint'
-      config: { dir: !!js dshHomePath('ckpt'), maxFileMB: 2, keepTurns: 30 }
-    - id: tui
-      name: '@dsh-lite/tui'
-
-    - id: sessions
-      name: '@deepseek-ai/dsh-session-persistence-jsonl'
-      config:
-        root: !!js dshHomePath('sessions')
-        compression: none
-```
-
-**注册一个新 profile**：在 `packages/boot/app-boot/src/profile.ts` 的 shipped 模板表里加一项（现有 `sdk-minimal` 就在第 192 行）：
-
-```ts
-'lite': { bundles: ['@dsh-lite/dsh-lite-bundle'] },
-```
-
-之后 `dsh lite` 即可启动；`dsh plugin --profile lite add <pkg>` 仍可用（但我们不宣传）。
-
----
-
-## 5. 五个新包的设计
-
-### 5.1 `@dsh-lite/llm-openai`（模型适配器）
-
-**为什么必须写**：DSH 只随发行版提供 DeepSeek 的 *Messages* wire（`dsh-llm-deepseek`，baseURL 可改但协议不可改，源码里明确 `protocol is not configurable`）。而现场几乎所有网关（one-api、vLLM、LM Studio、Ollama、Kite 用的 `127.0.0.1:19790`）都是 **OpenAI `/v1/chat/completions`**。
-
-**做法**：以 `packages/llm/llm-deepseek/src/adapter.ts` 为模板（同一个 seam、同一套 `assistant-stream` / `tool_calls` 词汇），只换 wire：
-
-| 关注点 | 实现要点 |
+| 不做 | 理由 |
 |---|---|
-| 请求 | `POST {baseURL}/chat/completions`，`stream: true`，`tools: [{type:'function', function:{name,description,parameters}}]` |
-| 流式 | 逐行 `data: {...}`；`choices[0].delta.{content, reasoning_content, tool_calls}`；`[DONE]` 收尾 |
-| 工具调用 | `delta.tool_calls[i].function.arguments` **分片拼接**，按 `index` 聚合后再解析 JSON（这是最容易写错的地方） |
-| 用量 | `usage` 常在最后一帧（需 `stream_options:{include_usage:true}`）；缺失时回退 token-meter 估算 |
-| 错误 | 429/5xx 抛可重试错误交给 `llm-retry`；4xx 抛终止错误 |
-| 能力声明 | `contextWindow`、`supportsTools`、`supportsVision:false`（A 档不需要图片） |
-| 兼容开关 | `extraBody`（透传 `temperature/top_p/thinking` 等厂商字段）、`reasoningField`（`reasoning_content` vs `reasoning`） |
+| 多 agent 编排 / 并行子 agent | 单机个人助手，串行够用；并行会带来审批、审计、撤销的语义纠缠 |
+| 常驻 daemon / 服务端模式 | 每次 `pl` 一个进程，退出即结束；GUI 通过子进程 NDJSON 通信 |
+| 自己的向量库 / RAG | 检索靠 `grep` + 模型自己读文件；本地向量库是另一个产品 |
+| 沙箱（容器/VM 级隔离） | 靠三档权限 + 审批 + 快照撤销，不承诺安全隔离；要在不可信代码上跑，请自己套容器 |
+| 多用户 / 权限模型 | 是「一个人在自己电脑上的工具」，没有用户概念 |
 
-### 5.2 `@dsh-lite/approval-cli`（审批应答者）
+---
 
-DSH 的审批是**一次性、fail-closed、无 allow-always**（官方文档明确「仅存在一次性授权」）。这正好符合 A 档「逐条确认」的定位。
+## 2. 实现现状
 
-```ts
-// 形状示意，签名以 ctx.approval / approval-request 类型为准
-export const name = 'approval-cli'
-export function apply(ctx: Context, config: { mode: 'ask' | 'yes' | 'no' }) {
-  // 作为 approval/request waterfall 的最终应答者
-  ctx.on('approval/request', async (req, next) => {
-    if (config.mode === 'no')  return { kind: 'denied',   reason: '--deny' }
-    if (config.mode === 'yes') return { kind: 'allowed-once', reason: '--yes' }
-    return { kind: await ctx.tui.ask(req.tool, req.reason), reason: 'user' }
-  })
-}
-```
+| 项 | 实测值 |
+|---|---|
+| 版本 | `0.1.0`（`package.json`，`private: true`） |
+| Node | `>= 22.18`（原生跑 `.ts`，`node:sqlite` 可用） |
+| 运行时代码 | `src/` 37 个 `.ts`，12707 行，579 KB |
+| 测试 | `test/` 35 个文件，266 个测试，6053 行 |
+| 工具 | 29 个（内置 22 + `remember` + 技能 6，§7） |
+| 技能 | 6 个（§8） |
+| 事件类型 | 18 类（§5） |
+| host 协议 | 31 个命令上行 / 39 种事件下行（§11.2） |
+| CLI | 25 个参数 + 9 个子命令（§11.1） |
+| GUI | `src/host.ts`（2337 行，31 个命令 / 39 种事件）+ `ui-web/`（5909 行 TS/TSX，20 个组件）+ `ui/PackLeader.ps1`（WPF 外壳） |
+| 运行时依赖 | **1 个**：`ssh2`（仅 `server-ops` 技能用） |
 
-展示给用户的三要素（固定格式，别让人读长文）：**要做什么 / 影响哪些文件或路径 / 一条可复制的命令**。
+> 注意：`src/skills/server-ops/node_modules/` 自带上依赖（10.1 MB），这是当前分发体积的主要来源，与「零依赖」的初衷有出入，见 §14.2。
 
-- 无人值守：`--yes` 仍需 `--mode full` 才放行写操作；`--mode read-only` 下 `--yes` 也写不进去（策略在 waterfall 之前生效）。
-- CI：`DSH_LITE_APPROVAL=no`，等价 Kite 的 `policy = never`。
+---
 
-### 5.3 `@dsh-lite/audit`（审计账本）
+## 3. 总体架构
 
-**唯一真相仍是 session 事件日志**；SQLite 只是投影，随时可 `rebuild`。
-
-```sql
-CREATE TABLE tool_calls (
-  id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, turn INTEGER, step INTEGER,
-  req_id TEXT NOT NULL UNIQUE, tool TEXT NOT NULL, args_json TEXT NOT NULL,
-  caller TEXT NOT NULL,                 -- local
-  decision TEXT,                        -- allowed-once | denied | cancelled
-  status TEXT NOT NULL,                 -- running|done|failed|denied
-  ok INTEGER, exit_code INTEGER, error TEXT,
-  ms INTEGER, out_bytes INTEGER, truncated INTEGER DEFAULT 0,
-  started_at INTEGER, finished_at INTEGER);
-CREATE TABLE llm_calls (
-  id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, turn INTEGER, step INTEGER,
-  model TEXT NOT NULL, msgs INTEGER, tools_n INTEGER,
-  prompt INTEGER, completion INTEGER, cache_read INTEGER,
-  ms INTEGER, finish TEXT, http_status INTEGER, error TEXT, at INTEGER NOT NULL);
-CREATE TABLE approvals (
-  id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, req_id TEXT NOT NULL,
-  tool TEXT NOT NULL, reason TEXT, decision TEXT NOT NULL, at INTEGER NOT NULL);
-CREATE TABLE sessions (
-  id TEXT PRIMARY KEY, title TEXT, cwd TEXT, model TEXT, preset TEXT,
-  created_at INTEGER, updated_at INTEGER, events_n INTEGER);
-```
-
-写入策略：**订阅内存中的 `session/event`，攒批 500 ms 落库，写失败降级为 JSONL 追加**——审计绝不能阻断主链路。
-
-命令：
-```
-dsh lite audit                 # 最近 20 次工具调用
-dsh lite audit --tool bash -n 100
-dsh lite audit --session <id> --json
-dsh lite audit rebuild         # 从 sessions/*.jsonl 全量重建
-```
-
-### 5.4 `@dsh-lite/checkpoint`（写前快照 + 撤销）
-
-监听 `fs/write-intent`、`fs/edit-intent`（`tool-fs` 的变更都从这两个事件走），在**真正落盘前**保存旧内容：
+三层，依赖单向向下，没有反转容器：
 
 ```
-~/.dsh-lite/ckpt/<session-id>/<turn>-<step>-<callid>/
-    manifest.json
-    files/0000
-    files/0001
-```
-
-```json
-{
-  "turn": 7, "step": 2, "call": "call_a1b2", "tool": "edit",
-  "at": 1795429166805, "cwd": "E:\\work\\proj",
-  "files": [
-    {"path":"src/app.ts","existed":true,"before_sha256":"…","bytes":12914,"skipped":false},
-    {"path":"src/new.ts","existed":false,"skipped":false}
-  ]
-}
-```
-
-规则：
-- 单文件 > `maxFileMB`（默认 2 MB）或二进制 → `skipped: true`，撤销时跳过并明确提示
-- 同一轮内同一文件多次修改只留**最早**那份（撤销 = 回到轮次开始）
-- 撤销前校验当前 sha256：不一致要求 `--force`，并打印 diff 让人确认
-- 保留最近 `keepTurns`（默认 30）个轮次，超出按 LRU 删
-
-命令：`/undo`（TUI 内，撤销上一轮）、`dsh lite undo <session> --turn 7`。
-
-### 5.5 `@dsh-lite/tui`（界面）
-
-用 **Ink（React for CLI）**，与 agent 同进程，直接读 `session/event` 流渲染。
-
-```
-┌ dsh-lite ─────────────────────────────────────────────────────────────┐
-│ E:\work\proj   deepseek-chat   guarded   12.4k/131k tok   turn 7      │
-├───────────────────────────────────────────────────────────────────────┤
-│ › 把 parseConfig 里重复的校验抽成一个函数，然后跑测试                    │
-│                                                                       │
-│ ⚙ read  src/config.ts                                       12 ms ✓  │
-│ ⚙ read  src/parse.ts                                         9 ms ✓  │
-│ ⚙ edit  src/config.ts          +18 −26   [d] 查看 diff        31 ms ✓  │
-│ ⚙ bash  pnpm test --silent                                  8.2 s ✗  │
-│   ✗ 1 failed: parse.test.ts:44  expected 3, got undefined             │
-│                                                                       │
-│ 测试挂了。失败原因是 parse() 在空输入时返回 undefined 而不是默认配置。   │
-├───────────────────────────────────────────────────────────────────────┤
-│ › ▊                                        @ 引用文件 · / 命令 · ⇥ 补全 │
-└───────────────────────────────────────────────────────────────────────┘
-```
-
-审批弹窗（覆盖输入区，单键决策）：
-
-```
-┌ 需要确认 ──────────────────────────────────────────┐
-│ bash  在 E:\work\proj 执行:                        │
-│   pnpm test --silent                               │
-│ 影响：只读运行测试，可能写入 node_modules/.cache     │
-│ [y] 允许一次   [n] 拒绝   [d] 看完整参数   [Esc] 取消 │
+┌────────────────── 前端（可替换） ──────────────────┐
+  src/cli.ts        终端行式界面 + REPL
+  src/host.ts       NDJSON 网关（给 GUI）
+  src/tui/*         渲染与终端审批
+└────────────────────────┬───────────────────────────┘
+                         │ 事件流 / Approver / QuestionBroker
+┌────────────────────────┴───────────────────────────┐
+  src/core/*        与界面无关的内核
+  loop · session · policy · approval · audit
+  checkpoint · compact · verify · diff · memory
+  skills · settings · attach · redact
+  readmodel · timeline · perf · perfreport
+└────────────────────────┬───────────────────────────┘
+                         │ Tool 契约（schema + run + previewOf）
+┌────────────────────────┴───────────────────────────┐
+  src/tools/*       内置工具（fs / shell / runtime /
+                    screenshot / todo / memory / ask）
+                    skills.ts：把 6 个技能注册成工具
 └────────────────────────────────────────────────────┘
 ```
 
-必备交互：`Ctrl-C` 中断当前轮（不是退进程）、`Esc` 取消审批、`↑` 历史、`@` 文件补全（用 `fs/list`）、`/undo` `/mode` `/resume` `/audit` `/clear`。
+**关键约束**：`core/` 不 import `tui/`，也不 import `tools/` 的具体实现——它只认 `Tool` 接口。加一个前端（比如将来的编辑器插件）不需要动内核；加一个工具不需要动前端。
 
-> **复用提醒**：别自己维护消息状态。渲染源是 `session/event`，重启后能原样恢复；这也是 DSH 的「模型可见即已记录」带来的白送好处。
+### 3.1 目录结构
+
+```
+src/
+  cli.ts          714 行  参数解析、REPL、流式输出、审批接线
+  host.ts        2337 行  GUI 网关：NDJSON over stdio，长驻会话
+  core/
+    loop.ts       998 行  agent 主循环：调模型 → 执行工具 → 验证 → 收敛
+    session.ts    776 行  append-only 事件日志 + deriveMessages 投影
+    tools.ts      110 行  Tool / ToolContext / ToolRegistry 契约
+    policy.ts     108 行  三档权限与"这条调用要不要问"的判定
+    skills.ts     388 行  技能发现、解析、按需注入
+    memory.ts      96 行  长期记忆（陈述句一条一件）
+    diff.ts       230 行  unified diff（审批预览用）
+    verify.ts     107 行  自动识别并运行验证命令
+    audit.ts      508 行  审计投影（JSONL 追加 + sqlite 读模型）
+    checkpoint.ts        写前快照与撤销
+    compact.ts           上下文压缩
+    readmodel.ts         会话读模型（sqlite 索引）
+    timeline.ts          时间线聚合
+    approval.ts    47 行  审批契约与 broker
+    redact.ts            密钥脱敏
+    attach.ts            @文件 附件解析
+    settings.ts          多供应商配置
+    guard.ts             重复调用提醒（同一操作反复失败时打断循环）
+    events.ts      71 行  18 类事件的定义与类型
+    perf.ts / perfreport.ts   耗时统计与报告
+  tools/          9 个文件：fs / shell / runtime / screenshot / todo / memory / ask /
+                  skills.ts（660 行，把 6 个技能注册成工具）
+  skills/         6 个技能：各自的 SKILL.md + 内嵌脚本
+  tui/            render.ts（170 行）+ approval.ts（98 行）
+ui-web/           Vite + React 前端（20 个组件）
+ui/               WPF 外壳（PowerShell + WebView2）
+scripts/          打包与演示（build-dist / build-desk / demo / install ...）
+test/             35 个测试文件
+```
 
 ---
 
-## 6. 关键机制
+## 4. 为什么没有插件树
 
-### 6.1 会话与续跑
+原方案打算复用 DSH 的 Cordis 插件树（`cordis.patch.yml` 声明式装配、5 个新包挂进去）。实际实现放弃了，理由按重要性排序：
 
+1. **装配复杂度换不来收益**：插件树解决的是「多方扩展、运行时热插拔」。本项目所有工具都是自己写的、都要经过审批与审计——没有第三方扩展需求，插件树只增加一层间接。
+2. **审计需要确定性**：审批、审计、撤销都要求「哪一步、哪个参数、谁批的」完全可枚举。声明式装配让调用链变长，排查一次越权要多读两层配置。
+3. **零构建是硬约束**：Cordis 需要构建产物与 `cordis.patch.yml`；直接把 `.ts` 丢给 Node 跑，就无法使用需要编译期代码生成的框架。
+4. **体积**：DSH 核心 15 个包 + react/ink 约 11 MB 源码，而本项目内核只有 579 KB。
+
+替代物是**两个极小的契约 + 一个目录约定**：
+
+- `Tool`（`core/tools.ts`）：`{ name, schema, permission, run, previewOf? }`
+- `Approver` / `QuestionBroker`（`core/approval.ts`）：前端实现这两个接口即可接入任何界面
+- 技能三件套（`SKILL_DEFS` 声明 + `SKILL.md` + 脚本）：加目录即在，见 §8
+
+---
+
+## 5. 会话与事件：单一事实来源
+
+会话是**一条只追加的事件流**，不是「消息数组 + 补丁」。落盘为 `~/.packleader/sessions/<id>/session.jsonl`，一行一个事件，首行是 `session/start`：
+
+```json
+{"seq":1,"at":1796907375095,"kind":"session/start","id":"s-mxhk988m-xngs","cwd":"…","mode":"guarded","model":"deepseek-chat","baseURL":"…","version":"0.1.0"}
 ```
-~/.dsh-lite/sessions/<session-id>/session.v1.jsonl
-```
 
-- 一个会话一个目录，append-only；崩溃最多丢最后一条
-- `--resume <id>` / `--continue`（最近一个）
-- fork：`/fork` 从当前轮次复制（`session/fork` 已内置）
-- 不需要数据库；SQLite 只服务审计查询
+同目录还有 `meta.json`（轻量元信息，列表页不用读全量流）与 `index.json`（轮次索引）。
 
-### 6.2 工具集（A 档就这 7 个）
+18 类事件（`core/events.ts`），按语义分四组：
 
-| 工具 | 来源 | 关键约束 |
+| 组 | 事件 | 作用 |
 |---|---|---|
-| `read` | tool-fs | 行号返回；> 2k 行提示分段 |
-| `write` | tool-fs | 全量覆盖；先读后写（`fs/observed` 守卫） |
-| `edit` | tool-fs | 精确串替换；失败要回显「找到了几处」 |
-| `glob` | tool-fs-search | 内置 ripgrep 的 glob |
-| `grep` | tool-fs-search | 输出上限 250 行，超出报「完整结果已保存到…」 |
-| `bash` / `pwsh` | tool-{bash,pwsh}-persistent | 超时 300 s；输出截断并标记 `truncated` |
-| `todo_write` | tool-todo（可选） | 多步任务可见化 |
+| 生命周期 | `session/start`、`turn/start`、`turn/end`、`step/start`、`step/end` | 会话 → 轮次 → 步骤三级骨架 |
+| 对话 | `user/message`、`assistant/message`、`context/snapshot`、`llm/usage` | 用户输入、模型回复、上下文快照、token 用量 |
+| 工具 | `tool/call`、`tool/result` | 调用与结果（成败都在 result 里，附错误文本） |
+| 治理 | `approval/asked`、`approval/decided`、`verify/start`、`verify/end`、`compaction/summary`、`memory/saved`、`memory/undone` | 审批、自动验证、压缩摘要、记忆写入与撤销 |
 
-**截断策略**（Kite 的经验，务必照做）：工具结果超过 `max_output_bytes`（默认 64 KB 文本 / 128 KB 命令输出）时只留头尾，中间写「省略 N 字节，完整内容在 `~/.dsh-lite/spill/<id>.log`」。这是上下文炸掉的头号原因。
+三条设计约束：
 
-### 6.3 三层权限（照 Kite，但语义更明确）
-
-```
-第 1 层 预设（会话级，可 /mode 切）
-        read-only   → 写/执行一律拒，不问
-        guarded     → 写/执行逐条问（默认）
-        full        → 不问，但仍有目录白名单
-第 2 层 沙箱策略（sandbox-policy）
-        写/删/执行：一次调用的**每一个** target 都要在 workspaceRoot 内，
-                    任一越界即 deny（guarded / read-only）
-        读：不限域
-第 3 层 逐条审批（user-approval）
-        一次一授权，不记忆、不可批量，无应答者 = 拒
-```
-
-**读为什么不限域**：这套边界是「防手滑」不是「防恶意」。把读也锁进 workspace，模型就查不了 `~/.gitconfig`、依赖源码、系统日志——而这些恰恰是排查问题要看的。会留下痕迹的只有写、删、执行，边界只管它们。这条约定同时写在 `read` 工具描述和系统提示里，模型和用户都看得见。
-
-**多 target 必须逐个查**：`move` 的 targets 是 `[from, to]`。曾经 `gate` 只取 `targets[0]`，于是 `move from=<域内> to=<域外>` 整条被判成「域内」——源和目标分列两处时，边界形同虚设。现在 `policy.gate` 接受 `string | string[]`，`outsideOf()` 逐个比对，拒绝信息还会点出是哪个路径出的界。
-
-**刻意不加**「总是允许」：Kite 的 `approval_remember` 是它最危险的设计之一；A 档不需要，加了迟早出事。
-
-### 6.4 上下文预算
-
-- `token-meter` 计量 → `compaction-basic` 在 70% 时压缩
-- 压缩前把「已读文件清单 + 当前计划」写进摘要，避免压缩后重复读同一文件
-- 每轮结束记录 `prompt/completion/cache_read` 到 `llm_calls`，`dsh lite audit --cost` 看趋势
-
-### 6.5 配置
-
-`~/.dsh-lite/config.yml`（优先级低于环境变量，高于默认值）：
-
-```yaml
-model: deepseek-chat
-baseURL: https://api.deepseek.com/v1
-mode: guarded            # read-only | guarded | full
-approval: ask            # ask | yes | no
-limits:
-  maxOutputBytes: 65536
-  commandTimeoutSec: 300
-  maxStepsPerTurn: 40
-compaction: { thresholdRatio: 0.7, keepRecentTokens: 20000 }
-```
-
-环境变量：`DSH_LITE_HOME`、`DSH_LITE_API_KEY`、`DSH_LITE_MODEL`、`DSH_LITE_BASE_URL`、`DSH_LITE_MODE`、`DSH_LITE_APPROVAL`。
+1. **append-only**：任何「修改历史」都是新事件，不改旧行。删会话是删文件，不是打补丁。
+2. **投影可重算**：发给模型的 `messages` 由 `session.deriveMessages()` 从事件流算出。压缩（`compact`）、撤销（`checkpoint`）、续跑（`--continue`）都只是改变投影规则，不动原始事件。
+3. **回放一致**：GUI 加载历史 = 重放事件流，因此 CLI 与 GUI 看到的是同一份事实。
 
 ---
 
-## 7. 目录结构
+## 6. 权限与审批
 
-**方案一（推荐）：在 monorepo 内加包，跟随上游升级**
+### 6.1 三档权限
 
-```
-deepseek-harness-master/
-├─ packages/bundle/lite/            # 新：bundle（patch + package.json + profile 注册）
-├─ packages/lite/                   # 新：5 个包的目录
-│  ├─ llm-openai/
-│  ├─ approval-cli/
-│  ├─ audit/
-│  ├─ checkpoint/
-│  ├─ tui/
-│  └─ app/
-└─ (其余不动)
-```
-
-**方案二：独立仓库**，只依赖 npm 上 `@deepseek-ai/dsh-*` 的已发布版本，自己写 Cordis 树。
-优点：仓库干净、发版独立；缺点：`0.2.1-rc.2` 是 dev preview，peer 依赖与版本窗口会持续咬人。
-
-> 建议先用方案一（改起来最快、能直接跑上游测试），稳定后再抽成独立仓库。
-
----
-
-## 8. 里程碑
-
-| # | 里程碑 | 交付 | 验收 | 人日 |
-|---|---|---|---|---|
-| M0 | 骨架 | 复制 sdk-minimal → lite bundle，注册 profile，`dsh lite "hi"` 有输出 | 能跑通一次只读问答 | 1 |
-| M1 | 模型通路 | `llm-openai` 适配器（流式 + tool_calls + usage） | 对着 vLLM/DeepSeek 网关跑通工具调用 | 3 |
-| M2 | 工具 + 权限 | 7 个工具、三档预设、`approval-cli`（y/n/--yes） | 改文件必弹一次；read-only 下写不进去 | 3 |
-| M3 | TUI | Ink 界面：流、工具卡片、审批弹窗、输入、中断 | 全程不退出终端完成一次改代码任务 | 5 |
-| M4 | 审计 | `audit` 包 + 4 张表 + `lite audit` 命令 + rebuild | 每次工具调用可查 args/退出码/耗时 | 3 |
-| M5 | 撤销 | `checkpoint` 包 + `/undo` + `lite undo` | 撤销后 `git diff` 为空；冲突能拦住 | 3 |
-| M6 | 打磨 | 截断/溢出落盘、`--resume`、配置、SEA 打包、8 条 e2e | 冷启动 < 1.5 s，RSS < 250 MB | 4 |
-| | | | **合计** | **22 人日** |
-
-**最小可用（M0–M3）= 12 人日**，单人 2.5 周；完整 A 档 = 4.5 周。比从零写（8–10 周）省 60%。
-
----
-
-## 9. 验收用例（8 条 e2e）
-
-1. `dsh lite "读 README 并总结"` → 只调 `read`，无写操作，退出码 0
-2. 「把 X 改成 Y」→ 恰好弹一次审批；选 `n` 时文件字节不变
-3. `--mode read-only --yes` → 写操作仍被拒，且模型收到明确的拒绝结果
-4. 执行中 `Ctrl-C` → 当前轮取消、会话可继续、无半条 `tool/result`
-5. 杀进程后 `--resume` → 历史完整、能接着上次继续
-6. `dsh lite audit` → 每次调用都有 `args/exit_code/ms/out_bytes`
-7. `/undo` → 恢复上一轮所有被改文件，`git status` 干净
-8. 连续 10 轮工具调用 → 触发压缩、不重复读同一文件、能跑完
-
----
-
-## 10. 风险与取舍
-
-| 风险 | 影响 | 对策 |
-|---|---|---|
-| 上游 dev preview 破坏性变更 | 中高 | 锁 `0.2.1-rc.2`；只依赖公开 seam（`ctx.tools`/`ctx.session`/`ctx.approval`）+ 4 个 `fs/*` `tools/*` 事件；每两周做一次升级回归 |
-| Cordis 学习曲线 | 中 | 只写 5 个插件、不做动态加载；抄 `sdk-minimal` 与 `headless` 两棵树 |
-| Node 分发体积 | 低 | 优先 `npm i -g`；要单文件再上 Node SEA（~90 MB） |
-| Windows ConPTY 坑 | 中 | A 档先不做持久终端，一次性 pwsh 足够；真需要再上 `dsh-terminal` |
-| 审批阻塞事件循环 | 中 | 审批走异步 Promise + Ink 渲染，session append 不等 UI |
-| 审计写库拖慢主链路 | 中 | 批量 500 ms + 失败降级 JSONL；`audit` 包整体可 disable |
-| 沙箱不是真隔离 | 中 | 文档写清「这是防手滑，不是防恶意」；需要强隔离时换容器后端（`ctx.sandbox` 可替换） |
-
----
-
-## 11. 附：与 Kite A 档逐项对照
-
-| Kite A 档能力 | 本方案实现 | 差异 |
-|---|---|---|
-| 会话式 Agent + 工具循环 | DSH `agent-loop` | 更严格（事件溯源、请求可重建） |
-| 6 个核心工具 | `tool-fs` / `tool-fs-search` / `tool-{bash,pwsh}` | 命名不同（read/edit/glob/grep），能力等价 |
-| 三层权限 + 逐条审批 | `permission-presets` + `sandbox-policy` + `user-approval` | 多一个「沙箱模式」维度；无 allow-always（更安全） |
-| exec_log 审计 | `audit` 包 → `tool_calls` 表 | 字段对齐，且可从事件重建 |
-| checkpoint + fs.undo | `checkpoint` 包 | 轮次级撤销（Kite 是调用级） |
-| 结果截断 + 落盘 | `maxOutputBytes` + spill 文件 | 一致 |
-| 上下文压缩 | `compaction-basic` + `token-meter` | 一致，可调阈值 |
-| 桌面 UI | Ink TUI | 轻；需要 GUI 时再上 `dsh web` |
-| 多机 / 云端 / 插件市场 | 不做 | 边界即轻量 |
-
----
-
-## 12. 发行体积测算（实测）
-
-### 12.1 构成（Windows x64）
-
-| 组成 | 未压缩 | 压缩后（LZMA 2.9:1，与 Kite 实测同口径） | 说明 |
+| 模式 | 读 | 写 / 执行 | 典型用途 |
 |---|---|---|---|
-| `node.exe`（Node 24 随附版） | **89.2 MB** | ≈ 30.8 MB | 硬地板，V8 + ICU + libuv |
-| DSH 核心包 JS（15 个已构建包实测 3.78 MB） | ≈ 5 MB | ≈ 1.3 MB | 纯 JS + `.d.ts`，可再剥类型 |
-| 第三方依赖（cordis / ink / react / commander） | ≈ 6 MB | ≈ 1.8 MB | Ink 只用到子集 |
-| `rg.exe`（@vscode/ripgrep） | ≈ 5 MB | ≈ 1.5 MB | 可省，但 grep 慢 5–10× |
-| 本项目 5 个新包 | ≈ 0.3 MB | ≈ 0.1 MB | |
-| **合计** | **≈ 105 MB** | **≈ 35 MB** | NSIS 安装包 |
+| `read-only` | ✅ | ❌ 一律拒绝 | 代码评审、线上排查 |
+| `guarded`（默认） | ✅ | 逐条问 | 日常 |
+| `full` | ✅ | 不问 | 批处理、CI（配 `--yes` / `--deny`） |
 
-### 12.2 三种发行形态
+判定在 `core/policy.ts`，输入是工具声明的 `permission`（只有 `read` / `write` 两档）+ 模式 + 已授权的会话级白名单，输出「放行 / 需要问 / 拒绝」。**工具自己不做权限判断**——这样新增工具不会漏判。
 
-| 形态 | 下载 | 安装后磁盘 | 前置依赖 | 额外工期 |
-|---|---|---|---|---|
-| npm 全局包（不自带 Node） | **4–7 MB** | 25–30 MB | 用户已有 Node ≥ 22.5 | 0 |
-| SEA 单文件 exe / NSIS | **32–36 MB** | 95–105 MB | 无 | +3 人日 |
-| 7z SFX（LZMA2 替代 NSIS） | **29–32 MB** | 95–105 MB | 无 | +1 人日 |
-| Rust 重写（Kite 路线） | **6–10 MB** | 15–25 MB | 无 | +40–55 人日 |
+危险命令由 `policy.dangerOf()` 与工具可选的 `dangerOf()` 钩子共同识别（`rm -rf`、`git push --force`、`kubectl delete` 等）。两条容易被忽略的规则：
 
-### 12.3 Kite 为什么能做到 9 MB
+1. **`full` 档遇危险命令仍会问一次**——放开的只是常规写操作，不是"删库不眨眼"。
+2. **会话级允许不缓存危险命令**：只对「同工具 + 同目标」的常规操作生效，工具级危险永远一次一确认。
 
-三个前提，缺一不可：
+### 6.2 审批前 diff 预览
 
-1. **Rust 静态二进制**：`kite.exe` 17.75 MB + `kite-desk.exe` 9.25 MB，无运行时（V8/CLR/JVM 一个都没有）
-2. **Tauri 用系统 WebView2**：不打包 Chromium（Electron 是 150 MB 起步）
-3. **NSIS LZMA solid**：27.45 MB payload → 9.16 MB，压缩比 2.9:1
+写类工具（`write` / `edit`）实现 `previewOf(args)`，在弹审批**之前**算出「这次会改成什么」：
 
-Node 路线只能满足第 3 条。`node.exe` 一个文件 89 MB，压缩后 30 MB —— 这是不可逾越的地板，**Node 永远做不到 9 MB**。
+```
+┌ 需要确认 ──────────────────────────────
+│ edit  edit 需要写权限
+│ 修改 src/core/loop.ts  +12  −3
+│ @@ -476,7 +476,9 @@
+│ -        decision = await broker.decide({
+│ +        const preview = await this.previewFor(tool, call.args)
+│ +        decision = await broker.decide({
+│ … 还有 6 行（按 d 看全部）
+└────────────────────────────────────────
+  [y] 允许一次   [n] 拒绝   [d] 看全部   (默认拒绝)
+```
 
-> 反向提醒：Kite 的 9 MB 依赖目标机已装 WebView2。Windows 10 1803+ 通常自带，但干净的 Server / LTSC 镜像上缺 WebView2 时，实际安装体积要再加 40–100 MB。所以「9 MB」并不完全等于「轻」。
+三条自我约束写在 `core/diff.ts` 里：
 
-### 12.4 如果 9 MB 是硬指标
+1. **绝不抛异常**：预览生成失败一律退回「只显示路径」，审批照常进行——预览是锦上添花，不能成为新的失败点。
+2. **有上限**：单侧超 20000 行只给行数变化；输出超 120 行截断但仍给完整增删计数；DP 规模超 400 万格降级成整段替换。
+3. **预览与执行同源**：`edit` 的 `previewOf` 与 `run` 共用同一份 `planEdit()`，否则卡上显示的位置迟早会和实际改的位置对不上。
 
-只有一条路：**把 DSH 从「运行时依赖」降级为「设计参考」，用 Rust 重写**。
-
-- 参考 Kite 的规模：核心 17.75 MB + TUI（无 WebView）≈ 3–5 MB → 安装包 8–10 MB
-- 代价：agent loop / 事件日志 / 审批流水线 / 压缩全部自己写，40–55 人日
-- 折中：先按本方案用 Node 出 MVP（2.5 周验证产品价值），确认值得再做 Rust 重写；届时 Cordis 树的形状可以直接映射成 Rust 的 trait 装配
+`previewOf` 是 `Tool` 的可选成员，没实现的工具自动退回旧样式（只显示参数摘要）。
 
 ---
 
-*本方案基于仓库内 `docs/architecture.zh.md`、`docs/tool-execution-pipeline.zh.md`、`packages/bundle/sdk-minimal/cordis.patch.yml`、`packages/interaction/{user-approval,permission-presets}`、`packages/fs/*`、`packages/llm/*` 的实际源码与文档；包名、配置字段、事件名均取自仓库，未执行任何构建。*
+## 7. 工具（29 个）
+
+权限只有 `read` / `write` 两档（`core/types.ts` 的 `Permission`）——"执行命令"归入 `write`，因为它的后果与写文件同级。
+
+| 域 | 工具 | 权限 |
+|---|---|---|
+| 文件 | `read`（支持 ranges 多段）、`write`、`edit`（唯一命中或 replace_all）、`glob`、`grep`、`list`、`find`、`outline`、`stat`、`hash`、`move`、`remove` | read / write |
+| 执行 | `shell`（Windows 走 PowerShell，`PL_SHELL` 可覆盖） | write |
+| 系统 | `processlist`、`netprobe`、`sysstat`、`waitfor`、`screenshot`、`view_image` | read |
+| 日志 | `logtail`（自动认 UTF-8/UTF-16/GBK） | read |
+| 协作 | `todo_write`、`ask`、`remember` | read |
+| 技能 | `archery`、`dbx`、`devops`、`eo`、`jumpserver`、`server-ops`（§8） | write |
+
+内置 22 个由 `createDefaultTools` 直接注册（文件 12 + 执行 1 + 系统 6 + 日志 1 + 协作 2）；`remember` 与 6 个技能工具在传入 `dataDir` / `skills` 时追加，运行期实测共 29 个。
+
+设计要点：
+
+- **工具描述即提示词**：`schema` 里的说明会被拼进 system prompt。改描述等于改模型行为，也因此要让描述稳定（改一次 prompt cache 失效一次）。
+- **写操作幂等**：`edit` 要求 `old` 唯一命中，多处命中直接报错并列出每处相邻行；不做「猜你想改哪个」。
+- **错误要能自纠**：`edit` 找不到原文时给出「最接近的第几行、第几列开始不同」，而不是只说「没找到」——否则模型只会把同一段再抄一遍。
+- **业务工具默认只读**：`archery` / `dbx` 在脚本层拒绝非 SELECT，DDL/DML 引导走人工工单；修改类命令要 `allowMutating=true`，且「同意过 A 不代表同意 B」。
+
+---
+
+## 8. 技能（渐进披露）
+
+技能不是插件，是**声明 + 文档 + 脚本**三件套：
+
+```
+src/skills/<id>/
+  SKILL.md         给模型读的用法说明（UTF-8）
+  <name>.mjs       零依赖 Node 脚本，真正的执行者（entry）
+```
+
+技能元信息集中在 `core/skills.ts` 的 `SKILL_DEFS` 数组里声明（不是 YAML frontmatter）：`{ id, title, summary, tool, files, entry, fields }`。其中 `fields` 描述凭据表单（key / label / placeholder / defaultValue），设置面板据此渲染——这也是"凭据只在设置面板配置"能落地的原因：UI 与脚本读同一份字段定义。
+
+```
+src/skills/
+  archery/      生产库只读查询
+  dbx-mcp/      开发/测试库访问
+  devops/       Redmine 问题管理
+  eo-deploy/    能效后端打包发版
+  jumpserver/   堡垒机命令执行
+  server-ops/   开发/测试环境 SSH 直连
+```
+
+> 目录名是技能 id（`dbx-mcp` / `eo-deploy`），注册成工具时是 `dbx` / `eo`——差别来自 `SKILL_DEFS` 里的 `tool` 字段。
+
+加载策略是**渐进披露**：启动时只把每个技能的 `name` + 一句话描述注入 system prompt（几十字），模型需要用时才读完整 `SKILL.md`（几千字）。这样 6 个技能不会一上来就吃掉几万 token 上下文。
+
+**技能怎么变成工具**：`src/tools/skills.ts`（660 行）把每个技能注册成一个工具，工具本身只做三件事——拼子命令、递凭据、把输出带回来（`spawn` 零依赖的 Node 脚本，不经过 shell 拼接）。安全门禁在**脚本层**，不在工具层：
+
+- `archery` / `dbx` 只放行 `SELECT` / `SHOW` / `DESC` / `EXPLAIN`，多语句与写操作直接退出码 3（脚本拒绝，不靠模型自觉）
+- 修改类命令（`rm` / `mv` / 重启 / `kubectl delete` …）要求 `allowMutating=true`，「同意过 A 不代表同意 B」
+- 生产与测试环境走不同通道（`archery` / `jumpserver` vs `dbx` / `server-ops`），文档里写死，避免混用
+
+加技能就是加目录：`src/skills/<name>/SKILL.md` + 可选脚本，无需改内核。凭据说明只写「在设置面板配置」，仓库里不存任何密钥。
+
+---
+
+## 9. 上下文、记忆与快照
+
+| 机制 | 文件 | 做法 |
+|---|---|---|
+| 上下文压缩 | `core/compact.ts` | 接近上限时把早期事件压成摘要事件；原始事件不删，投影时以摘要取代旧段 |
+| 长期记忆 | `core/memory.ts` | `~/.packleader/memory/`，一条一句话陈述句；跨会话注入，不占会话事件流额度 |
+| 写前快照 | `core/checkpoint.ts` | 每次写文件前存原内容到 `~/.packleader/ckpt/`，可 `pl undo --turn N` 按轮次回滚 |
+| 会话读模型 | `core/readmodel.ts` | sqlite 索引会话元信息，`--continue` / 列表查询不扫全量 jsonl |
+| 时间线 | `core/timeline.ts` | 把事件流聚成「轮次 → 步骤 → 工具」供 UI 展示 |
+
+压缩与记忆的边界很清楚：**压缩是丢掉过程、保留结论；记忆是跨会话的结论**。两者都不改原始事件，因此都能重算。
+
+---
+
+## 10. 自动验证（改完就跑，跑完回灌）
+
+`core/verify.ts` 在文件改动后自动识别并运行验证命令：`npm test` / `pnpm test` / `yarn test` / `cargo test` / `go test` / `pytest`。识别依据是锁文件 + `package.json` 的 `test` script，可用 `--verify <cmd>` 指定、`--no-verify` 关闭。
+
+验证失败时把**输出尾部**回灌给模型继续修，形成「改 → 验 → 修」闭环，而不是等用户自己发现。
+
+一个踩过的坑（已在代码注释里写明原因）：Windows 上命令是在 PowerShell 里跑的，而 PATH 里的 `npm` 会被解析成 `npm.ps1`；执行策略为 `Restricted`（默认）时脚本被拒绝，`npm test` 永远 exit 1。后果不是「少验证一次」，而是**把假的失败输出回灌给模型，让它去改本来对的代码**。修法是执行 `npm.cmd`，显示名仍是 `npm test`：
+
+```ts
+interface Verifier {
+  label: string      // 展示用：npm test
+  command?: string    // 执行用：npm.cmd test（Windows）
+  reason: string      // 为什么跑这个
+}
+```
+
+---
+
+## 11. 双前端
+
+同一内核，两种外壳，契约是 `Approver` / `QuestionBroker` / 事件流。
+
+### 11.1 终端（`src/cli.ts` + `src/tui/`）
+
+行式界面（不是全屏 TUI）：横幅 → `›` 提示符 → 流式回答 → 工具行 `⚙ write x.txt / ✓ 12ms` → 需要写权限时插入审批框。审批默认拒绝（空回车 = 拒），避免手快放行；`d` 展开完整参数与完整 diff。**刻意不提供 allow-always**——一次性授权是这套安全模型的地基。
+
+25 个参数，脚本/CI 友好的部分：
+
+```
+--json                 事件流 NDJSON 输出
+--repl                 stdin 非终端时也进交互（脚本驱动）
+--mode read-only|guarded|full
+--yes / --deny         自动放行 / 一律拒绝
+--resume <id> / --continue
+--verify <cmd> / --no-verify
+--show-reasoning
+--model / --api-key / --base-url / --max-steps / --root / --cwd / --data-dir
+--perf / --cost / --session / --turn / --ps / --runs / --tray / --dev / --force
+```
+
+9 个子命令：`run`（默认，单次执行）、`audit`（看审计）、`undo`（按轮次撤销）、`sessions`（列会话）、`doctor`（环境自检）、`perf`（耗时报告）、`gui`（起桌面窗口）、`help` / `version`。
+
+### 11.2 桌面（`src/host.ts` + `ui-web/` + `ui/PackLeader.ps1`）
+
+`host.ts` 是一个长驻子进程，通过 stdio 上的 NDJSON 与 GUI 通信（stdin 命令、stdout 事件，一行一个 JSON）：
+
+- **上行 31 个命令**：`task` / `approve` / `abort` / `mode` / `model` / `use-model` / `list-models` / `config` / `config-active` / `load-config` / `provider-add` / `provider-remove` / `provider-use` / `cwd` / `list-dirs` / `new-session` / `load-session` / `list-sessions` / `delete-session` / `rename-session` / `fork-session` / `group-session` / `history-slice` / `history-turn` / `history-index` / `search-sessions` / `rebuild-readmodel` / `skills-list` / `skills-save` / `undo-memory` / `ping`
+- **下行事件**：文件头声明 17 种核心事件（`ready` / `turn-start` / `step` / `text` / `reasoning` / `assistant-end` / `tool-start` / `tool-end` / `approval` / `usage` / `turn-end` / `sessions` / `history-slice` / `config` / `config-loaded` / `notice` / `error`），代码中共 39 种（含细分状态）。
+
+WPF（`ui/PackLeader.ps1`）只做两件事：开窗口、托管 WebView2。界面本体是 `ui-web/` 的 React 应用，20 个组件按职责拆：`Sidebar` / `IndexRail`（会话与轮次导航）、`TurnCard` / `LiveTurnCard` / `TurnTimelineFlow`（轮次与时间线）、`ToolGroup`（工具行聚合）、`Cards`（审批卡 + 提问卡，含 diff 预览）、`Composer` / `QueuedMessagesBar`（输入与排队）、`SettingsPanel` / `SkillsPanel` / `SessionDialog` / `FolderPickerDialog`（设置与选择）、`ThinkingBar`（思考流）。
+
+两前端的差异只允许出现在**表现层**：桌面能「本会话允许」，终端只有「允许一次」——这是有意的，桌面有更长的会话上下文，终端更偏向一次性命令。
+
+---
+
+## 12. 数据目录与审计
+
+```
+~/.packleader/
+  config.json      供应商、模型、默认模式（多供应商，切 baseURL 不丢 Key）
+  sessions/<id>/
+    session.jsonl  事件流（唯一事实来源，append-only）
+    meta.json      轻量元信息（列表用）
+    index.json     轮次索引（跳转用）
+  ckpt/            写前快照
+  memory/          长期记忆
+  files/           @附件与落盘的大输出
+  logs/            运行日志
+  skills/          用户自装技能
+  audit.sqlite     审计读模型（投影，含 -wal/-shm）
+  state.sqlite     会话状态（投影）
+```
+
+审计双写：**JSONL 追加为事实，sqlite 为查询投影**。sqlite 只是索引，删掉能由 `sessions/*.jsonl` 重建——审计数据不依赖数据库。写入前过 `core/redact.ts` 脱敏（`sk-…`、Bearer token 等），避免 Key 在日志里长期留存。
+
+---
+
+## 13. 与 v0.1 设想的偏差（决策记录）
+
+| v0.1 设想 | 实际做法 | 为什么改 |
+|---|---|---|
+| 复用 DSH 的 Cordis 插件树 + 5 个新包 | 单包内模块化，`interface` 组合 | §4：无第三方扩展需求；审计要确定性；零构建与代码生成框架冲突 |
+| Ink（React for CLI）做 TUI | 手写行式渲染（`tui/render.ts` 171 行） | Ink 需要 React + 构建；行式界面在管道/CI 里更乖 |
+| 直接依赖 DSH 的 `user-approval` / `permission-presets` | 自写 `policy.ts` + `approval.ts`（共 155 行） | 权限判定要能被工具清单驱动，且要加 diff 预览与危险命令标注 |
+| `audit.sqlite` 作为审计主存储 | JSONL 为事实 + sqlite 为投影 | 数据库损坏/迁移不该让审计丢失；纯文本可 git diff、可 grep |
+| 计划 5 个包拆分 | 1 个包（`packleader`），按目录分层 | 拆分是为了多方发布，本项目没有多方 |
+| NSIS/SEA 打包为默认发行 | npm 全局包 + 可选 SEA + WPF 桌面壳 | 见 §14：Node 地板 30 MB，先验证产品价值 |
+
+**保留成立的部分**：§14 的体积地板分析（Node vs Rust）在原方案里就是核心结论，现在依然成立，故整节保留。
+
+---
+
+## 14. 发行体积
+
+### 14.1 三种形态
+
+| 形态 | 下载 | 装后磁盘 | 前置依赖 |
+|---|---|---|---|
+| npm 全局包（不自带 Node） | **≈ 1.2 MB**（`src` 579 KB + `ui-web/dist` 590 KB，不含技能自带依赖） | ≈ 12 MB（含 `server-ops` 的 `node_modules`） | 用户已有 Node ≥ 22.18 |
+| SEA 单文件 exe / NSIS | **32–36 MB** | 95–105 MB | 无 |
+| 7z SFX（LZMA2 替代 NSIS） | **29–32 MB** | 95–105 MB | 无 |
+| Rust 重写（Kite 路线） | **6–10 MB** | 15–25 MB | 无 |
+
+### 14.2 当前体积构成（实测）
+
+| 组成 | 体积 | 说明 |
+|---|---|---|
+| `src/`（37 个 `.ts`） | 579 KB | 内核 + 29 个工具 |
+| `ui-web/dist`（3 个文件） | 590 KB | 打包后的 JS + CSS |
+| `src/skills/server-ops/node_modules` | **10.1 MB** | `ssh2` + 传递依赖，体积主要来源 |
+
+**待处理的偏差**：`server-ops` 技能把依赖装进了自己的目录，使「装后磁盘」比设计预期大一个数量级。两条路：把 `ssh2` 提为可选依赖（用到才装），或把该技能降级为「用户自装」而不随包分发。这是当前最该收的一笔技术债。
+
+### 14.3 Node 地板：为什么做不到 9 MB
+
+`node.exe`（Node 24 随附版）单文件 89.2 MB，LZMA 压缩后 ≈ 30.8 MB——这是不可逾越的地板，**Node 永远做不到 9 MB**。
+
+Kite 能到 9 MB 靠三个前提，缺一不可：
+
+1. Rust 静态二进制，无运行时（V8/CLR/JVM 一个都没有）
+2. Tauri 用系统 WebView2，不打包 Chromium
+3. NSIS LZMA solid：27.45 MB payload → 9.16 MB（2.9:1）
+
+Node 路线只能满足第 3 条。原方案的 105 MB 测算里，`node.exe` 占 89 MB，其余全部加起来不到 16 MB——所以「优化依赖体积」对总包几乎没有意义，唯一有意义的动作是**决定要不要自带 Node**。
+
+> 反向提醒：Kite 的 9 MB 依赖目标机已装 WebView2。Windows 10 1803+ 通常自带，但干净的 Server / LTSC 镜像缺 WebView2 时，实际安装体积要再加 40–100 MB。所以「9 MB」并不完全等于「轻」。
+
+### 14.4 如果 9 MB 是硬指标
+
+只有一条路：**Rust 重写**。参考 Kite 的规模，核心 17.75 MB + 无 WebView 的 TUI ≈ 3–5 MB → 安装包 8–10 MB；代价是 agent loop / 事件日志 / 审批流水线 / 压缩全部自己写，40–55 人日。
+
+折中路线（当前选择）：先以 Node 形态验证产品价值，确认值得再做重写。届时 `core/` 的模块边界（事件流、Tool 契约、三档权限）可以直接映射成 Rust 的 trait 装配——**这也是当初坚持不用插件树的额外收益：边界是显式的，可迁移**。
+
+---
+
+## 15. 测试与验收
+
+```
+node --test "test/*.test.ts"     # 266 个测试，35 个文件，当前全绿
+npm --prefix ui-web run build    # tsc --noEmit + vite build
+```
+
+测试策略：**测行为，不测实现**。关键验收点：
+
+| 领域 | 验收方式 |
+|---|---|
+| 会话 | append-only 不变式、`deriveMessages` 投影重算、压缩后仍可回放 |
+| 审批 | 三档模式下的放行/拒绝矩阵、会话级白名单、`--deny` 下不留副作用 |
+| diff | 单行改动只显示一行、CRLF 不误判整篇、超限截断但计数完整、预览绝不落盘、`edit` 预览与执行结果一致 |
+| 工具 | `edit` 多处命中/未命中的报错质量、`read` ranges 行号准确、CRLF 与 BOM 处理 |
+| 验证 | 失败一次 → 回灌 → 改对后通过（端到端） |
+| 审计 | 脱敏生效、JSONL 可重建 sqlite |
+
+`tsc --noEmit` 只在 `ui-web/`（有 `node_modules`）里跑得通；根目录没有 `typescript` 依赖，改根源码只能靠测试与回读校验——这是「零依赖」换来的一处真实代价。
+
+---
+
+## 16. 风险与取舍
+
+| 风险 | 现状 | 缓解 |
+|---|---|---|
+| 模型误改代码 | 靠审批 + diff 预览 + 快照 | 三档权限；写前快照可撤销；验证回灌 |
+| 越权执行 | 危险命令识别 + 业务工具 `allowMutating` | 默认 `guarded`；`read-only` 在 CI/线上强制 |
+| 审计缺失 | 事件流 + 审计投影 | append-only + 可重算，sqlite 坏了也不丢 |
+| 密钥泄漏 | `redact.ts` 在写入前脱敏 | 上游配置只存本地，文档不存密钥 |
+| 上下文爆掉 | 压缩 + 渐进披露技能 | 技能只注入描述；压缩不动原始事件 |
+| 分发体积 | 10 MB 来自技能自带依赖 | 见 §14.2，待收 |
+| Windows 环境差异 | PowerShell 解析、`.ps1` 策略、CRLF、BOM、路径分隔符 | 均已在代码与测试中显式处理（§10 的坑即一例） |
+
+取舍原则：**安全相关的默认值一律取严**（默认拒绝、默认 `guarded`、只读工具不做写操作、业务工具默认只读），**体验相关的默认值允许后悔**（一次授权即可、预览失败降级、压缩可回放）。
+
+---
+
+## 17. 附：术语
+
+| 词 | 含义 |
+|---|---|
+| 轮次（turn） | 一次用户输入到模型收敛（`turn/end`） |
+| 步骤（step） | 轮次内的一次模型调用 + 其后的工具执行 |
+| 技能（skill） | `SKILL.md` + 可选脚本，按需注入的知识包 |
+| 快照（checkpoint） | 写文件前的原内容备份，可撤销 |
+| 投影（projection） | 由事件流算出、可随时重算的派生数据（messages、sqlite 索引） |
+| `previewOf` | 工具给出的「这次改动会发生什么」，用于审批预览 |
+
+---
+
+*本文依据仓库实际源码（`src/` 12707 行、`test/` 35 个文件）重写于 2026-12-10，替代 v0.1 选型稿。文中的行为描述均可在对应文件里找到出处；体积与行数为实测值。*

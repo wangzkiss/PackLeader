@@ -138,6 +138,9 @@
 - **桌面窗口（WPF）**：`ui/PackLeader.ps1`（23 KB）+ `src/host.ts`（12 KB），NDJSON over stdio。
   流式回答 / 工具行 / 审批卡片 / 三档权限 / 换模型换目录 / 停止 / 用量。
   装完 < 1 MB（不含 Node 本体）；Node SEA 打包则是 ~30 MB，移植 Rust 才能到 9–12 MB。
+- **审批前 diff 预览**：`src/core/diff.ts` 行级 unified diff + `Tool.previewOf` 钩子，
+  `write`/`edit` 在弹审批前算出"这次会改成什么"，终端与桌面窗口的审批卡都直接显示。
+  新建标「新建」、改动过大只给行数、预览失败一律降级为只显示路径（不影响审批）。
 
 ---
 

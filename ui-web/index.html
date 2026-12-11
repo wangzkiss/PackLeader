@@ -4,6 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>PackLeader</title>
+    <!-- 页面本身不放任何占位/骨架：窗口在会话列表渲染完之前是全透明的（见 App.tsx 的 ready 时机），
+         所以<body>的底色永远不会被用户看到，保持和主界面一致只是为了极端情况下不闪白。 -->
+    <style>
+      html, body { margin: 0; height: 100%; background: #0e1015; }
+    </style>
   </head>
   <body>
     <div id="root"></div>

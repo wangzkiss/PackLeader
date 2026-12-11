@@ -69,6 +69,7 @@ function ToastItem({ t, drop }: { t: { id: number; kind: string; text: string };
 
 export default function App() {
   const [state, dispatch] = useReducer(reducer, undefined, initialState)
+  const readySent = useRef(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
   const [folderOpen, setFolderOpen] = useState(false)
@@ -160,11 +161,30 @@ export default function App() {
     void sendCmd({ cmd: 'list-sessions' })
     void sendCmd({ cmd: 'resync' })
     setDeskZoom(zoomRef.current)
-    window.setTimeout(notifyWebReady, 0)
     return () => {
       off()
       offShell()
     }
+  }, [])
+
+  // 告诉壳「可以显形了」的时机：等会话列表真的渲染出来，而不是 React 首帧就喊。
+  // 壳收到之前窗口一直全透明（只由 splash 遮着），所以用户看到的第一眼就是完整界面，
+  // 不会出现「侧栏是空的、中间是空的」那种空壳闪一下。
+  useEffect(() => {
+    if (!state.sessionsLoaded || readySent.current) return
+    readySent.current = true
+    // 两帧：第一帧 React 提交 DOM，第二帧浏览器完成绘制，此时切过去才不会再变一次
+    requestAnimationFrame(() => requestAnimationFrame(() => notifyWebReady()))
+  }, [state.sessionsLoaded])
+
+  // 兜底：host 异常/列表读不出来时别把窗口永远藏住，1.5s 后照常显形
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      if (readySent.current) return
+      readySent.current = true
+      notifyWebReady()
+    }, 1500)
+    return () => window.clearTimeout(t)
   }, [])
 
   // 运行采样：仅在运行中统计帧率与长帧，空闲时不跑 rAF（避免空转耗 CPU）

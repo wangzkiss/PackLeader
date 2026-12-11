@@ -5,6 +5,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -246,11 +248,12 @@ static class Program
                     while (sw.ElapsedMilliseconds < 30000)
                     {
                         if (IsWindowShownAndOpaque(FindWindow(null, "PackLeader"))) { found = true; break; }
-                        Thread.Sleep(25);
+                        Thread.Sleep(10);
                     }
                     // 这是「双击到看得见窗口」最准的一个数（等主窗口真正不透明画出来再撤提示条）
                     PerfWrite("point", "main-window-found", PerfClock.Elapsed.TotalMilliseconds, found ? null : "\"timeout\":true");
-                    Thread.Sleep(80);
+                    // 只留一帧的时间让主窗口先画出来，提示条别多挂
+                    Thread.Sleep(20);
                 }
                 catch { }
                 CloseSplash();
@@ -267,39 +270,242 @@ static class Program
         {
             Form f;
             lock (splashGate) { f = splash; }
-            if (f != null && f.IsHandleCreated) f.BeginInvoke(new Action(f.Close));
+            SplashForm sf = f as SplashForm;
+            if (sf != null && sf.IsHandleCreated) sf.BeginInvoke(new Action(sf.FadeOutAndClose));
+            else if (f != null && f.IsHandleCreated) f.BeginInvoke(new Action(f.Close));
         }
         catch { }
     }
 
     sealed class SplashForm : Form
     {
+        [DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        readonly System.Windows.Forms.Timer _anim;
+        readonly Stopwatch _clock = Stopwatch.StartNew();
+        bool _fadingOut;
+        double _fadeStartSec;
+        double _fadeStartOpacity = 1.0;
+
         // 不抢焦点：用户双击后可能还在别的窗口里打字
         protected override bool ShowWithoutActivation { get { return true; } }
 
         public SplashForm()
         {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(300, 62);
-            BackColor = Color.FromArgb(15, 17, 21);
+            ClientSize = new Size(348, 88);
+            BackColor = Color.FromArgb(16, 19, 27);
             ShowInTaskbar = false;
             TopMost = true;
             DoubleBuffered = true;
-            Label l = new Label();
-            l.Text = "PackLeader 正在启动…";
-            l.ForeColor = Color.FromArgb(249, 250, 251);
-            l.Dock = DockStyle.Fill;
-            l.TextAlign = ContentAlignment.MiddleCenter;
-            l.Font = new Font("Microsoft YaHei UI", 10.5f);
-            Controls.Add(l);
-            Paint += delegate(object s, PaintEventArgs e)
+            Opacity = 0;
+
+            _anim = new System.Windows.Forms.Timer();
+            _anim.Interval = 16; // ~60fps
+            _anim.Tick += OnTick;
+            _anim.Start();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
             {
-                using (Pen p = new Pen(Color.FromArgb(70, 43, 92, 255)))
+                int round = 2; // DWMWCP_ROUND（Win11 原生圆角与投影）
+                DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
+            }
+            catch { }
+        }
+
+        public void FadeOutAndClose()
+        {
+            if (IsDisposed || _fadingOut) return;
+            _fadingOut = true;
+            _fadeStartSec = _clock.Elapsed.TotalSeconds;
+            _fadeStartOpacity = Opacity;
+        }
+
+        void OnTick(object sender, EventArgs e)
+        {
+            double t = _clock.Elapsed.TotalSeconds;
+            if (_fadingOut)
+            {
+                double p = (t - _fadeStartSec) / 0.08;
+                if (p >= 1.0)
                 {
-                    e.Graphics.DrawRectangle(p, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+                    _anim.Stop();
+                    Close();
+                    return;
                 }
-            };
+                Opacity = Math.Max(0, _fadeStartOpacity * (1.0 - p));
+            }
+            else if (Opacity < 1.0)
+            {
+                double p = Math.Min(1.0, t / 0.11);
+                // ease-out cubic
+                double eased = 1.0 - Math.Pow(1.0 - p, 3);
+                Opacity = eased;
+            }
+            Invalidate();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            try { _anim.Stop(); _anim.Dispose(); } catch { }
+            base.OnFormClosed(e);
+        }
+
+        static GraphicsPath RoundRect(RectangleF r, float radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            float d = radius * 2f;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            double t = _clock.Elapsed.TotalSeconds;
+
+            Rectangle full = new Rectangle(0, 0, ClientSize.Width, ClientSize.Height);
+
+            // 1. 深色玻璃质感底色渐变 + 顶部微蓝环境光
+            using (LinearGradientBrush bg = new LinearGradientBrush(
+                full, Color.FromArgb(23, 28, 39), Color.FromArgb(14, 17, 24), 90f))
+            {
+                g.FillRectangle(bg, full);
+            }
+            using (LinearGradientBrush topGlow = new LinearGradientBrush(
+                new Rectangle(0, 0, ClientSize.Width, 34),
+                Color.FromArgb(34, 59, 130, 246), Color.FromArgb(0, 59, 130, 246), 90f))
+            {
+                g.FillRectangle(topGlow, 0, 0, ClientSize.Width, 34);
+            }
+
+            // 2. 左侧品牌 Logo 徽章（呼吸光晕 + 旋转光弧 + 蓝渐变圆角方块 + 白色 P）
+            float bx = 24f, by = 20f, bs = 44f;
+            float cx = bx + bs / 2f, cy = by + bs / 2f;
+
+            // 呼吸外光晕
+            double pulse = 0.5 + 0.5 * Math.Sin(t * 4.2);
+            float haloExpand = (float)(3.5 + pulse * 3.5);
+            int haloAlpha = (int)(26 + pulse * 36);
+            using (GraphicsPath halo = RoundRect(
+                new RectangleF(bx - haloExpand, by - haloExpand, bs + haloExpand * 2f, bs + haloExpand * 2f), 14f))
+            using (SolidBrush hb = new SolidBrush(Color.FromArgb(haloAlpha, 59, 130, 246)))
+            {
+                g.FillPath(hb, halo);
+            }
+
+            // 徽章本体
+            RectangleF badgeRect = new RectangleF(bx, by, bs, bs);
+            using (GraphicsPath bp = RoundRect(badgeRect, 11f))
+            {
+                using (LinearGradientBrush bb = new LinearGradientBrush(
+                    badgeRect, Color.FromArgb(59, 130, 246), Color.FromArgb(29, 78, 216), 45f))
+                {
+                    g.FillPath(bb, bp);
+                }
+                using (Pen bpen = new Pen(Color.FromArgb(90, 147, 197, 253), 1f))
+                {
+                    g.DrawPath(bpen, bp);
+                }
+            }
+
+            // 白色 P 字母
+            using (Font pf = new Font("Segoe UI", 24f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = StringAlignment.Center;
+                sf.LineAlignment = StringAlignment.Center;
+                g.DrawString("P", pf, Brushes.White, new RectangleF(bx, by + 1f, bs, bs), sf);
+            }
+
+            // 徽章外围旋转流光弧
+            float ringR = bs / 2f + 5.5f;
+            RectangleF ringRect = new RectangleF(cx - ringR, cy - ringR, ringR * 2f, ringR * 2f);
+            float startAngle = (float)((t * 320.0) % 360.0);
+            using (Pen trackPen = new Pen(Color.FromArgb(26, 147, 197, 253), 1.6f))
+            {
+                g.DrawEllipse(trackPen, ringRect);
+            }
+            using (Pen arcPen = new Pen(Color.FromArgb(215, 96, 165, 250), 2.0f))
+            {
+                arcPen.StartCap = LineCap.Round;
+                arcPen.EndCap = LineCap.Round;
+                g.DrawArc(arcPen, ringRect, startAngle, 95f);
+            }
+
+            // 3. 右侧标题 + 动态律动三点状态
+            float tx = 86f;
+            using (Font titleFont = new Font("Segoe UI", 13.5f, FontStyle.Bold))
+            using (SolidBrush tb = new SolidBrush(Color.FromArgb(249, 250, 251)))
+            {
+                g.DrawString("PackLeader", titleFont, tb, tx, 19f);
+            }
+            using (Font subFont = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Regular))
+            using (SolidBrush sb = new SolidBrush(Color.FromArgb(156, 163, 175)))
+            {
+                g.DrawString("正在启动", subFont, sb, tx + 1f, 46f);
+            }
+
+            // 三个波浪律动圆点
+            float dotBaseX = tx + 60f;
+            float dotBaseY = 53.5f;
+            for (int i = 0; i < 3; i++)
+            {
+                double wave = Math.Max(0, Math.Sin(t * 6.5 - i * 0.75));
+                float dy = (float)(-wave * 3.0);
+                int alpha = (int)(90 + wave * 165);
+                float r = (float)(2.1 + wave * 0.6);
+                using (SolidBrush db = new SolidBrush(Color.FromArgb(alpha, 96, 165, 250)))
+                {
+                    g.FillEllipse(db, dotBaseX + i * 9f - r, dotBaseY + dy - r, r * 2f, r * 2f);
+                }
+            }
+
+            // 4. 底部流光进度条
+            float barY = ClientSize.Height - 3f;
+            using (SolidBrush track = new SolidBrush(Color.FromArgb(30, 38, 54)))
+            {
+                g.FillRectangle(track, 0, barY, ClientSize.Width, 3f);
+            }
+            float cometW = 110f;
+            float phase = (float)((t * 0.95) % 1.0);
+            float cometX = -cometW + phase * (ClientSize.Width + cometW);
+            RectangleF cometRect = new RectangleF(cometX, barY, cometW, 3f);
+            using (LinearGradientBrush cb = new LinearGradientBrush(
+                cometRect, Color.FromArgb(0, 59, 130, 246), Color.FromArgb(0, 59, 130, 246), 0f))
+            {
+                ColorBlend blend = new ColorBlend();
+                blend.Colors = new Color[]
+                {
+                    Color.FromArgb(0, 59, 130, 246),
+                    Color.FromArgb(200, 59, 130, 246),
+                    Color.FromArgb(255, 147, 197, 253),
+                    Color.FromArgb(0, 59, 130, 246),
+                };
+                blend.Positions = new float[] { 0f, 0.45f, 0.75f, 1f };
+                cb.InterpolationColors = blend;
+                g.FillRectangle(cb, cometRect);
+            }
+
+            // 5. 细腻外描边
+            using (Pen border = new Pen(Color.FromArgb(38, 147, 197, 253), 1f))
+            {
+                g.DrawRectangle(border, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+            }
         }
     }
 

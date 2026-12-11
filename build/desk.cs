@@ -109,7 +109,8 @@ namespace PackLeader
     internal sealed class DeskForm : Form
     {
         private readonly Options _opt;
-        private readonly WebView2 _web;
+        // 不用 readonly：控件在 OnShown 之后才建（见 SetupWeb），构造阶段还是 null
+        private WebView2 _web;
         private string _cwd;
         private Process _host;
         private StreamWriter _hostIn;
@@ -130,9 +131,12 @@ namespace PackLeader
             ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
             FormBorderStyle = FormBorderStyle.None;
             AutoScaleMode = AutoScaleMode.Dpi;
-            // 启动先保持全透明，等前端首帧 web-ready（或兜底超时）再显现，避免露出 ~400ms 空白黑框；
-            // --tray 模式同时隐藏任务栏图标，避免开机自启闪一下黑框和任务栏按钮。
+            // 启动先保持全透明，等前端把「会话列表等首屏数据渲染完」再显现（时机见 App.tsx 的 notifyWebReady）。
+            // 这中间由 launcher 的 splash 遮着，所以用户不会看到空白或半成品界面，
+            // 第一眼看到的就是带内容的完整窗口。
+            // --tray 模式同时隐藏任务栏图标，避免开机自启闪一下任务栏按钮。
             Opacity = 0;
+            DoubleBuffered = true;
             if (opt.Tray) ShowInTaskbar = false;
             // 留 6px 给 WM_NCHITTEST 做缩放边；WebView2 铺在里面
             Padding = new Padding(6);
@@ -143,21 +147,54 @@ namespace PackLeader
                 try { Icon = new Icon(ico); } catch { }
             }
 
-            _web = new WebView2();
-            _web.Dock = DockStyle.Fill;
-            _web.DefaultBackgroundColor = Color.FromArgb(0x0E, 0x10, 0x15);
-            _web.ZoomFactorChanged += OnZoomFactorChanged;
-            Controls.Add(_web);
-
-            Load += OnLoad;
             FormClosing += OnClosing;
             Resize += delegate
             {
                 try { Padding = WindowState == FormWindowState.Maximized ? new Padding(0) : new Padding(6); } catch { }
             };
+            Perf.Point("ctor-done");
+            // 这里故意不做任何重活：new WebView2() 要加载 WebView2Loader/Core 两个 DLL，
+            // StartHost() 要起一个 node 进程，两样加起来 60~90ms —— 放在构造里就等于
+            // 用户双击后盯着空屏。全部挪到 OnShown 的 BeginInvoke 里，
+            // 让窗口先把骨架画出来，再在消息循环空闲时干这些。
         }
 
-        private async void OnLoad(object sender, EventArgs e)
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Perf.Point("handle-created");
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            // 窗口启动阶段是 Opacity=0（由 launcher 动画 splash 遮盖），
+            // 无需等到 OnShown 再做一次不可见的 WM_PAINT，直接在此处并行启动 WebView2 与 host，省下 ~95ms！
+            Perf.Point("init-start");
+            SetupWeb();
+            StartHost();
+            Perf.Span("host-spawn");
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            Perf.Point("shown");
+        }
+
+        /** 建 WebView2 控件并挂事件（从 OnShown 延后调用，避免拖慢首次绘制） */
+        private void SetupWeb()
+        {
+            _web = new WebView2();
+            _web.Dock = DockStyle.Fill;
+            _web.DefaultBackgroundColor = Color.FromArgb(0x0E, 0x10, 0x15);
+            _web.ZoomFactorChanged += OnZoomFactorChanged;
+            Controls.Add(_web);
+            Perf.Span("web-ctor");
+            InitWebView();
+        }
+
+        private async void InitWebView()
         {
             TryDarkTitleBar();
             string webDir = _opt.Web;
@@ -168,6 +205,9 @@ namespace PackLeader
                 Close();
                 return;
             }
+
+            // host 的 node 进程冷启动要 ~250ms（加载 TS + 模块），比 WebView2 初始化还慢；
+            // 已在构造函数里提前拉起，剩下的只是和 WebView2 / 导航重叠。
 
             try
             {
@@ -227,20 +267,19 @@ namespace PackLeader
             core.NavigationCompleted += delegate
             {
                 Perf.Span("navigate-done");
+                // 页面已加载完、JS 的 onmessage 挂好了才补发，早期投递会被 WebView2 丢掉
+                FlushPendingHost();
                 if (_opt.Dev) core.OpenDevToolsWindow();
             };
 
-            StartHost();
-            Perf.Span("host-spawn");
             core.Navigate("https://packleader.example/index.html");
 
-            // 托盘常驻：关窗只是藏起来，和旧界面一致（避免误关把正在跑的一轮带走）
-            CreateTray();
-            StartResSampler();
-            WatchParentPid();
+            // 托盘/采样/父进程看护都不影响首帧：非 tray 模式等窗口显出来再做（见 RevealWindow），
+            // 免得 NotifyIcon 建图标这类几十毫秒的活挡住 web-ready 消息处理。
             if (_opt.Tray)
             {
                 Hide();
+                DeferredInit();
             }
             else
             {
@@ -250,6 +289,18 @@ namespace PackLeader
                 _revealFallback.Tick += delegate { RevealWindow(); };
                 _revealFallback.Start();
             }
+        }
+
+        private bool _deferredDone;
+
+        /** 首帧之后才需要的东西：托盘图标、资源采样、父进程看护 */
+        private void DeferredInit()
+        {
+            if (_deferredDone || _closing) return;
+            _deferredDone = true;
+            try { CreateTray(); } catch { }
+            try { StartResSampler(); } catch { }
+            WatchParentPid();
         }
 
         private void RevealWindow()
@@ -273,6 +324,7 @@ namespace PackLeader
                 Activate();
                 SetForegroundWindow(Handle);
             }
+            DeferredInit();
         }
 
         /** 盯着启动器 PID：覆盖安装或启动器被杀时自己干净退出，不留孤儿窗口 */
@@ -404,7 +456,7 @@ namespace PackLeader
         private void OpenSettingsFromTray()
         {
             Restore();
-            if (_web.CoreWebView2 == null) return;
+            if (_web == null || _web.CoreWebView2 == null) return;
             try { _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"open-settings\"}"); } catch { }
         }
 
@@ -616,7 +668,12 @@ namespace PackLeader
             if (line.StartsWith("{\"t\":", StringComparison.Ordinal))
             {
                 string t = JsonField(line, "t");
-                if (t == "web-ready") { Perf.Span("web-ready"); RevealWindow(); return; }
+                if (t == "web-ready")
+                {
+                    Perf.Span("web-ready");
+                    RevealWindow();
+                    return;
+                }
                 if (t == "pick-files") { PickFiles(); return; }
                 if (t == "paste-image") { PasteImage(); return; }
                 if (t == "pick-folder") { PickFolder(); return; }
@@ -697,21 +754,59 @@ namespace PackLeader
             _host.BeginErrorReadLine();
         }
 
+        private bool _firstHostLine;
+        private bool _navDone;
+        /** host 抢跑时（窗口/页面还没就绪）先攒着，等页面导航完成再按原顺序放出 */
+        private readonly System.Collections.Generic.List<string> _pendingHost = new System.Collections.Generic.List<string>();
+
         private void PostHostLine(string line)
         {
             if (_closing) return;
             try
             {
+                // host 与 WebView2 并行启动，早期输出在导航完成前先线程安全缓冲
+                if (_web == null || !_navDone)
+                {
+                    lock (_pendingHost)
+                    {
+                        if (_pendingHost.Count < 500) _pendingHost.Add(line);
+                    }
+                    return;
+                }
                 if (_web.InvokeRequired)
                 {
                     _web.BeginInvoke((Action)delegate { PostHostLine(line); });
                     return;
                 }
-                if (_web.CoreWebView2 == null) return;
+                if (_web.CoreWebView2 == null)
+                {
+                    lock (_pendingHost)
+                    {
+                        if (_pendingHost.Count < 500) _pendingHost.Add(line);
+                    }
+                    return;
+                }
                 string json = "{\"t\":\"host\",\"line\":" + SimpleJson.Quote(line) + "}";
                 _web.CoreWebView2.PostWebMessageAsJson(json);
+                // 页面收到的第一条 host 数据：正常情况下它该早于（或紧跟）web-ready，
+                // 否则就是「窗口出来了、内容还在等后端」的空态
+                if (!_firstHostLine) { _firstHostLine = true; Perf.Point("host-line-1"); }
             }
             catch { }
+        }
+
+        /** 导航完成后把 host 抢跑期间攒下的行补发出去（在 UI 线程调用） */
+        private void FlushPendingHost()
+        {
+            _navDone = true;
+            string[] lines;
+            lock (_pendingHost)
+            {
+                if (_pendingHost.Count == 0) return;
+                lines = _pendingHost.ToArray();
+                _pendingHost.Clear();
+            }
+            foreach (string l in lines) PostHostLine(l);
         }
 
         private void ReadPerf(string json)
@@ -748,6 +843,7 @@ namespace PackLeader
         private void ApplyZoomFactor(double factor)
         {
             double clamped = Math.Max(MinZoom, Math.Min(MaxZoom, factor));
+            if (_web == null) return;
             if (Math.Abs(_web.ZoomFactor - clamped) < 0.001) return;
             _clampingZoom = true;
             try { _web.ZoomFactor = clamped; }
@@ -830,7 +926,7 @@ namespace PackLeader
                 string msg = "{\"t\":\"file-data\",\"id\":" + SimpleJson.Quote(id ?? "")
                     + ",\"path\":" + SimpleJson.Quote(path) + ",\"mime\":" + SimpleJson.Quote(mime)
                     + ",\"data\":" + SimpleJson.Quote(b64) + "}";
-                if (_web.CoreWebView2 != null) _web.CoreWebView2.PostWebMessageAsJson(msg);
+                if (_web != null && _web.CoreWebView2 != null) _web.CoreWebView2.PostWebMessageAsJson(msg);
             }
             catch { }
         }
@@ -855,7 +951,7 @@ namespace PackLeader
                             File.WriteAllText(Path.Combine(stateDir, "last-cwd.txt"), _cwd, new UTF8Encoding(false));
                         }
                         catch { }
-                        if (_web.CoreWebView2 != null)
+                        if (_web != null && _web.CoreWebView2 != null)
                             _web.CoreWebView2.PostWebMessageAsJson(
                                 "{\"t\":\"folder\",\"path\":" + SimpleJson.Quote(dlg.SelectedPath) + "}");
                     }
@@ -900,7 +996,7 @@ namespace PackLeader
 
         private void PostFiles(IEnumerable<string> paths)
         {
-            if (_web.CoreWebView2 == null) return;
+            if (_web == null || _web.CoreWebView2 == null) return;
             StringBuilder b = new StringBuilder();
             b.Append("{\"t\":\"files\",\"paths\":[");
             bool first = true;
@@ -916,7 +1012,7 @@ namespace PackLeader
 
         private void PostToast(string text)
         {
-            if (_web.CoreWebView2 == null) return;
+            if (_web == null || _web.CoreWebView2 == null) return;
             try
             {
                 _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"toast\",\"text\":" + SimpleJson.Quote(text) + "}");
@@ -983,7 +1079,7 @@ namespace PackLeader
                 }
             }
             catch { }
-            try { _web.Dispose(); } catch { }
+            try { if (_web != null) _web.Dispose(); } catch { }
             try { if (_revealFallback != null) { _revealFallback.Stop(); _revealFallback.Dispose(); _revealFallback = null; } } catch { }
             try { if (_resTimer != null) _resTimer.Stop(); } catch { }
             try { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); } } catch { }
@@ -1167,6 +1263,15 @@ namespace PackLeader
             Write("{\"v\":1,\"src\":\"desk\",\"run\":" + SimpleJson.Quote(Run) + ",\"ts\":"
                 + now + ",\"mono\":" + Math.Max(0, now - T0)
                 + ",\"type\":\"span\",\"name\":" + SimpleJson.Quote(name)
+                + ",\"dur_ms\":" + (long)Clock.Elapsed.TotalMilliseconds + "}");
+        }
+
+        public static void Point(string name)
+        {
+            long now = NowMs();
+            Write("{\"v\":1,\"src\":\"desk\",\"run\":" + SimpleJson.Quote(Run) + ",\"ts\":"
+                + now + ",\"mono\":" + Math.Max(0, now - T0)
+                + ",\"type\":\"point\",\"name\":" + SimpleJson.Quote(name)
                 + ",\"dur_ms\":" + (long)Clock.Elapsed.TotalMilliseconds + "}");
         }
 

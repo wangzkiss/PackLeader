@@ -127,7 +127,7 @@ namespace PackLeader
             Height = 720;
             MinimumSize = new Size(860, 520);
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(0x0E, 0x10, 0x15);
+            BackColor = Color.FromArgb(0x07, 0x07, 0x08);
             ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
             FormBorderStyle = FormBorderStyle.None;
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -138,8 +138,8 @@ namespace PackLeader
             Opacity = 0;
             DoubleBuffered = true;
             if (opt.Tray) ShowInTaskbar = false;
-            // 留 6px 给 WM_NCHITTEST 做缩放边；WebView2 铺在里面
-            Padding = new Padding(6);
+            // 0 边距铺满窗体，消除四周 6px 深色暗条；8 方向边缘缩放通过前端透明热区 + WM_NCLBUTTONDOWN 原生处理
+            Padding = new Padding(0);
 
             string ico = Path.Combine(opt.Root, "ui", "packleader.ico");
             if (File.Exists(ico))
@@ -148,10 +148,6 @@ namespace PackLeader
             }
 
             FormClosing += OnClosing;
-            Resize += delegate
-            {
-                try { Padding = WindowState == FormWindowState.Maximized ? new Padding(0) : new Padding(6); } catch { }
-            };
             Perf.Point("ctor-done");
             // 这里故意不做任何重活：new WebView2() 要加载 WebView2Loader/Core 两个 DLL，
             // StartHost() 要起一个 node 进程，两样加起来 60~90ms —— 放在构造里就等于
@@ -187,7 +183,7 @@ namespace PackLeader
         {
             _web = new WebView2();
             _web.Dock = DockStyle.Fill;
-            _web.DefaultBackgroundColor = Color.FromArgb(0x0E, 0x10, 0x15);
+            _web.DefaultBackgroundColor = Color.FromArgb(0x07, 0x07, 0x08);
             _web.ZoomFactorChanged += OnZoomFactorChanged;
             Controls.Add(_web);
             Perf.Span("web-ctor");
@@ -623,6 +619,14 @@ namespace PackLeader
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+        [DllImport("user32.dll")]
+        private static extern bool ReleaseCapture();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        private const int WM_NCLBUTTONDOWN = 0x00A1;
+
         private void OnNewWindow(object sender, CoreWebView2NewWindowRequestedEventArgs e)
         {
             e.Handled = true;
@@ -886,6 +890,24 @@ namespace PackLeader
                 else if (act == "maximize")
                     WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
                 else if (act == "close") Close();
+                else if (act == "resize" && WindowState != FormWindowState.Maximized)
+                {
+                    string edge = JsonField(json, "edge");
+                    int ht = 0;
+                    if (edge == "left") ht = HTLEFT;
+                    else if (edge == "right") ht = HTRIGHT;
+                    else if (edge == "top") ht = HTTOP;
+                    else if (edge == "bottom") ht = HTBOTTOM;
+                    else if (edge == "topleft") ht = HTTOPLEFT;
+                    else if (edge == "topright") ht = HTTOPRIGHT;
+                    else if (edge == "bottomleft") ht = HTBOTTOMLEFT;
+                    else if (edge == "bottomright") ht = HTBOTTOMRIGHT;
+                    if (ht != 0)
+                    {
+                        ReleaseCapture();
+                        SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)ht, IntPtr.Zero);
+                    }
+                }
             }
             catch { }
         }
@@ -1109,7 +1131,7 @@ namespace PackLeader
                 DwmSetWindowAttribute(Handle, 20, ref on, sizeof(int));
                 int round = 2; // DWMWCP_ROUND
                 DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
-                int color = 0x00151313; // COLORREF 0x00BBGGRR ← #131315
+                int color = 0x00080707; // COLORREF 0x00BBGGRR ← #070708（与前端 --window 严格一致）
                 DwmSetWindowAttribute(Handle, 35, ref color, sizeof(int));
                 int text = 0x00EEEAE8;
                 DwmSetWindowAttribute(Handle, 36, ref text, sizeof(int));

@@ -80,6 +80,13 @@ export function windowAction(action: 'minimize' | 'maximize' | 'close'): void {
   wv?.postMessage(JSON.stringify({ t: 'window', action }))
 }
 
+export type ResizeEdge = 'left' | 'right' | 'top' | 'bottom' | 'topleft' | 'topright' | 'bottomleft' | 'bottomright'
+
+/** 触发无边框窗口原生 Win32 边缘拖拽缩放 */
+export function windowResize(edge: ResizeEdge): void {
+  wv?.postMessage(JSON.stringify({ t: 'window', action: 'resize', edge }))
+}
+
 /** 设置桌面壳 WebView2 缩放倍率（范围由壳与前端双重限制在 [0.85, 1.30]） */
 export function setDeskZoom(factor: number): boolean {
   if (!wv) return false

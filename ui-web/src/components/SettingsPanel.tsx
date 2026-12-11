@@ -118,8 +118,6 @@ export function SettingsPanel({
   const [openRowUid, setOpenRowUid] = useState<number | null>(null)
   const [defaultMenuOpen, setDefaultMenuOpen] = useState(false)
   const [useVision, setUseVision] = useState(vision)
-  const [verifyCmd, setVerifyCmd] = useState(verify)
-  const [logsDirInput, setLogsDirInput] = useState(logsDir)
 
   const isNew = selected === NEW_ID
   const current = providers.find((x) => x.id === selected)
@@ -168,12 +166,6 @@ export function SettingsPanel({
   useEffect(() => {
     setUseVision(vision)
   }, [vision])
-  useEffect(() => {
-    setVerifyCmd(verify)
-  }, [verify])
-  useEffect(() => {
-    setLogsDirInput(logsDir)
-  }, [logsDir])
 
   useEffect(() => {
     if (!isNew && !current && providers.length) setSelected(activeProvider || providers[0]!.id)
@@ -335,8 +327,8 @@ export function SettingsPanel({
       models: tableModels,
       modelContextWindows: overrides,
       vision: useVision,
-      verify: verifyCmd,
-      logsDir: logsDirInput,
+      verify,
+      logsDir,
     })
   }
 
@@ -648,25 +640,6 @@ export function SettingsPanel({
             <input type="checkbox" checked={useVision} onChange={(e) => setUseVision(e.target.checked)} />
             <span>模型支持看图（图片会作为图片发过去，不是只给路径）</span>
           </label>
-
-          <div className="settings-label">验证命令（可选）</div>
-          <input
-            className="settings-input mono"
-            value={verifyCmd}
-            placeholder="留空 = 自动识别（npm test / cargo test / go test / pytest）"
-            onChange={(e) => setVerifyCmd(e.target.value)}
-          />
-          <div className="settings-hint">改完文件后自动跑它，失败会把输出回灌给模型让它自己修。</div>
-
-          <div className="settings-label">日志目录（留空 = 默认）</div>
-          <input
-            className="settings-input mono"
-            value={logsDirInput}
-            placeholder="默认 ~/.packleader/logs"
-            onChange={(e) => setLogsDirInput(e.target.value)}
-          />
-          <div className="settings-hint">性能日志 / 界面日志 / 工具流水都落这里；改完下次启动生效。</div>
-
         </div>
 
         <div className="settings-foot">

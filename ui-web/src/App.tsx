@@ -15,6 +15,8 @@ import {
   sendCmd,
   sendFiles,
   setDeskZoom,
+  windowResize,
+  type ResizeEdge,
 } from './bridge'
 import { initialState, reducer, type QueuedMessage } from './store'
 import type { HostEvent, Mode, ReasoningEffort, SessionItem } from './types'
@@ -771,8 +773,22 @@ export default function App() {
     )
   }
 
+  const RESIZE_EDGES: ResizeEdge[] = ['top', 'bottom', 'left', 'right', 'topleft', 'topright', 'bottomleft', 'bottomright']
+
   return (
     <div className="app" onDragOver={onDragOver} onDrop={onDrop} onPaste={onPaste}>
+      {hasWebView() &&
+        RESIZE_EDGES.map((edge) => (
+          <div
+            key={edge}
+            className={`win-resize win-resize-${edge}`}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return
+              e.preventDefault()
+              windowResize(edge)
+            }}
+          />
+        ))}
       <TitleBar title={state.title} connected={state.connected} onSettings={openSettings} onSkills={() => setSkillsOpen(true)} />
       <div className="body">
         <Sidebar

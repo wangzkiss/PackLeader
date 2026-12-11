@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Compression;
 using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
@@ -17,10 +18,15 @@ static class Installer
 {
     public const string AppName = "PackLeader";
     public const string Version = "0.1.0";
+    public const string WebView2DownloadUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\PackLeader";
     /// <summary>开机自启：HKCU 的 Run 项，默认勾上（启动时只进托盘，不弹窗口）</summary>
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string RunName = "PackLeader";
+    const string WebView2ClientGuid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+
+    public const byte FlagBundledNode = 1;
+    public const byte FlagBundledWebView2 = 2;
 
     public static string TargetDir
     {
@@ -78,31 +84,160 @@ static class Installer
         return false;
     }
 
-    // ---------------------------------------------------------------- 负载
-    class Entry
+    // ---------------------------------------------------------------- 负载 & 环境探测
+    public static byte PayloadFlags()
     {
-        public string Name;
-        public byte[] Data;
+        try
+        {
+            using (Stream s = typeof(Installer).Assembly.GetManifestResourceStream("payload.bin"))
+            {
+                if (s == null || s.Length < 6) return 0;
+                byte[] hdr = new byte[6];
+                if (s.Read(hdr, 0, 6) == 6 && hdr[0] == 'P' && hdr[1] == 'L' && hdr[2] == 'G' && hdr[3] == 'Z')
+                {
+                    return hdr[5];
+                }
+            }
+        }
+        catch { }
+        return 0;
     }
 
-    static List<Entry> LoadPayload()
+    public static bool HasBundledNode()
     {
-        List<Entry> list = new List<Entry>();
+        return (PayloadFlags() & FlagBundledNode) != 0;
+    }
+
+    public static bool IsWebView2Installed()
+    {
+        string[] paths = new string[]
+        {
+            @"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\" + WebView2ClientGuid,
+            @"SOFTWARE\Microsoft\EdgeUpdate\Clients\" + WebView2ClientGuid,
+        };
+        foreach (string p in paths)
+        {
+            if (HasValidWebView2Version(Registry.LocalMachine, p)) return true;
+        }
+        if (HasValidWebView2Version(Registry.CurrentUser, @"Software\Microsoft\EdgeUpdate\Clients\" + WebView2ClientGuid)) return true;
+        return false;
+    }
+
+    static bool HasValidWebView2Version(RegistryKey hive, string subKey)
+    {
+        try
+        {
+            using (RegistryKey k = hive.OpenSubKey(subKey))
+            {
+                if (k == null) return false;
+                string pv = k.GetValue("pv") as string;
+                return !string.IsNullOrEmpty(pv) && pv != "0.0.0.0";
+            }
+        }
+        catch { return false; }
+    }
+
+    static bool IsGZipPayload(Stream s)
+    {
+        if (s.Length < 18) return false;
+        long pos = s.Position;
+        byte[] magic = new byte[4];
+        int n = s.Read(magic, 0, 4);
+        s.Position = pos;
+        return n == 4 && magic[0] == 'P' && magic[1] == 'L' && magic[2] == 'G' && magic[3] == 'Z';
+    }
+
+    static long ExtractPayload(Action<int, string> report)
+    {
         Stream s = typeof(Installer).Assembly.GetManifestResourceStream("payload.bin");
         if (s == null) throw new InvalidOperationException("安装包损坏：找不到内嵌负载");
         using (s)
         {
-            BinaryReader br = new BinaryReader(s);
-            while (s.Position < s.Length)
+            if (IsGZipPayload(s))
             {
-                int nameLen = br.ReadInt32();
-                if (nameLen <= 0) break;
-                string name = Encoding.UTF8.GetString(br.ReadBytes(nameLen));
-                int len = br.ReadInt32();
-                list.Add(new Entry { Name = name, Data = br.ReadBytes(len) });
+                BinaryReader hdr = new BinaryReader(s);
+                hdr.ReadBytes(4); // PLGZ
+                hdr.ReadByte();   // format version
+                byte flags = hdr.ReadByte();
+                int totalFiles = hdr.ReadInt32();
+                long totalBytes = hdr.ReadInt64();
+                Log("压缩负载: files=" + totalFiles + " rawBytes=" + totalBytes + " flags=" + flags);
+
+                long writtenBytes = 0;
+                int index = 0;
+                byte[] buf = new byte[65536];
+                using (GZipStream gz = new GZipStream(s, CompressionMode.Decompress))
+                using (BinaryReader br = new BinaryReader(gz))
+                {
+                    while (true)
+                    {
+                        int nameLen = br.ReadInt32();
+                        if (nameLen <= 0) break;
+                        byte[] nameBytes = ReadExact(br, nameLen);
+                        string name = Encoding.UTF8.GetString(nameBytes);
+                        long dataLen = br.ReadInt64();
+                        index++;
+
+                        string dest = Path.Combine(TargetDir, name);
+                        string dir = Path.GetDirectoryName(dest);
+                        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+                        WriteStreamRobust(dest, br, dataLen, buf, delegate(long delta)
+                        {
+                            writtenBytes += delta;
+                            if (totalBytes > 0)
+                            {
+                                int pct = 5 + (int)(70.0 * writtenBytes / totalBytes);
+                                report(pct > 75 ? 75 : pct, "正在解压 " + name);
+                            }
+                        });
+                        Log("  [" + index + "/" + totalFiles + "] " + name + " " + dataLen + "B");
+                        if (totalBytes <= 0 && totalFiles > 0)
+                        {
+                            report(5 + (int)(70.0 * index / totalFiles), "正在解压 " + name);
+                        }
+                    }
+                }
+                return writtenBytes > 0 ? writtenBytes : totalBytes;
+            }
+            else
+            {
+                // 兼容旧版无压缩格式
+                BinaryReader br = new BinaryReader(s);
+                long totalBytes = 0;
+                int index = 0;
+                byte[] buf = new byte[65536];
+                while (s.Position < s.Length)
+                {
+                    int nameLen = br.ReadInt32();
+                    if (nameLen <= 0) break;
+                    string name = Encoding.UTF8.GetString(ReadExact(br, nameLen));
+                    int dataLen = br.ReadInt32();
+                    index++;
+                    string dest = Path.Combine(TargetDir, name);
+                    string dir = Path.GetDirectoryName(dest);
+                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                    WriteStreamRobust(dest, br, dataLen, buf, null);
+                    totalBytes += dataLen;
+                    int pct = s.Length > 0 ? 5 + (int)(70.0 * s.Position / s.Length) : 50;
+                    report(pct > 75 ? 75 : pct, "写入 " + name);
+                }
+                return totalBytes;
             }
         }
-        return list;
+    }
+
+    static byte[] ReadExact(BinaryReader br, int len)
+    {
+        byte[] data = new byte[len];
+        int offset = 0;
+        while (offset < len)
+        {
+            int n = br.Read(data, offset, len - offset);
+            if (n <= 0) throw new EndOfStreamException("安装包负载不完整");
+            offset += n;
+        }
+        return data;
     }
 
     // ---------------------------------------------------------------- 安装
@@ -121,25 +256,14 @@ static class Installer
         try
         {
             Log("开始安装 -> " + TargetDir + " desktop=" + desktop + " autostart=" + autostart);
-            report(2, "准备目录…");
-            List<Entry> payload = LoadPayload();
-            Log("负载条目: " + payload.Count);
-            // 覆盖安装时，旧的 PackLeader.exe 可能还开着（Launcher 会一直守到窗口关闭）。
-            // 不先关掉就只能报 IOException —— 这是几乎所有 Windows 安装器都要做的一步。
+            report(2, "关闭旧进程并准备目录…");
+            // 覆盖安装时，旧的 PackLeader / PackLeaderDesk / 内置 runtime\node.exe 可能还开着。
+            // 必须先停掉，否则覆盖写入 runtime\node.exe 或 WebView2 DLL 会报文件占用。
             CloseRunningInstances();
             Directory.CreateDirectory(TargetDir);
+            CleanupStaleOldFiles();
 
-            int i = 0;
-            foreach (Entry e in payload)
-            {
-                i++;
-                string dest = Path.Combine(TargetDir, e.Name);
-                string dir = Path.GetDirectoryName(dest);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                WriteFileRobust(dest, e.Data);
-                Log("  [" + i + "/" + payload.Count + "] " + e.Name + " " + e.Data.Length + "B");
-                report(5 + (int)(70.0 * i / payload.Count), "写入 " + e.Name);
-            }
+            long totalBytes = ExtractPayload(report);
 
             report(78, "创建快捷方式…");
             string exe = Path.Combine(TargetDir, "PackLeader.exe");
@@ -147,15 +271,38 @@ static class Installer
             if (desktop) CreateShortcut(DesktopLnk, exe, TargetDir, exe);
             else { try { if (File.Exists(DesktopLnk)) File.Delete(DesktopLnk); } catch { } }
 
-            report(86, "复制卸载程序…");
+            report(84, "准备卸载程序…");
             string uninst = Path.Combine(TargetDir, "Uninstall.exe");
-            if (!PathsEqual(Application.ExecutablePath, uninst))
+            // 若负载里已带轻量化独立 Uninstall.exe（几十 KB），就不再复制整个几十 MB 的安装包
+            if (!File.Exists(uninst) && !PathsEqual(Application.ExecutablePath, uninst))
             {
                 try { File.Copy(Application.ExecutablePath, uninst, true); } catch { }
             }
 
+            // 如系统缺 WebView2 运行时且安装包携带了官方引导器，自动静默安装
+            if (!IsWebView2Installed())
+            {
+                string wv2Setup = Path.Combine(TargetDir, Path.Combine("runtime", "MicrosoftEdgeWebview2Setup.exe"));
+                if (File.Exists(wv2Setup))
+                {
+                    report(88, "正在安装 WebView2 运行时…");
+                    try
+                    {
+                        ProcessStartInfo psi = new ProcessStartInfo(wv2Setup, "/silent /install");
+                        psi.UseShellExecute = false;
+                        psi.CreateNoWindow = true;
+                        using (Process p = Process.Start(psi))
+                        {
+                            if (p != null) p.WaitForExit(180000);
+                        }
+                        Log("WebView2 引导安装完成，检测结果=" + IsWebView2Installed());
+                    }
+                    catch (Exception ex) { Log("WebView2 自动安装失败: " + ex.Message); }
+                }
+            }
+
             report(92, "注册卸载项…");
-            WriteUninstallEntry(exe, uninst, payload);
+            WriteUninstallEntry(exe, uninst, totalBytes);
 
             report(96, autostart ? "设置开机自启…" : "清理开机自启项…");
             SetAutostart(autostart, exe);
@@ -176,16 +323,18 @@ static class Installer
     {
         try
         {
-            foreach (string procName in new string[] { "PackLeaderDesk", "PackLeader" })
+            string prefix = TargetDir.TrimEnd('\\') + "\\";
+            // 先关桌面壳与启动器（它们会正常退出 host），再兜底清理仍在 TargetDir 下运行的内置 node.exe
+            foreach (string procName in new string[] { "PackLeaderDesk", "PackLeader", "node" })
             {
                 foreach (Process p in Process.GetProcessesByName(procName))
                 {
                     try
                     {
                         string path = p.MainModule.FileName;
-                        if (path == null || !path.StartsWith(TargetDir, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (path == null || !path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
                         Log("关闭运行中的实例 " + procName + " pid=" + p.Id);
-                        if (p.CloseMainWindow() && p.WaitForExit(4000)) continue;
+                        if (procName != "node" && p.CloseMainWindow() && p.WaitForExit(4000)) continue;
                         p.Kill();
                         p.WaitForExit(2000);
                     }
@@ -196,12 +345,67 @@ static class Installer
         catch { }
     }
 
-    // 正被占用的文件：先改名再写（改名对运行中的 exe 是允许的，删除不是）
-    static void WriteFileRobust(string dest, byte[] data)
+    static void CleanupStaleOldFiles()
+    {
+        try
+        {
+            foreach (string f in Directory.GetFiles(TargetDir, "*.old-*", SearchOption.AllDirectories))
+            {
+                try { File.Delete(f); } catch { }
+            }
+            foreach (string f in Directory.GetFiles(TargetDir, "*.pl-tmp", SearchOption.AllDirectories))
+            {
+                try { File.Delete(f); } catch { }
+            }
+        }
+        catch { }
+    }
+
+    // 流式落盘到临时文件再原子替换：既省内存（大文件如 node.exe 不进内存），又不会因旧文件被占用而损坏流
+    static void WriteStreamRobust(string dest, BinaryReader br, long dataLen, byte[] buf, Action<long> onProgress)
+    {
+        string tmp = dest + ".pl-tmp";
+        long remaining = dataLen;
+        long sinceReport = 0;
+        try
+        {
+            using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, buf.Length))
+            {
+                while (remaining > 0)
+                {
+                    int want = remaining > buf.Length ? buf.Length : (int)remaining;
+                    int n = br.Read(buf, 0, want);
+                    if (n <= 0) throw new EndOfStreamException("安装包负载提前结束：" + dest);
+                    fs.Write(buf, 0, n);
+                    remaining -= n;
+                    sinceReport += n;
+                    if (onProgress != null && (sinceReport >= 262144 || remaining == 0))
+                    {
+                        onProgress(sinceReport);
+                        sinceReport = 0;
+                    }
+                }
+            }
+            ReplaceFileRobust(tmp, dest);
+        }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            throw;
+        }
+    }
+
+    // 正被占用的文件：先改名再移入新文件（改名对运行中的 exe 是允许的，删除不是）
+    static void ReplaceFileRobust(string tmp, string dest)
     {
         for (int attempt = 0; attempt < 3; attempt++)
         {
-            try { File.WriteAllBytes(dest, data); return; }
+            try
+            {
+                if (File.Exists(dest)) File.Delete(dest);
+                File.Move(tmp, dest);
+                return;
+            }
             catch (IOException)
             {
                 try
@@ -211,8 +415,18 @@ static class Installer
                 catch { }
                 System.Threading.Thread.Sleep(250);
             }
+            catch (UnauthorizedAccessException)
+            {
+                try
+                {
+                    if (File.Exists(dest)) File.Move(dest, dest + ".old-" + Environment.TickCount);
+                }
+                catch { }
+                System.Threading.Thread.Sleep(250);
+            }
         }
-        File.WriteAllBytes(dest, data);
+        if (File.Exists(dest)) File.Delete(dest);
+        File.Move(tmp, dest);
     }
 
     static void Log(string line)
@@ -230,10 +444,8 @@ static class Installer
         return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
     }
 
-    static void WriteUninstallEntry(string exe, string uninst, List<Entry> payload)
+    static void WriteUninstallEntry(string exe, string uninst, long totalBytes)
     {
-        long total = 0;
-        foreach (Entry e in payload) total += e.Data.Length;
         using (RegistryKey k = Registry.CurrentUser.CreateSubKey(UninstallKey))
         {
             k.SetValue("DisplayName", AppName + " 单机 Agent");
@@ -245,7 +457,7 @@ static class Installer
             k.SetValue("QuietUninstallString", "\"" + uninst + "\" --uninstall /S");
             k.SetValue("NoModify", 1, RegistryValueKind.DWord);
             k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
-            k.SetValue("EstimatedSize", (int)(total / 1024), RegistryValueKind.DWord);
+            k.SetValue("EstimatedSize", (int)(totalBytes / 1024), RegistryValueKind.DWord);
         }
     }
 

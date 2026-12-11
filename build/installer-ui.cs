@@ -470,8 +470,12 @@ class SetupForm : DarkForm
         _path = Theme.Txt(Installer.TargetDir, 13, 0, 498, 34, Theme.Mono(8.8f), Theme.TextSub);
         pathBox.Controls.Add(_path);
 
-        card.Controls.Add(Theme.Txt("需要系统已安装 Node.js 22.18 或更新版本（安装包不含运行时）",
-            20, 84, 524, 18, Theme.Ui(8.6f), Theme.TextFaint));
+        bool bundledNode = Installer.HasBundledNode();
+        string runtimeNote = bundledNode
+            ? "已内置 Node.js 运行时，无需预装 Node / Python，开箱即用"
+            : "精简安装包：需要系统已安装 Node.js 22.18 或更新版本";
+        card.Controls.Add(Theme.Txt(runtimeNote,
+            20, 84, 524, 18, Theme.Ui(8.6f), bundledNode ? Theme.Good : Theme.TextFaint));
 
         _desktop = new RoundCheck();
         _desktop.Text = "同时创建桌面快捷方式";
@@ -509,8 +513,8 @@ class SetupForm : DarkForm
         _go.Click += delegate { if (_done) Close(); else StartInstall(); };
         Controls.Add(_go);
 
-        Controls.Add(Theme.Txt("安装包不含 Node 运行时，需要 Node 22.18+",
-            28, 352, 300, 18, Theme.Ui(8.6f), Theme.TextFaint));
+        Controls.Add(Theme.Txt(bundledNode ? "内置 Node.js 运行时 · 免装 Node / Python" : "安装包不含 Node 运行时，需要 Node 22.18+",
+            28, 352, 308, 18, Theme.Ui(8.6f), Theme.TextFaint));
     }
 
     void StartInstall()
@@ -547,14 +551,31 @@ class SetupForm : DarkForm
                 if (ok)
                 {
                     _done = true;
-                    _status.ForeColor = Theme.Good;
-                    string done = "装好了，开始菜单里已经有 PackLeader。"
-                        + (desktop ? "桌面上也有快捷方式。" : "")
-                        + (autostart ? "开机后自动在托盘待命。" : "");
-                    _status.Text = done + "3 秒后自动关闭。";
                     _go.Text = "完成";
                     _go.Enabled = true;
-                    AutoClose(_status, done, 3);
+                    if (!Installer.IsWebView2Installed())
+                    {
+                        _status.ForeColor = Theme.TextSub;
+                        _status.Text = "程序已装好，但本机未检测到 Microsoft Edge WebView2 运行时，首次打开前请先安装。";
+                        DialogResult r = MessageBox.Show(
+                            "PackLeader 已安装完成，但当前系统缺少 Microsoft Edge WebView2 运行时（Win11 / 新版 Win10 通常自带）。\r\n\r\n是否立即打开微软官方下载页安装 WebView2？",
+                            "缺少 WebView2 运行时",
+                            MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Information);
+                        if (r == DialogResult.Yes)
+                        {
+                            try { System.Diagnostics.Process.Start(Installer.WebView2DownloadUrl); } catch { }
+                        }
+                    }
+                    else
+                    {
+                        _status.ForeColor = Theme.Good;
+                        string done = "装好了，开始菜单里已经有 PackLeader。"
+                            + (desktop ? "桌面上也有快捷方式。" : "")
+                            + (autostart ? "开机后自动在托盘待命。" : "");
+                        _status.Text = done + "3 秒后自动关闭。";
+                        AutoClose(_status, done, 3);
+                    }
                 }
                 else
                 {

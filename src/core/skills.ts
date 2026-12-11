@@ -135,7 +135,7 @@ export const SKILL_DEFS: SkillDef[] = [
       { key: 'testHost', label: '测试环境服务器', placeholder: '10.1.10.147', defaultValue: '10.1.10.147' },
       { key: 'username', label: 'SSH 账号', placeholder: 'everhomes', defaultValue: 'everhomes' },
       { key: 'password', label: 'SSH 密码', secret: true, placeholder: '只存本机数据目录，不回显' },
-      { key: 'node', label: 'Node 路径（可选）', placeholder: '留空 = PATH 上的 node' },
+      { key: 'node', label: 'Node 路径（可选）', placeholder: '留空 = 复用内置 Node' },
     ],
   },
   {
@@ -151,7 +151,7 @@ export const SKILL_DEFS: SkillDef[] = [
       { key: 'webUrl', label: 'DBX Web 地址（可选）', placeholder: '填了走 Web 模式，如 http://127.0.0.1:4567' },
       { key: 'webPassword', label: 'DBX Web 密码（可选）', secret: true, placeholder: 'Web 模式用；本地模式留空' },
       { key: 'scope', label: '连接作用域（可选）', placeholder: '留空 = all；可填连接名/ID 逗号分隔，只暴露这些' },
-      { key: 'node', label: 'Node 路径（可选）', placeholder: '留空 = PATH 上的 node' },
+      { key: 'node', label: 'Node 路径（可选）', placeholder: '留空 = 复用内置 Node' },
     ],
   },
 ]

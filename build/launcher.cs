@@ -48,7 +48,8 @@ static class Program
             AppDomain.CurrentDomain.ProcessExit += delegate { try { single.ReleaseMutex(); } catch { } };
         }
 
-        if (!cli) ShowSplash();
+        bool tray = HasFlag(args, "--tray");
+        if (!cli && !tray) ShowSplash();
         PerfWrite("span", "splash", PerfClock.Elapsed.TotalMilliseconds, null);
         double mark = PerfClock.Elapsed.TotalMilliseconds;
         string node = FindNode(appDir);
@@ -75,17 +76,51 @@ static class Program
             return 3;
         }
 
-        mark = PerfClock.Elapsed.TotalMilliseconds;
-        string version = NodeVersion(node);
-        PerfWrite("span", "node-version", PerfClock.Elapsed.TotalMilliseconds - mark, "\"version\":" + PerfStr(version));
-        if (version != null && !VersionOk(version))
+        // 内置 runtime\node.exe 在打包阶段已校验版本 >= 22.18，免去首次冷启动跑 node -v 的 ~350ms
+        bool isBundledNode = node.StartsWith(appDir + "\\", StringComparison.OrdinalIgnoreCase);
+        if (!isBundledNode)
         {
-            string msg = "Node 版本太低：找到 " + version + "，PackLeader 需要 " + MinVersion + " 或更新版本。\r\n\r\n"
-                + "（Node 22.18 起才原生支持直接运行 TypeScript，装新版即可：https://nodejs.org/）";
-            if (cli) { Console.Error.WriteLine(msg); return 4; }
-            CloseSplash();
-            MessageBox.Show(msg, "PackLeader", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return 4;
+            mark = PerfClock.Elapsed.TotalMilliseconds;
+            string version = NodeVersion(node);
+            PerfWrite("span", "node-version", PerfClock.Elapsed.TotalMilliseconds - mark, "\"version\":" + PerfStr(version));
+            if (version != null && !VersionOk(version))
+            {
+                string msg = "Node 版本太低：找到 " + version + "，PackLeader 需要 " + MinVersion + " 或更新版本。\r\n\r\n"
+                    + "（Node 22.18 起才原生支持直接运行 TypeScript，装新版即可：https://nodejs.org/）";
+                if (cli) { Console.Error.WriteLine(msg); return 4; }
+                CloseSplash();
+                MessageBox.Show(msg, "PackLeader", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return 4;
+            }
+        }
+
+        bool legacyPs = HasFlag(args, "--ps") || HasFlag(args, "--legacy");
+        string deskExe = Path.Combine(appDir, Path.Combine("desk", "PackLeaderDesk.exe"));
+
+        // GUI 模式直连 WebView2 桌面壳：省掉中间再拉起一层 node src/cli.ts gui（减少 150~400ms 启动耗时）
+        if (!cli && !legacyPs && File.Exists(deskExe))
+        {
+            StringBuilder deskArgs = new StringBuilder();
+            deskArgs.Append("--root ").Append(Quote(appDir));
+            if (!hasCwd) deskArgs.Append(" --cwd ").Append(Quote(DefaultWorkspace()));
+            foreach (string p in pass) { deskArgs.Append(' ').Append(Quote(p)); }
+
+            ProcessStartInfo dpsi = new ProcessStartInfo(deskExe);
+            dpsi.Arguments = deskArgs.ToString();
+            dpsi.WorkingDirectory = appDir;
+            dpsi.UseShellExecute = false;
+            dpsi.EnvironmentVariables["PL_NODE"] = node;
+            dpsi.EnvironmentVariables["PL_GUI_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString();
+
+            if (!tray) WatchForWindow();
+            mark = PerfClock.Elapsed.TotalMilliseconds;
+            using (Process dp = Process.Start(dpsi))
+            {
+                PerfWrite("span", "desk-launch", PerfClock.Elapsed.TotalMilliseconds - mark, "\"node\":" + PerfStr(node));
+                dp.WaitForExit();
+                PerfWrite("span", "launcher-total", PerfClock.Elapsed.TotalMilliseconds, null);
+                return dp.ExitCode;
+            }
         }
 
         StringBuilder sb = new StringBuilder();
@@ -127,7 +162,7 @@ static class Program
         try { if (File.Exists(log) && new FileInfo(log).Length > 2 * 1024 * 1024) File.Delete(log); } catch { }
 
         // 主窗口一露头就把启动提示撤掉（最多等 30 秒，防止永远挂着）
-        WatchForWindow();
+        if (!tray) WatchForWindow();
         mark = PerfClock.Elapsed.TotalMilliseconds;
         using (Process p = Process.Start(psi))
         {
@@ -151,6 +186,32 @@ static class Program
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+    [DllImport("user32.dll")]
+    static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll")]
+    static extern bool GetLayeredWindowAttributes(IntPtr hWnd, out uint crKey, out byte bAlpha, out uint dwFlags);
+
+    const int GWL_EXSTYLE = -20;
+    const int WS_EX_LAYERED = 0x80000;
+    const uint LWA_ALPHA = 0x2;
+
+    static bool IsWindowShownAndOpaque(IntPtr h)
+    {
+        if (h == IntPtr.Zero || !IsWindowVisible(h)) return false;
+        int ex = GetWindowLong(h, GWL_EXSTYLE);
+        if ((ex & WS_EX_LAYERED) != 0)
+        {
+            uint key, flags;
+            byte alpha;
+            if (GetLayeredWindowAttributes(h, out key, out alpha, out flags) && (flags & LWA_ALPHA) != 0 && alpha == 0)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     static void ShowSplash()
     {
@@ -184,13 +245,12 @@ static class Program
                     bool found = false;
                     while (sw.ElapsedMilliseconds < 30000)
                     {
-                        if (FindWindow(null, "PackLeader") != IntPtr.Zero) { found = true; break; }
-                        Thread.Sleep(30);
+                        if (IsWindowShownAndOpaque(FindWindow(null, "PackLeader"))) { found = true; break; }
+                        Thread.Sleep(25);
                     }
-                    // 这是「双击到看得见窗口」最准的一个数（比界面里的 Loaded 打点更贴近用户感知）
+                    // 这是「双击到看得见窗口」最准的一个数（等主窗口真正不透明画出来再撤提示条）
                     PerfWrite("point", "main-window-found", PerfClock.Elapsed.TotalMilliseconds, found ? null : "\"timeout\":true");
-                    // 让主窗口先画完一帧再撤，不然两个窗口会闪一下
-                    Thread.Sleep(150);
+                    Thread.Sleep(80);
                 }
                 catch { }
                 CloseSplash();

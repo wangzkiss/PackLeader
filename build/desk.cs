@@ -114,6 +114,8 @@ namespace PackLeader
         private Process _host;
         private StreamWriter _hostIn;
         private bool _closing;
+        private bool _revealed;
+        private System.Windows.Forms.Timer _revealFallback;
 
         public DeskForm(Options opt)
         {
@@ -128,6 +130,10 @@ namespace PackLeader
             ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
             FormBorderStyle = FormBorderStyle.None;
             AutoScaleMode = AutoScaleMode.Dpi;
+            // 启动先保持全透明，等前端首帧 web-ready（或兜底超时）再显现，避免露出 ~400ms 空白黑框；
+            // --tray 模式同时隐藏任务栏图标，避免开机自启闪一下黑框和任务栏按钮。
+            Opacity = 0;
+            if (opt.Tray) ShowInTaskbar = false;
             // 留 6px 给 WM_NCHITTEST 做缩放边；WebView2 铺在里面
             Padding = new Padding(6);
 
@@ -165,18 +171,42 @@ namespace PackLeader
 
             try
             {
-                string userData = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "PackLeader", "webview2");
+                string userData = !string.IsNullOrWhiteSpace(_opt.DataDir)
+                    ? Path.Combine(_opt.DataDir, "webview2")
+                    : Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "PackLeader", "webview2");
                 Directory.CreateDirectory(userData);
-                CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, userData, null);
+                // 前端静态资源全部走虚拟主机映射，网络请求均由后端 Node host 发出；
+                // 禁用浏览器代理/WPAD 探测，避免 TUN/代理环境下首屏导航卡住 2 秒。
+                CoreWebView2Environment env = null;
+                try
+                {
+                    CoreWebView2EnvironmentOptions envOpts = new CoreWebView2EnvironmentOptions("--no-proxy-server");
+                    env = await CoreWebView2Environment.CreateAsync(null, userData, envOpts);
+                }
+                catch (System.Runtime.InteropServices.COMException)
+                {
+                    // 若同一 userData 目录已被不同启动参数的实例占用，自动回退默认选项
+                    env = null;
+                }
+                if (env == null)
+                {
+                    env = await CoreWebView2Environment.CreateAsync(null, userData, null);
+                }
                 await _web.EnsureCoreWebView2Async(env);
                 Perf.Span("webview-init");
             }
             catch (Exception ex)
             {
-                MessageBox.Show("WebView2 初始化失败（需要 Windows 自带的 WebView2 运行时）：\r\n" + ex.Message,
-                    "PackLeader", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                DialogResult r = MessageBox.Show(
+                    "WebView2 初始化失败（需要 Microsoft Edge WebView2 运行时）：\r\n" + ex.Message
+                    + "\r\n\r\n是否立即打开微软官方下载页安装 WebView2 运行时？",
+                    "PackLeader", MessageBoxButtons.YesNo, MessageBoxIcon.Error);
+                if (r == DialogResult.Yes)
+                {
+                    try { Process.Start("https://go.microsoft.com/fwlink/p/?LinkId=2124703"); } catch { }
+                }
                 Close();
                 return;
             }
@@ -188,7 +218,8 @@ namespace PackLeader
             core.Settings.IsZoomControlEnabled = true;
             // 允许前端用 CSS app-region: drag 标记标题栏拖动区
             try { core.Settings.IsNonClientRegionSupportEnabled = true; } catch { }
-            core.SetVirtualHostNameToFolderMapping("packleader.local", webDir,
+            // 使用 RFC 2606 保留域名 .example 而非 .local，避免 Windows/Chromium 触发 mDNS 2 秒超时
+            core.SetVirtualHostNameToFolderMapping("packleader.example", webDir,
                 CoreWebView2HostResourceAccessKind.Allow);
 
             core.WebMessageReceived += OnWebMessage;
@@ -201,13 +232,47 @@ namespace PackLeader
 
             StartHost();
             Perf.Span("host-spawn");
-            core.Navigate("https://packleader.local/index.html");
+            core.Navigate("https://packleader.example/index.html");
 
             // 托盘常驻：关窗只是藏起来，和旧界面一致（避免误关把正在跑的一轮带走）
             CreateTray();
             StartResSampler();
             WatchParentPid();
-            if (_opt.Tray) Hide();
+            if (_opt.Tray)
+            {
+                Hide();
+            }
+            else
+            {
+                // 正常情况下由 web-ready 立刻显现；兜底 1.5s 防止异常场景下窗口一直透明
+                _revealFallback = new System.Windows.Forms.Timer();
+                _revealFallback.Interval = 1500;
+                _revealFallback.Tick += delegate { RevealWindow(); };
+                _revealFallback.Start();
+            }
+        }
+
+        private void RevealWindow()
+        {
+            if (_closing || _revealed) return;
+            _revealed = true;
+            try
+            {
+                if (_revealFallback != null)
+                {
+                    _revealFallback.Stop();
+                    _revealFallback.Dispose();
+                    _revealFallback = null;
+                }
+            }
+            catch { }
+            if (!_opt.Tray)
+            {
+                ShowInTaskbar = true;
+                Opacity = 1;
+                Activate();
+                SetForegroundWindow(Handle);
+            }
         }
 
         /** 盯着启动器 PID：覆盖安装或启动器被杀时自己干净退出，不留孤儿窗口 */
@@ -241,6 +306,8 @@ namespace PackLeader
         private bool _exiting;
         private System.Windows.Forms.Timer _resTimer;
         private DateTime _resAt = DateTime.MinValue;
+        private DateTime _resLastWrite = DateTime.MinValue;
+        private long _resLastRss = -1;
         private TimeSpan _cpuPrev = TimeSpan.Zero;
         private double _fps = -1;
         private int _jank;
@@ -428,8 +495,17 @@ namespace PackLeader
                     }
                     _cpuPrev = cpu;
                     _resAt = now;
-                    Perf.Res(Math.Round(pct, 1), p.WorkingSet64 / 1048576, _fps, _jank);
-                    _jank = 0;
+                    double cpuRounded = Math.Round(pct, 1);
+                    long rssMb = p.WorkingSet64 / 1048576;
+                    bool active = cpuRounded >= 1.0 || _jank > 0 || _resLastRss < 0 || Math.Abs(rssMb - _resLastRss) >= 10;
+                    // 空闲时从 5s 降频到 60s 写一次，避免 desk-*.jsonl 被无意义的 0% CPU 心跳刷爆
+                    if (active || (now - _resLastWrite).TotalSeconds >= 60)
+                    {
+                        Perf.Res(cpuRounded, rssMb, _fps, _jank);
+                        _resLastWrite = now;
+                        _resLastRss = rssMb;
+                        _jank = 0;
+                    }
                 }
                 catch { }
             };
@@ -438,6 +514,19 @@ namespace PackLeader
 
         private void Restore()
         {
+            _revealed = true;
+            try
+            {
+                if (_revealFallback != null)
+                {
+                    _revealFallback.Stop();
+                    _revealFallback.Dispose();
+                    _revealFallback = null;
+                }
+            }
+            catch { }
+            ShowInTaskbar = true;
+            if (Opacity < 1) Opacity = 1;
             Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Activate();
@@ -527,7 +616,7 @@ namespace PackLeader
             if (line.StartsWith("{\"t\":", StringComparison.Ordinal))
             {
                 string t = JsonField(line, "t");
-                if (t == "web-ready") { Perf.Span("web-ready"); return; }
+                if (t == "web-ready") { Perf.Span("web-ready"); RevealWindow(); return; }
                 if (t == "pick-files") { PickFiles(); return; }
                 if (t == "paste-image") { PasteImage(); return; }
                 if (t == "pick-folder") { PickFolder(); return; }
@@ -895,6 +984,7 @@ namespace PackLeader
             }
             catch { }
             try { _web.Dispose(); } catch { }
+            try { if (_revealFallback != null) { _revealFallback.Stop(); _revealFallback.Dispose(); _revealFallback = null; } } catch { }
             try { if (_resTimer != null) _resTimer.Stop(); } catch { }
             try { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); } } catch { }
             Perf.Span("exit");

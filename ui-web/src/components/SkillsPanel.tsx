@@ -1,20 +1,37 @@
 /**
- * 技能插件设置面板：独立入口（标题栏插件图标），只含插件内容——
- * 启停、查看 SKILL.md、配置凭据。模型/端点设置仍在齿轮的 SettingsPanel 里。
- * 底部「保存技能配置」按钮占据原「关闭」位置；关闭走右上角 ×、Esc 或点遮罩。
+ * 插件与 MCP 设置面板：独立入口（标题栏插头图标），包含两个 Tab：
+ *   1. 技能插件：启停、查看 SKILL.md、配置凭据
+ *   2. MCP 服务：配置外部 mcpServers JSON、查看连接状态与暴露工具、一键重连
  */
 import { useCallback, useRef, useState } from 'react'
-import type { SkillItem } from '../types'
+import type { McpServerStatus, SkillItem } from '../types'
 import { SkillsSection } from './SkillsSection'
+import { McpSection } from './McpSection'
 
 interface Props {
   skills: SkillItem[]
+  mcpServers: McpServerStatus[]
+  mcpConfigJson: string
   onLoad: () => void
   onSave: (payload: Record<string, { enabled: boolean; config: Record<string, string> }>) => void
+  onLoadMcp: () => void
+  onSaveMcp: (configJson: string) => void
+  onReconnectMcp: (name?: string) => void
   onClose: () => void
 }
 
-export function SkillsPanel({ skills, onLoad, onSave, onClose }: Props) {
+export function SkillsPanel({
+  skills,
+  mcpServers,
+  mcpConfigJson,
+  onLoad,
+  onSave,
+  onLoadMcp,
+  onSaveMcp,
+  onReconnectMcp,
+  onClose,
+}: Props) {
+  const [tab, setTab] = useState<'skills' | 'mcp'>('skills')
   const saveRef = useRef<(() => void) | null>(null)
   const [saveState, setSaveState] = useState({ dirty: false, saving: false, ready: false })
 
@@ -29,22 +46,65 @@ export function SkillsPanel({ skills, onLoad, onSave, onClose }: Props) {
   )
 
   const toolList = skills.map((s) => s.tool).join(' / ')
+  const connectedMcp = mcpServers.filter((s) => s.status === 'connected').length
 
   return (
     <div className="settings-mask" onClick={onClose}>
       <div className="settings skills-modal" onClick={(e) => e.stopPropagation()}>
         <div className="settings-title">
-          <span>技能插件</span>
+          <span>插件与 MCP</span>
           <button type="button" className="settings-close" title="关闭（Esc）" aria-label="关闭" onClick={onClose}>
             ×
           </button>
         </div>
+
+        <div className="skills-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'skills'}
+            className={`skills-tab${tab === 'skills' ? ' active' : ''}`}
+            onClick={() => setTab('skills')}
+          >
+            内嵌技能
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'mcp'}
+            className={`skills-tab${tab === 'mcp' ? ' active' : ''}`}
+            onClick={() => setTab('mcp')}
+          >
+            MCP 服务
+            {mcpServers.length > 0 && (
+              <span className={`skills-tab-badge${connectedMcp > 0 ? ' on' : ''}`}>
+                {connectedMcp}/{mcpServers.length}
+              </span>
+            )}
+          </button>
+        </div>
+
         <div className="settings-sub">
-          内嵌技能：启用后对应工具{toolList ? `（${toolList}）` : ''}出现在工具清单里；凭据只存本机数据目录，日志与界面都只给掩码。
+          {tab === 'skills'
+            ? `内嵌技能：启用后对应工具${toolList ? `（${toolList}）` : ''}出现在工具清单里；凭据只存本机数据目录，日志与界面都只给掩码。`
+            : '外部 MCP 服务：连接后工具会自动注册为 mcp__<服务名>__<工具名> 并提供给对话模型使用。'}
         </div>
+
         <div className="settings-scroll">
-          <SkillsSection skills={skills} onLoad={onLoad} onSave={onSave} onRegisterSave={registerSave} />
+          {tab === 'skills' ? (
+            <SkillsSection skills={skills} onLoad={onLoad} onSave={onSave} onRegisterSave={registerSave} />
+          ) : (
+            <McpSection
+              servers={mcpServers}
+              configJson={mcpConfigJson}
+              onLoad={onLoadMcp}
+              onSave={onSaveMcp}
+              onReconnect={onReconnectMcp}
+              onRegisterSave={registerSave}
+            />
+          )}
         </div>
+
         <div className="settings-foot">
           <span className={`skills-foot-status${saveState.dirty ? ' dirty' : ''}`}>
             {saveState.dirty ? '有未保存的更改' : '配置已同步'}
@@ -56,7 +116,11 @@ export function SkillsPanel({ skills, onLoad, onSave, onClose }: Props) {
             onClick={() => saveRef.current?.()}
             disabled={!saveState.dirty || saveState.saving || !saveState.ready}
           >
-            {saveState.saving ? '保存中…' : '保存技能配置'}
+            {saveState.saving
+              ? '保存中…'
+              : tab === 'skills'
+                ? '保存技能配置'
+                : '保存并连接 MCP'}
           </button>
         </div>
       </div>

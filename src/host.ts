@@ -44,6 +44,13 @@ import type { PerfMode, Provider, ReasoningEffort } from './core/settings.ts'
 import { PerfLog, resolveLogsDir, shouldEmitResSample, type ResThrottleState } from './core/perf.ts'
 import { registerSecret } from './core/redact.ts'
 import { SKILL_DEFS, publicSkills, registerSkillSecrets, type SkillState } from './core/skills.ts'
+import {
+  McpManager,
+  cleanMcpServers,
+  formatMcpConfigJson,
+  registerMcpSecrets,
+  type McpServersMap,
+} from './core/mcp.ts'
 import type { AskRequest } from './core/tools.ts'
 import { MemoryStore } from './core/memory.ts'
 import { ReadModel } from './core/readmodel.ts'
@@ -356,10 +363,28 @@ async function main(): Promise<void> {
   // 技能插件配置：取函数给工具层（保存后立刻生效）；凭据同样登记脱敏
   let skillStates: Record<string, SkillState> | undefined = saved.skills
   registerSkillSecrets(skillStates)
+  // 外部 MCP 服务配置与管理器：启动后在后台异步连接，绝不拖慢首屏 ready
+  let mcpServers: McpServersMap | undefined = saved.mcpServers
+  registerMcpSecrets(mcpServers)
+  let hostReady = false
   const checkpoints = new Checkpoints(join(opts.dataDir, 'ckpt'))
   // 记忆按工作目录分文件；切 cwd 时要重建，否则会往上一个仓库的记忆文件里写
   let memory = new MemoryStore(opts.dataDir, opts.root)
-  let tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates })
+  const mcpManager = new McpManager({
+    onChange: () => {
+      if (!hostReady) return
+      tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager })
+      void buildAgent().then((a) => {
+        agent = a
+      }).catch(() => {})
+      send({
+        type: 'mcp',
+        servers: mcpManager.statuses(),
+        configJson: formatMcpConfigJson(mcpServers),
+      })
+    },
+  })
+  let tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager })
   // 思考等级：auto 时不加额外字段（reasoningExtraBody 返回 undefined）
   let reasoning = reasoningFrom(saved)
   const llm = new OpenAiClient({
@@ -444,7 +469,7 @@ async function main(): Promise<void> {
     policyOf(session).setRoot(dir)
     // 记忆按目录分文件；工具都相对 root 定位（原来是 cwd 命令里内联写死的，抽出来复用）
     memory = new MemoryStore(opts.dataDir, dir)
-    tools = createDefaultTools({ root: dir, dataDir: opts.dataDir, memory, skills: () => skillStates })
+    tools = createDefaultTools({ root: dir, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager })
   }
   /** 切会话时调到该会话的目录，并把目录定下来（老会话首次打开就写进 meta.json） */
   const adoptSessionRoot = async (s: Session): Promise<void> => {
@@ -942,7 +967,9 @@ async function main(): Promise<void> {
     const curMemory = overrides?.memory ?? (sessRoot === opts.root ? memory : new MemoryStore(opts.dataDir, sessRoot))
     const curTools =
       overrides?.tools ??
-      (sessRoot === opts.root ? tools : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: curMemory, skills: () => skillStates }))
+      (sessRoot === opts.root
+        ? tools
+        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: curMemory, skills: () => skillStates, mcp: mcpManager }))
     const sessBroker = new ApprovalBroker('ask', approver.forSession(sid))
     const sessLlm = createSessionLlm(forSession)
     return new Agent({
@@ -959,7 +986,7 @@ async function main(): Promise<void> {
       verify: opts.noVerify ? null : opts.verify === '' ? undefined : { label: opts.verify },
       systemPrompt: MEMORY_RULE_PROMPT,
       runtimeContext: async () =>
-        [formatMemoryContext(await curMemory.all()), formatSkillsContext()].filter(Boolean).join('\n\n'),
+        [formatMemoryContext(await curMemory.all()), formatSkillsContext(), mcpManager.describeForContext()].filter(Boolean).join('\n\n'),
       ask: (req) => asker.ask(req, sid),
       signal: overrides?.signal,
       // 关掉看图时，截图只给路径、不读 base64
@@ -1097,7 +1124,12 @@ async function main(): Promise<void> {
   }
 
   send(state())
+  hostReady = true
   perf.point('ready', { ms: Date.now() - bootT0, events: session.events.length, tools: tools.all().length })
+  if (mcpServers && Object.keys(mcpServers).length > 0) {
+    // 后台异步连接已配置的 MCP 服务，避免阻塞主窗口首屏渲染
+    void mcpManager.sync(mcpServers).catch(() => {})
+  }
 
   // 把「文字 + 本地文件」整理成一条要落进会话的用户消息：
   // 附件先入库（拷进数据目录），文本类内联，图片留给 deriveMessages 按需读成 base64。
@@ -1146,7 +1178,7 @@ async function main(): Promise<void> {
     const turnTools =
       sessRoot === opts.root
         ? tools
-        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: turnMemory, skills: () => skillStates })
+        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: turnMemory, skills: () => skillStates, mcp: mcpManager })
     const runController = new AbortController()
     const run: ActiveRun = {
       sessionId: sid,
@@ -1740,6 +1772,59 @@ async function main(): Promise<void> {
           send({ type: 'skills', skills: await publicSkills(opts.dataDir, skillStates), saved: true })
         } catch (e) {
           send({ type: 'error', message: `保存技能配置失败：${(e as Error).message}` })
+        }
+        break
+      }
+      case 'mcp-list': {
+        send({
+          type: 'mcp',
+          servers: mcpManager.statuses(),
+          configJson: formatMcpConfigJson(mcpServers),
+        })
+        break
+      }
+      case 'mcp-save': {
+        try {
+          let rawObj: unknown = cmd.mcpServers
+          if (typeof cmd.configJson === 'string') {
+            const txt = cmd.configJson.trim()
+            rawObj = txt ? JSON.parse(txt) : { mcpServers: {} }
+          }
+          if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) {
+            send({ type: 'error', message: 'MCP 配置必须是 JSON 对象（例如 { "mcpServers": { ... } }）' })
+            break
+          }
+          const cleaned = cleanMcpServers(rawObj) ?? {}
+          const merged = await saveSettings(opts.dataDir, { mcpServers: cleaned })
+          mcpServers = merged.mcpServers
+          registerMcpSecrets(mcpServers)
+          await mcpManager.sync(mcpServers)
+          tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager })
+          agent = await buildAgent()
+          send({
+            type: 'mcp',
+            servers: mcpManager.statuses(),
+            configJson: formatMcpConfigJson(mcpServers),
+            saved: true,
+          })
+        } catch (e) {
+          send({ type: 'error', message: `保存 MCP 配置失败：${(e as Error).message}` })
+        }
+        break
+      }
+      case 'mcp-reconnect': {
+        try {
+          const name = typeof cmd.name === 'string' && cmd.name.trim() ? cmd.name.trim() : undefined
+          await mcpManager.reconnect(name)
+          tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager })
+          agent = await buildAgent()
+          send({
+            type: 'mcp',
+            servers: mcpManager.statuses(),
+            configJson: formatMcpConfigJson(mcpServers),
+          })
+        } catch (e) {
+          send({ type: 'error', message: `重连 MCP 服务失败：${(e as Error).message}` })
         }
         break
       }
@@ -2415,6 +2500,7 @@ async function main(): Promise<void> {
   await perf.close()
   clearInterval(lagTimer)
   clearInterval(resTimer)
+  await mcpManager.closeAll().catch(() => {})
   audit.close()
   readModel?.close()
 }

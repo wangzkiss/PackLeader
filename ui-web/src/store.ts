@@ -3,6 +3,7 @@ import type {
   HostEvent,
   LiveStep,
   LiveTurn,
+  McpServerStatus,
   MemoryItem,
   Mode,
   Provider,
@@ -100,6 +101,9 @@ export interface State {
   settings: SettingsForm
   /** 技能插件清单（skills-list / skills-save 回传） */
   skills: SkillItem[]
+  /** 外部 MCP 服务状态与配置 JSON（mcp-list / mcp-save / 后台连接回传） */
+  mcpServers: McpServerStatus[]
+  mcpConfigJson: string
   /** 下一条消息要带的附件（路径由壳给，界面只显示文件名） */
   pendingFiles: PendingFile[]
   /** 每个会话的待发送消息队列（运行中按 Enter 入队，轮次结束后自动发送，也可点 → 立即插话） */
@@ -165,6 +169,8 @@ export const initialState = (): State => ({
   settingsOpen: false,
   settings: { baseURL: '', apiKey: '', model: '' },
   skills: [],
+  mcpServers: [],
+  mcpConfigJson: '{\n  "mcpServers": {}\n}',
   pendingFiles: [],
   queuedBySession: {},
   dialog: null,
@@ -788,6 +794,12 @@ const applyEvent = (s: State, e: HostEvent): State => {
     case 'skills': {
       const skills = (Array.isArray(e.skills) ? e.skills : s.skills) as SkillItem[]
       return e.saved ? toast({ ...next, skills }, 'info', '技能配置已保存') : { ...next, skills }
+    }
+    case 'mcp': {
+      const mcpServers = (Array.isArray(e.servers) ? e.servers : s.mcpServers) as McpServerStatus[]
+      const mcpConfigJson = typeof e.configJson === 'string' ? e.configJson : s.mcpConfigJson
+      const updated = { ...next, mcpServers, mcpConfigJson }
+      return e.saved ? toast(updated, 'info', 'MCP 配置已保存并重新连接') : updated
     }
     case 'notice':
       return toast(next, 'info', String(e.text ?? ''))

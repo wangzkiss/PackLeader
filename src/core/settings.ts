@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Mode } from './types.ts'
 import { cleanSkills, mergeSkills, type SkillState } from './skills.ts'
+import { cleanMcpServers, type McpServersMap } from './mcp.ts'
 
 /** 三档权限；config.json 里写坏了就当没写 */
 export const MODES = ['read-only', 'guarded', 'full'] as const
@@ -111,6 +112,8 @@ export interface Settings {
   reasoningEffort?: ReasoningEffort
   /** 技能插件：{ <id>: { enabled, config } }；凭据只存这里（本机数据目录），不进日志明文 */
   skills?: Record<string, SkillState>
+  /** 外部 MCP 服务配置（兼容标准 mcpServers JSON 结构） */
+  mcpServers?: McpServersMap
 }
 
 /** 超时类字段的取值范围（秒）：手改坏了也不会把客户端设成 0 秒或者 100 小时 */
@@ -206,6 +209,8 @@ function coerce(raw: unknown): Settings {
   }
   const skills = cleanSkills(obj.skills)
   if (skills) out.skills = skills
+  const mcpServers = cleanMcpServers(obj.mcpServers)
+  if (mcpServers) out.mcpServers = mcpServers
   return out
 }
 
@@ -461,6 +466,12 @@ export async function saveSettings(
   // 技能插件：整份替换（界面每次发全量）；secret 字段留空＝保持原值，在 mergeSkills 里处理
   if (patch.skills !== undefined) {
     merged.skills = mergeSkills(merged.skills, patch.skills)
+  }
+  // 外部 MCP 服务：整份替换（支持清空全部 MCP 服务）
+  if (patch.mcpServers !== undefined) {
+    const cleaned = cleanMcpServers(patch.mcpServers)
+    if (cleaned) merged.mcpServers = cleaned
+    else delete merged.mcpServers
   }
   // 当前供应商：只接列表里存在的 id（界面传错了不至于让下次启动没供应商可用）
   if (patch.activeProvider !== undefined) {

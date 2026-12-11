@@ -600,6 +600,8 @@ export class Agent {
     let reason: TurnResult['reason'] = 'done'
     let steps = 0
     let totalCalls = 0
+    let mimicRetryUsed = false
+    let pendingMimicCorrection = false
 
     // 验证闭环用的状态
     const maxVerifyRounds = this.opts.maxVerifyRounds ?? 1
@@ -650,6 +652,14 @@ export class Agent {
                 stepsLeft <= 3
                   ? `[系统] 只剩 ${stepsLeft} 步：现在必须收尾，不要再调用工具，直接用这一条消息给出最终结论——做了什么、验证结果如何、还差什么。`
                   : `[系统] 本轮预算还剩 ${stepsLeft} 步（上限 ${maxSteps} 步）。开始收尾：不再开新的探查，把改动确认到可交付状态，把结论整理好。`,
+            })
+          }
+          if (pendingMimicCorrection) {
+            pendingMimicCorrection = false
+            msgs.push({
+              role: 'user',
+              content:
+                '[系统] 你刚才的回复被错误写成了「[已压缩 … 字符]」占位符。请直接输出完整的最终结论与修复建议，不要使用任何省略或「[已压缩]」字样。',
             })
           }
           return msgs
@@ -731,6 +741,21 @@ export class Agent {
 
         if (!res.toolCalls.length) {
           await session.append({ kind: 'step/end', turn, step, toolCalls: 0 })
+          // 防模仿兜底：若模型把最终结论误输出成了「… [已压缩 N 字符]」占位符，自动纠偏重答一次
+          const trimmed = (res.text ?? '').trim()
+          if (
+            !mimicRetryUsed &&
+            trimmed.length > 0 &&
+            trimmed.length < 240 &&
+            /\[(?:工具输出)?已压缩\s+\d+\s*字符/.test(trimmed) &&
+            i < maxSteps &&
+            !this.signal?.aborted
+          ) {
+            mimicRetryUsed = true
+            pendingMimicCorrection = true
+            renderer?.onNotice?.('检测到模型回复异常截断，正在自动重新生成完整结论…')
+            continue
+          }
           // 最后一步在途期间若收到了插话，不能直接结束本轮把插话吞掉：立刻落盘并继续下一步响应
           const injected = await this.flushInserts()
           if (injected > 0 && i < maxSteps && !this.signal?.aborted) {

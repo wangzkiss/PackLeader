@@ -191,6 +191,25 @@ export interface SkillItem {
   dir: string
 }
 
+export interface McpToolBrief {
+  name: string
+  qualifiedName: string
+  description: string
+}
+
+export interface McpServerStatus {
+  name: string
+  enabled: boolean
+  transport: 'stdio' | 'http'
+  command?: string
+  args?: string[]
+  url?: string
+  status: 'disabled' | 'connecting' | 'connected' | 'error'
+  tools: McpToolBrief[]
+  error?: string
+  updatedAt: number
+}
+
 export interface Approval {
   reqId: string
   tool: string

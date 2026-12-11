@@ -997,11 +997,16 @@ export default function App() {
       {skillsOpen && (
         <SkillsPanel
           skills={state.skills}
+          mcpServers={state.mcpServers}
+          mcpConfigJson={state.mcpConfigJson}
           onLoad={() => void sendCmd({ cmd: 'skills-list' })}
           onSave={(skills) => {
             void sendCmd({ cmd: 'skills-save', skills })
             setSkillsOpen(false)
           }}
+          onLoadMcp={() => void sendCmd({ cmd: 'mcp-list' })}
+          onSaveMcp={(configJson) => void sendCmd({ cmd: 'mcp-save', configJson })}
+          onReconnectMcp={(name) => void sendCmd({ cmd: 'mcp-reconnect', ...(name ? { name } : {}) })}
           onClose={() => setSkillsOpen(false)}
         />
       )}

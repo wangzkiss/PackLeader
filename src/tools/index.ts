@@ -14,6 +14,7 @@ import { createAskTools } from './ask.ts'
 import { createSkillTools } from './skills.ts'
 import { ToolRegistry } from '../core/tools.ts'
 import type { SkillState } from '../core/skills.ts'
+import type { McpManager } from '../core/mcp.ts'
 
 export function createDefaultTools(opts: {
   root: string
@@ -24,6 +25,8 @@ export function createDefaultTools(opts: {
   shellTimeoutMs?: number
   /** 技能插件配置（取函数而非快照：设置保存后立刻生效） */
   skills?: () => Record<string, SkillState> | undefined
+  /** 外部 MCP 服务管理器（已连接的 MCP 工具会动态注册进 ToolRegistry） */
+  mcp?: McpManager
 }): ToolRegistry {
   const registry = new ToolRegistry()
   for (const t of createFsTools(opts.root)) registry.register(t)
@@ -37,6 +40,10 @@ export function createDefaultTools(opts: {
   // 技能插件：注册但按配置启停（未启用时调用返回「去设置里打开」的提示，不占模型注意力）
   if (opts.dataDir && opts.skills) {
     for (const t of createSkillTools({ dataDir: opts.dataDir, states: opts.skills })) registry.register(t)
+  }
+  // 外部 MCP 工具：来自已连接的 MCP 服务
+  if (opts.mcp) {
+    for (const t of opts.mcp.tools()) registry.register(t)
   }
   return registry
 }

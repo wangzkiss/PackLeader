@@ -45,13 +45,26 @@ function extractSpillHint(text: string): string {
   return m ? `，完整内容见 ${m[1]}` : ''
 }
 
-/** 压成「首行 + 一句说明」，保留 spill 指针 */
-function condense(text: string, keep: number): string {
+/** 工具输出压成「首行 + 说明」，保留 spill 指针（只用于 role=tool，避免污染 assistant 输出风格） */
+function condenseTool(text: string, keep: number): string {
   if (text.length <= keep) return text
   const firstLine = text.split('\n').find((l) => l.trim().length > 0) ?? ''
   const picked = firstLine.length <= keep ? firstLine : firstLine.slice(0, keep)
   const spill = extractSpillHint(text)
-  return `${picked}\n… [已压缩 ${text.length - picked.length} 字符${spill}]`
+  return `${picked}\n… [工具输出已压缩 ${text.length - picked.length} 字符${spill}]`
+}
+
+/**
+ * 截断对话正文（assistant / user）：保留多行有效正文并在换行边界收尾。
+ * 绝不插入「… [已压缩 N 字符]」占位符，否则模型（如 qwen4-max）在长对话里会模仿该格式，
+ * 把自己的最终结论也写成「## 结论：… [已压缩 2137 字符]」。
+ */
+function truncateProse(text: string, keep: number): string {
+  if (text.length <= keep) return text
+  const slice = text.slice(0, keep)
+  const lastNl = slice.lastIndexOf('\n')
+  const cut = lastNl > Math.floor(keep * 0.6) ? slice.slice(0, lastNl) : slice
+  return cut.trimEnd()
 }
 
 export function compactMessages(history: LlmMessage[], maxChars: number, keepRecent = 6): CompactResult {
@@ -67,10 +80,20 @@ export function compactMessages(history: LlmMessage[], maxChars: number, keepRec
   let imagesOffloaded = 0
   const limit = Math.max(0, out.length - keepRecent)
 
-  const shrink = (i: number, keep: number): void => {
+  const shrinkTool = (i: number, keep: number): void => {
     const m = out[i]!
     const cur = m.content ?? ''
-    const next = condense(cur, keep)
+    const next = condenseTool(cur, keep)
+    if (next.length >= cur.length) return
+    total -= cur.length - next.length
+    m.content = next
+    compacted++
+  }
+
+  const shrinkProse = (i: number, keep: number): void => {
+    const m = out[i]!
+    const cur = m.content ?? ''
+    const next = truncateProse(cur, keep)
     if (next.length >= cur.length) return
     total -= cur.length - next.length
     m.content = next
@@ -91,17 +114,21 @@ export function compactMessages(history: LlmMessage[], maxChars: number, keepRec
     compacted++
   }
 
-  // 第二级：工具结果压到 600 字（保留 spill 指针），助手长文本压到 1200 字
+  // 第二级：优先只压缩工具结果到 600 字（保留 spill 指针），不动助手结论与用户提问
   for (let i = 0; i < limit && total > target; i++) {
-    const m = out[i]!
-    if (m.role === 'tool') shrink(i, TOOL_KEEP)
-    else if (m.role === 'assistant') shrink(i, ASSISTANT_KEEP)
-    else if (m.role === 'user') shrink(i, USER_KEEP)
+    if (out[i]!.role === 'tool') shrinkTool(i, TOOL_KEEP)
   }
 
-  // 第三级：还不够就压得更狠（工具结果 200 字），最近若干条依旧不动
+  // 第三级：还不够就把工具结果压得更狠（200 字），仍优先保护助手结论
   for (let i = 0; i < limit && total > target; i++) {
-    if (out[i]!.role === 'tool') shrink(i, TOOL_KEEP_HARD)
+    if (out[i]!.role === 'tool') shrinkTool(i, TOOL_KEEP_HARD)
+  }
+
+  // 第四级（极端兜底）：所有工具结果压完仍超标，才按多行正文裁剪早期 assistant / user（不加 [已压缩] 模板字样）
+  for (let i = 0; i < limit && total > target; i++) {
+    const m = out[i]!
+    if (m.role === 'assistant') shrinkProse(i, ASSISTANT_KEEP)
+    else if (m.role === 'user') shrinkProse(i, USER_KEEP)
   }
 
   return { messages: out, compacted, imagesOffloaded, before, after: total }

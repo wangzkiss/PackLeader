@@ -97,3 +97,27 @@ test('compaction/summary 持久检查点：selectCompactionBoundary 与 deriveMe
   assert.ok(!msgs.some((m) => m.content === '问题 1'), '被覆盖的早期轮次不应再发给模型')
   assert.ok(msgs.some((m) => m.content === '问题 3'), '保留的最近一轮应原样在历史里')
 })
+
+test('压缩时优先压缩 tool 结果，保护 assistant 的 Markdown 结论不被压成「[已压缩]」污染模型输出', () => {
+  const answer = '## 排查结论\n\n' + '详细分析正文内容。'.repeat(180)
+  const history: LlmMessage[] = [
+    user('排查一下原因'),
+    tool('SQL 结果\n' + 'row\n'.repeat(1200)),
+    { role: 'assistant', content: answer },
+    user('继续查 1'),
+    user('继续查 2'),
+    user('继续查 3'),
+    user('继续查 4'),
+    user('继续查 5'),
+    user('继续查 6'),
+  ]
+  const r = compactMessages(history, 4000)
+  // tool 结果被压掉了，assistant 结论完整保留
+  assert.ok(r.messages[1]!.content.includes('工具输出已压缩'))
+  assert.equal(r.messages[2]!.content, answer)
+
+  // 极端情况需要裁剪 assistant 时，也保留多行正文且绝不注入「[已压缩」字样
+  const extreme = compactMessages(history, 800)
+  assert.ok(extreme.messages[2]!.content.includes('详细分析正文内容'), '不能只剩首行短标题')
+  assert.ok(!extreme.messages[2]!.content.includes('已压缩'), 'assistant 消息绝不能含 [已压缩] 占位符')
+})

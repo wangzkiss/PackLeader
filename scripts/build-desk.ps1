@@ -7,6 +7,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+try {
+  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+  $OutputEncoding = [System.Text.Encoding]::UTF8
+} catch {}
 $root = Split-Path -Parent $PSScriptRoot
 $sdk = Join-Path $root 'build\webview2'
 $out = Join-Path $root 'build\out'

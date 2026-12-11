@@ -264,9 +264,18 @@ export function ComposerView({
             ◌ {contextLabel}
           </button>
           {usageText && <span className="usage-text">{usageText}</span>}
-          <button className="pill model-pill" title="切换模型" onClick={(e) => onModel(e.currentTarget.getBoundingClientRect())}>
-            {shorter(model || '模型', 16)}
-          </button>
+          <div className="model-pill-wrap">
+            <button
+              className="pill model-pill"
+              aria-label={`${model || '模型'} · 强度 ${REASONING_SHORT[reasoning]} · 只对本对话生效`}
+              onClick={(e) => onModel(e.currentTarget.getBoundingClientRect())}
+            >
+              {shorter(model || '模型', 16)}
+            </button>
+            <span className="model-hover-tip" role="tooltip">
+              {model || '模型'} · 强度 {REASONING_SHORT[reasoning]} · 只对本对话生效
+            </span>
+          </div>
           {/* 思考等级紧跟模型：它调的是"同一个模型想多深"，换模型时这档也要跟着一起看 */}
           <button
             className={`pill reasoning-pill reasoning-${reasoning}`}

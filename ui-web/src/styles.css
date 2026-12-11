@@ -1938,9 +1938,41 @@ pre,
   margin-right: 2px;
 }
 
+.model-pill-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
 .model-pill {
   font-family: 'Cascadia Mono', Consolas, monospace;
   color: #b8c0ce;
+}
+
+.model-hover-tip {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 50%;
+  transform: translateX(-50%) translateY(4px);
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: #141720;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  color: #eef1f6;
+  font-size: 12.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  z-index: 40;
+}
+
+.model-pill-wrap:hover .model-hover-tip,
+.model-pill-wrap:focus-within .model-hover-tip {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
 }
 
 /* 思考等级：紧贴模型名，视觉上从属于它（模型 + 想多深是一件事） */

@@ -708,15 +708,21 @@ const applyEvent = (s: State, e: HostEvent): State => {
       return { ...next, historyCount: Number(e.historyCount ?? s.historyCount) }
     case 'mode':
       return { ...next, mode: String(e.mode ?? s.mode) as Mode }
-    case 'reasoning-level':
+    case 'reasoning-level': {
+      const targetSid = typeof e.session === 'string' ? e.session : ''
+      if (targetSid && s.sessionId && targetSid !== s.sessionId) return next
       return { ...next, reasoning: reasoningOf(e.reasoning) }
-    case 'model':
+    }
+    case 'model': {
+      const targetSid = typeof e.session === 'string' ? e.session : ''
+      if (targetSid && s.sessionId && targetSid !== s.sessionId) return next
       return {
         ...next,
         model: String(e.model ?? s.model),
         activeProvider: e.providerId ? String(e.providerId) : s.activeProvider,
         contextWindow: e.contextWindow === undefined ? s.contextWindow : e.contextWindow === null ? null : Number(e.contextWindow),
       }
+    }
     case 'models': {
       const baseProviders = (Array.isArray(e.providers) ? e.providers : s.providers) as Provider[]
       const byProvider = e.byProvider as Array<{ id?: string; error?: string; items?: string[] }> | undefined

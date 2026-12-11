@@ -657,7 +657,7 @@ async function main(): Promise<void> {
           run.turnPerf.deltas++
           if (!run.turnPerf.firstMs) {
             run.turnPerf.firstMs = Date.now() - run.turnPerf.t0
-            perf.span('first-delta', run.turnPerf.firstMs, { model: llm.cfg.model, kind: 'reasoning' })
+            perf.span('first-delta', run.turnPerf.firstMs, { model: sessionLlmConfig(run.session).model, kind: 'reasoning' })
           }
         }
         emit({ type: 'reasoning', delta })
@@ -865,6 +865,68 @@ async function main(): Promise<void> {
 
   const asker = new HostAsker()
 
+  /**
+   * 供应商列表的运行时视图与当前默认供应商 id（启动值来自 config.json）。
+   * 声明在 buildAgent 之前，确保首轮构造 session 级 LLM 客户端时可直接按会话 meta 解析供应商。
+   */
+  let providerList: Provider[] = savedProviders
+  let activeId = savedActive
+
+  /** 解析指定会话生效的供应商 / 模型 / 思考等级：优先会话自身设置，缺省回退全局默认 */
+  const sessionLlmConfig = (forSession: Session = session): {
+    provider: Provider | undefined
+    providerId: string
+    model: string
+    baseURL: string
+    apiKey: string
+    reasoning: ReasoningEffort
+    contextWindow: number | null
+  } => {
+    const sm = forSession?.meta ?? {}
+    const wantPid = (sm.providerId ?? '').trim()
+    const wantModel = (sm.model ?? '').trim()
+    let provider = wantPid ? providerList.find((p) => p.id === wantPid) : undefined
+    if (!provider && wantModel) {
+      const globalActive = providerList.find((p) => p.id === activeId)
+      if (globalActive && (globalActive.model === wantModel || globalActive.models?.includes(wantModel))) {
+        provider = globalActive
+      } else {
+        provider = providerList.find((p) => p.model === wantModel || p.models?.includes(wantModel)) ?? globalActive
+      }
+    }
+    if (!provider) provider = providerList.find((p) => p.id === activeId)
+    const providerId = provider?.id ?? activeId
+    const model = wantModel || provider?.model || opts.model
+    const baseURL = provider?.baseURL ?? opts.baseURL
+    const apiKey = provider?.apiKey ?? opts.apiKey
+    const effReasoning: ReasoningEffort =
+      sm.reasoning === 'auto' || sm.reasoning === 'low' || sm.reasoning === 'medium' || sm.reasoning === 'high'
+        ? sm.reasoning
+        : reasoning
+    return {
+      provider,
+      providerId,
+      model,
+      baseURL,
+      apiKey,
+      reasoning: effReasoning,
+      contextWindow: contextWindowOf(provider, model) ?? null,
+    }
+  }
+
+  /** 为指定会话构造独立 LLM 客户端：避免多会话并发或切换模型时互相串台 */
+  const createSessionLlm = (forSession: Session): OpenAiClient => {
+    const eff = sessionLlmConfig(forSession)
+    registerSecret(eff.apiKey)
+    return new OpenAiClient({
+      baseURL: eff.baseURL,
+      apiKey: eff.apiKey,
+      model: eff.model,
+      extraBody: reasoningExtraBody(eff.reasoning),
+      ...opts.llmTimeouts,
+    })
+  }
+
   const buildAgent = async (
     forSession: Session = session,
     overrides?: {
@@ -882,9 +944,10 @@ async function main(): Promise<void> {
       overrides?.tools ??
       (sessRoot === opts.root ? tools : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: curMemory, skills: () => skillStates }))
     const sessBroker = new ApprovalBroker('ask', approver.forSession(sid))
+    const sessLlm = createSessionLlm(forSession)
     return new Agent({
       session: forSession,
-      llm,
+      llm: sessLlm,
       tools: curTools,
       policy: policyOf(forSession),
       broker: sessBroker,
@@ -916,13 +979,6 @@ async function main(): Promise<void> {
     }
     return open
   }
-
-  /**
-   * 供应商列表的运行时视图：界面读的是它，切供应商时同步更新。
-   * 启动值来自 config.json（老配置会被 providersOf 折成唯一一家）。
-   */
-  let providerList: Provider[] = savedProviders
-  let activeId = savedActive
 
   /**
    * 把一家供应商设为「当前生效」：客户端 cfg 与 opts 一起改。
@@ -962,26 +1018,27 @@ async function main(): Promise<void> {
     const runningSessions = [...activeRuns.keys()]
     const primaryRunning = curRun ? session.id : (runningSessions[0] ?? null)
     const primaryStep = curRun ? curRun.step : (primaryRunning ? (activeRuns.get(primaryRunning)?.step ?? 0) : 0)
+    const eff = sessionLlmConfig(session)
     return {
       type: 'ready',
       session: session.id,
       title: session.title(),
       cwd: opts.root,
       mode: policy.mode,
-      model: llm.cfg.model,
-      baseURL: opts.baseURL,
-      apiKeyMasked: maskKey(opts.apiKey),
-      hasKey: Boolean(opts.apiKey),
+      model: eff.model,
+      baseURL: eff.baseURL,
+      apiKeyMasked: maskKey(eff.apiKey),
+      hasKey: Boolean(eff.apiKey),
       maxSteps: opts.maxSteps,
       verify: opts.verify,
       vision: opts.vision,
-      // 思考等级：界面在模型名后面显示，并在它右侧提供切换
-      reasoning,
+      // 思考等级：按当前会话独立生效（缺省沿用全局默认）
+      reasoning: eff.reasoning,
       // 供应商列表：界面上的下拉/列表按它画；Key 只给门牌号
       providers: providerList.map(publicProvider),
-      activeProvider: activeId,
+      activeProvider: eff.providerId,
       usage: sessionUsage(),
-      contextWindow: contextWindowFor(sessionUsage().latestModel),
+      contextWindow: eff.contextWindow ?? contextWindowFor(sessionUsage().latestModel),
       historyCount: session.events.length,
       questions: questionPositions(),
       // 轮区间：界面先画轮摘要行，滚到跟前再展开细节（不把上千条事件一次建完）
@@ -1437,23 +1494,22 @@ async function main(): Promise<void> {
         break
       }
       case 'set-reasoning': {
-        // 思考等级：只影响之后的请求，不打断正在跑的那一轮（和切档、切模型一致）
+        // 思考等级：只对当前会话生效、不改全局默认，也不打断正在跑的那一轮
         const want = String(cmd.reasoning ?? '').trim()
         if (!(REASONING_LEVELS as readonly string[]).includes(want)) {
           send({ type: 'error', message: `未知思考等级：${want}（可选 auto / low / medium / high）` })
           break
         }
-        reasoning = want as ReasoningEffort
-        // auto 时 setExtraBody(undefined) 会把 reasoning_effort 整个撤掉，
-        // 不是留一个 "auto" 值——有些兼容端点不认识这个取值，会 400
-        llm.setExtraBody(reasoningExtraBody(reasoning))
-        // 存盘失败要说出来：静默吞掉的话，用户切了档、界面也变了，
-        // 但重启又回到旧档，会当成"这功能不记忆"而不是"写盘失败了"
-        void saveSettings(opts.dataDir, { reasoningEffort: reasoning }).catch((e: unknown) => {
-          send({ type: 'notice', level: 'warn', message: `思考等级已生效，但没能存进配置：${String(e)}` })
-        })
+        const level = want as ReasoningEffort
+        session.meta = { ...session.meta, reasoning: level }
+        try {
+          session.meta = await Session.setMeta(opts.dataDir, session.id, { reasoning: level })
+        } catch (e: unknown) {
+          send({ type: 'notice', level: 'warn', message: `思考等级已生效，但没能存进本对话配置：${String(e)}` })
+        }
+        agent = await buildAgent(session)
         // 事件名不能叫 reasoning：那个名字已经被"思考流增量"占了（store 里同名 case 会撞车）
-        send({ type: 'reasoning-level', reasoning })
+        send({ type: 'reasoning-level', session: session.id, reasoning: level })
         break
       }
       case 'mode': {
@@ -1467,58 +1523,52 @@ async function main(): Promise<void> {
         break
       }
       case 'model': {
+        // 只切换当前对话的模型，不影响其他对话与全局默认配置
         const m = String(cmd.model ?? '').trim()
         if (m) {
-          llm.cfg.model = m
-          opts.model = m
-          const currentProvider = providerList.find((p) => p.id === activeId)
-          if (currentProvider && currentProvider.model !== m) currentProvider.model = m
-          // 界面里直接改模型名也要能留住，不然下次启动又变回去
-          void saveSettings(opts.dataDir, { providers: providerList, activeProvider: activeId, model: m }).catch(() => {})
-          // 换了模型就重新按这家/这个模型的上限算一次，别把上一个模型的窗口一直挂在那儿
-          send({ type: 'model', model: m, contextWindow: contextWindowFor(m) })
+          session.meta = { ...session.meta, model: m }
+          try {
+            session.meta = await Session.setMeta(opts.dataDir, session.id, { model: m })
+          } catch {
+            /* 落盘失败仍保留内存态 */
+          }
+          agent = await buildAgent(session)
+          const eff = sessionLlmConfig(session)
+          send({ type: 'model', session: session.id, model: eff.model, providerId: eff.providerId, contextWindow: eff.contextWindow })
         }
         break
       }
       case 'use-model': {
-        // 底部模型菜单选中的「某一家的某个模型」：切供应商 + 换模型，一次到位。
-        // 和上一个 case 的区别：那个只改当前这家的模型名、不动供应商；
-        // 这里是「从 A 家的 x 模型跳到 B 家的 y 模型」，两边都得改，还得落盘。
+        // 底部模型菜单选中的「某一家的某个模型」：只对当前会话生效，不改全局默认、不影响其他对话
         const wantPid = String(cmd.providerId ?? '').trim()
         const wantModel = String(cmd.model ?? '').trim()
         if (!wantModel) {
           send({ type: 'error', message: '没有指定模型' })
           break
         }
+        const curEff = sessionLlmConfig(session)
         const target = wantPid
           ? providerList.find((p) => p.id === wantPid)
-          : providerList.find((p) => p.id === activeId)
+          : providerList.find((p) => p.id === curEff.providerId) ?? providerList.find((p) => p.id === activeId)
         if (!target) {
           send({ type: 'error', message: '找不到这个供应商（可能在设置里被删了），重开一下模型菜单' })
           break
         }
-        // 正在跑的那一轮不打断，只影响下一轮（和切档、切模型的行为一致）。
-        // 上限不跟着删：它可能只是被写在这家的 contextWindow 里，删了就再也算不出百分比
-        applyProvider(target)
-        target.model = wantModel
-        llm.cfg.model = wantModel
-        opts.model = wantModel
-        // 选中的模型要进这家的列表，否则菜单下次打开时「打勾的那一行」找不到
-        target.models = modelsOf(target)
+        // 只写当前会话的 meta.json，不覆盖全局 config.json 与其他会话的模型
+        session.meta = { ...session.meta, providerId: target.id, model: wantModel }
         try {
-          await saveSettings(opts.dataDir, {
-            providers: providerList,
-            activeProvider: target.id,
-            baseURL: target.baseURL,
-            apiKey: target.apiKey,
-            model: wantModel,
-          })
+          session.meta = await Session.setMeta(opts.dataDir, session.id, { providerId: target.id, model: wantModel })
         } catch (e) {
-          send({ type: 'error', message: `模型已切换，但没写进磁盘：${(e as Error).message}` })
+          send({ type: 'error', message: `本对话模型已切换，但没写进磁盘：${(e as Error).message}` })
         }
+        agent = await buildAgent(session)
         send({
-          type: 'model', model: wantModel, providerId: target.id,
-          providerName: target.name || target.baseURL, contextWindow: contextWindowFor(wantModel),
+          type: 'model',
+          session: session.id,
+          model: wantModel,
+          providerId: target.id,
+          providerName: target.name || target.baseURL,
+          contextWindow: contextWindowOf(target, wantModel) ?? null,
         })
         break
       }

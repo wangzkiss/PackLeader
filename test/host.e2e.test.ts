@@ -424,16 +424,18 @@ test('host: use-model 切到另一家的模型，下一轮真的打到那家，�
     assert.equal((b.requests[0] as Record<string, unknown>).model, 'b-2', '带的是刚选的那个模型')
     assert.equal(a.requests.length, 0, '不该再打甲家')
 
+    // 切模型只对本对话生效：落盘在当前会话 meta.json，不覆盖全局 config.json 默认值
     const cfg = JSON.parse(await readFile(join(dataDir, 'config.json'), 'utf8')) as {
       activeProvider: string
-      model: string
-      baseURL: string
-      providers: Array<{ id: string; models?: string[] }>
+      model?: string
     }
-    assert.equal(cfg.activeProvider, 'p-b')
-    assert.equal(cfg.model, 'b-2')
-    assert.equal(cfg.baseURL, b.url)
-    assert.ok(cfg.providers.find((p) => p.id === 'p-b')?.models?.includes('b-2'), '选过的模型要进这家的列表')
+    assert.equal(cfg.activeProvider, 'p-a', '切单对话模型不应篡改全局默认供应商')
+    const sessMeta = JSON.parse(await readFile(join(dataDir, 'sessions', String(ready.session), 'meta.json'), 'utf8')) as {
+      providerId?: string
+      model?: string
+    }
+    assert.equal(sessMeta.providerId, 'p-b')
+    assert.equal(sessMeta.model, 'b-2')
   } finally {
     await host.close()
     await a.close()

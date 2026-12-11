@@ -29,6 +29,12 @@ export interface SessionMeta {
   group?: string
   /** 这个会话的工作目录：切会话时工具根跟着它走（缺省 = 启动时的工作目录） */
   cwd?: string
+  /** 这个会话独立的供应商 id（只对本对话生效；缺省 = 沿用全局默认设置） */
+  providerId?: string
+  /** 这个会话独立的模型名（只对本对话生效；缺省 = 沿用全局默认设置） */
+  model?: string
+  /** 这个会话独立的思考等级（只对本对话生效；缺省 = 沿用全局默认设置） */
+  reasoning?: 'auto' | 'low' | 'medium' | 'high'
   /** 分叉来源会话 id（从历史轮次 fork 时记录） */
   parentSession?: string
   /** 从来源会话的第几轮分叉 */
@@ -405,6 +411,9 @@ export class Session {
     const nextMeta: SessionMeta = {
       ...(src.meta.cwd ? { cwd: src.meta.cwd } : {}),
       ...(src.meta.group ? { group: src.meta.group } : {}),
+      ...(src.meta.providerId ? { providerId: src.meta.providerId } : {}),
+      ...(src.meta.model ? { model: src.meta.model } : {}),
+      ...(src.meta.reasoning ? { reasoning: src.meta.reasoning } : {}),
       title: rawTitle.endsWith('分支)') ? rawTitle : `${rawTitle}${suffix}`,
       parentSession: sourceId,
       ...(typeof upToTurn === 'number' && upToTurn > 0 ? { forkedFromTurn: upToTurn } : {}),
@@ -440,6 +449,21 @@ export class Session {
       const c = patch.cwd.trim()
       if (c) next.cwd = c
       else delete next.cwd
+    }
+    if (patch.providerId !== undefined) {
+      const pid = patch.providerId.trim()
+      if (pid) next.providerId = pid
+      else delete next.providerId
+    }
+    if (patch.model !== undefined) {
+      const m = patch.model.trim()
+      if (m) next.model = m
+      else delete next.model
+    }
+    if (patch.reasoning !== undefined) {
+      const r = patch.reasoning
+      if (r === 'auto' || r === 'low' || r === 'medium' || r === 'high') next.reasoning = r
+      else delete next.reasoning
     }
     await mkdir(dir, { recursive: true })
     await writeFile(join(dir, 'meta.json'), `${JSON.stringify(next, null, 2)}\n`, 'utf8')

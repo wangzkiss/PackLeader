@@ -972,6 +972,7 @@ export class Agent {
 
     await session.append({ kind: 'turn/end', turn, reason })
     this.syncAudit()
+    ;(globalThis as any).gc?.()
     return { text: finalText, steps, toolCalls: totalCalls, reason }
   }
 

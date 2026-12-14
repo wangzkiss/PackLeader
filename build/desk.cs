@@ -742,7 +742,7 @@ namespace PackLeader
             string entry = Path.Combine(_opt.Root, "src", "host.ts");
             var psi = new ProcessStartInfo();
             psi.FileName = node;
-            psi.Arguments = Quote("--disable-warning=ExperimentalWarning") + " " + Quote(entry)
+            psi.Arguments = Quote("--disable-warning=ExperimentalWarning") + " --expose-gc " + Quote(entry)
                 + " --cwd " + Quote(_opt.Cwd);
             if (!string.IsNullOrEmpty(_opt.DataDir)) psi.Arguments += " --data-dir " + Quote(_opt.DataDir);
             if (!string.IsNullOrEmpty(_opt.Session)) psi.Arguments += " --resume " + Quote(_opt.Session);

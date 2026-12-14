@@ -314,12 +314,18 @@ export class OpenAiClient {
         } catch (respErr) {
           if (
             respErr instanceof LlmError &&
-            (respErr.status === 404 || respErr.status === 405 || respErr.status === 501) &&
-            !shouldDropReasoning &&
-            this.cfg.extraBody?.reasoning_effort !== undefined
+            !shouldDropReasoning
           ) {
+            // 某些模型（如 gpt-6.2-astra）默认开启了 reasoning_effort，用户不一定显式设过；
+            // 只要 responses 端点也不通（无论返回 400/404/405/501），就试着去掉 reasoning 用普通 chat。
+            // 不需要检查 this.cfg.extraBody?.reasoning_effort !== undefined——模型默认值也算。
             this.dropReasoningEffort = true
             return await this.once(opts, started, { style: 'openai', dropReasoning: true })
+          }
+          // 所有降级路径都走完了（responses 不通、reasoning 也试过去掉），这
+          // 个模型就是不能用 chat 端点跑 function tools，别再重试了。
+          if (respErr instanceof LlmError) {
+            throw new LlmError(respErr.message, false, { status: respErr.status, code: 'param-incompat' })
           }
           throw respErr
         }
@@ -419,7 +425,14 @@ export class OpenAiClient {
 
     if (acc.finish === null && toolCalls.length) acc.finish = 'tool_calls'
     if (!acc.text && !toolCalls.length && !acc.reasoning) {
-      throw new LlmError(`LLM 返回空响应（finish=${acc.finish ?? 'null'}）`, true)
+      const isFiltered = acc.finish === 'content_filter'
+      throw new LlmError(
+        isFiltered
+          ? '模型因内容安全策略拒绝回答（finish=content_filter），建议换一个模型或重新措辞后再试'
+          : `LLM 返回空响应（finish=${acc.finish ?? 'null'}）`,
+        false,
+        { code: isFiltered ? 'content-filter' : undefined },
+      )
     }
     return { text: acc.text, reasoning: acc.reasoning, toolCalls, usage: acc.usage, finish: acc.finish, ms: Date.now() - started }
   }

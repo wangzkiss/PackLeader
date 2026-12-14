@@ -808,3 +808,59 @@ test('host: list-dirs 列出子目录与盘符，且 cwd 切换校验目录存�
     await close()
   }
 })
+
+test('host: list-models 单家拉取超时后按时回包且不阻塞其它命令，并支持 silent 自动保存回执', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pl-timeout-ws-'))
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-timeout-data-'))
+  // 故意永不响应的 HTTP 服务，模拟上游卡死
+  const sockets = new Set<import('node:net').Socket>()
+  const hung = createServer((_req, _res) => {
+    /* keep open forever */
+  })
+  hung.on('connection', (s) => {
+    sockets.add(s)
+    s.on('close', () => sockets.delete(s))
+  })
+  await new Promise<void>((ok) => hung.listen(0, '127.0.0.1', () => ok()))
+  const { port } = hung.address() as AddressInfo
+  const hungUrl = `http://127.0.0.1:${port}/v1`
+
+  const host = new HostProc(
+    ['--cwd', root, '--data-dir', dataDir, '--mode', 'read-only'],
+    { PL_API_KEY: '', DEEPSEEK_API_KEY: '', OPENAI_API_KEY: '' },
+  )
+  try {
+    await host.next('ready')
+
+    // 1. 发起一个 2 秒超时的 list-models 请求
+    const t0 = Date.now()
+    host.send({ cmd: 'list-models', requestId: 42, timeoutMs: 2_000, baseURL: hungUrl })
+
+    // 2. 在拉模型挂起期间立刻发 provider-add（带 silent + requestId），证明主循环没有被阻塞
+    host.send({
+      cmd: 'provider-add',
+      requestId: 7,
+      silent: true,
+      name: '自动保存测试',
+      baseURL: hungUrl,
+      apiKey: '',
+      model: 'demo-m',
+    })
+    const cfgEvt = await host.next('config', 1_500)
+    assert.equal(cfgEvt.requestId, 7)
+    assert.equal(cfgEvt.silent, true)
+    assert.equal(cfgEvt.saved, true)
+
+    // 3. 约 2 秒后 list-models 按时返回超时结果，不会一直卡着
+    const modelsEvt = await host.next('models', 6_000)
+    const elapsed = Date.now() - t0
+    assert.equal(modelsEvt.requestId, 42)
+    assert.equal(modelsEvt.timedOut, true)
+    assert.match(String(modelsEvt.error ?? ''), /超时/)
+    assert.ok(elapsed >= 1_500 && elapsed < 5_500, `应在约 2 秒超时返回，实际耗时 ${elapsed}ms`)
+  } finally {
+    await host.close()
+    for (const s of sockets) s.destroy()
+    await new Promise<void>((ok) => hung.close(() => ok()))
+  }
+})

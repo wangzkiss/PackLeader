@@ -2797,6 +2797,159 @@ pre,
   font-family: 'Cascadia Mono', Consolas, monospace;
 }
 
+.provider-editor {
+  margin-top: 14px;
+  padding: 12px 14px 14px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+}
+
+.provider-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.provider-editor-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.provider-editor-title > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-save-badge {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.provider-save-badge.saved {
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.12);
+}
+
+.provider-save-badge.dirty {
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.12);
+}
+
+.provider-save-badge.saving {
+  color: #8ab4ff;
+  background: rgba(96, 165, 250, 0.14);
+}
+
+.provider-save-badge.invalid {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.14);
+}
+
+.provider-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.provider-del-btn {
+  height: 27px;
+  padding: 0 10px;
+  border: 1px solid rgba(248, 113, 113, 0.3);
+  border-radius: 6px;
+  color: #f87171;
+  font-size: 11.5px;
+  background: transparent;
+}
+
+.provider-del-btn:hover {
+  background: rgba(248, 113, 113, 0.1);
+}
+
+.provider-save-btn {
+  height: 27px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+
+.provider-save-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: var(--text);
+}
+
+.provider-save-btn.primary {
+  border-color: transparent;
+  background: #3b82f6;
+  color: #fff;
+  font-weight: 600;
+}
+
+.provider-save-btn.primary:hover:not(:disabled) {
+  background: #2563eb;
+}
+
+.provider-save-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.provider-editor-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.provider-editor-foot-hint {
+  color: var(--fainter);
+  font-size: 11px;
+}
+
+.fetch-feedback {
+  margin-top: 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.fetch-feedback.err {
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  background: rgba(248, 113, 113, 0.1);
+  color: #fca5a5;
+}
+
+.fetch-feedback.ok {
+  border: 1px solid rgba(74, 222, 128, 0.25);
+  background: rgba(74, 222, 128, 0.08);
+  color: #86efac;
+}
+
 .model-row {
   display: flex;
   gap: 6px;

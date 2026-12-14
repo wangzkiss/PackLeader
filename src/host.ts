@@ -1399,14 +1399,27 @@ async function main(): Promise<void> {
       }
       case 'list-models': {
         const parseApi = (v: unknown): ApiStyle | undefined => (v === 'openai' || v === 'anthropic' ? v : undefined)
+        const clampTimeout = (v: unknown, fallback: number): number => {
+          const n = Number(v)
+          if (!Number.isFinite(n) || n <= 0) return fallback
+          return Math.min(30_000, Math.max(2_000, Math.round(n)))
+        }
         const fetchModelsFrom = async (
           baseURL: string,
           apiKey: string,
           api: ApiStyle | undefined,
           timeoutMs: number,
-        ): Promise<{ items: string[]; error?: string }> => {
-          const style = resolveApiStyle(baseURL, api)
-          const clean = baseURL.replace(/\/+$/, '')
+        ): Promise<{ items: string[]; error?: string; timedOut?: boolean }> => {
+          const clean = baseURL.trim().replace(/\/+$/, '')
+          try {
+            const parsed = new URL(clean)
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+              return { items: [], error: '端点地址必须以 http:// 或 https:// 开头' }
+            }
+          } catch {
+            return { items: [], error: '端点地址格式无效，请检查后再试' }
+          }
+          const style = resolveApiStyle(clean, api)
           const endpoint =
             style === 'anthropic'
               ? /\/v\d+$/i.test(clean)
@@ -1419,108 +1432,161 @@ async function main(): Promise<void> {
               : apiKey
                 ? { authorization: `Bearer ${apiKey}` }
                 : {}
-          const r = await fetch(endpoint, { headers, signal: AbortSignal.timeout(timeoutMs) })
-          const body = (await r.json().catch(() => ({}))) as {
-            data?: Array<{ id?: string }>
-            error?: { message?: string }
-            message?: string
-          }
-          if (!r.ok) {
-            if (style === 'anthropic' && (r.status === 404 || /not support/i.test(String(body.message ?? body.error?.message ?? '')))) {
-              // 阿里云百炼 / MAAS 等网关的 /apps/anthropic 不提供 /v1/models，但同域名 /compatible-mode/v1/models 可拉取
-              try {
-                const origin = new URL(clean).origin
-                for (const fb of [`${origin}/compatible-mode/v1/models`, `${origin}/v1/models`]) {
-                  if (fb === endpoint) continue
-                  const r2 = await fetch(fb, {
-                    headers: apiKey ? { authorization: `Bearer ${apiKey}`, 'x-api-key': apiKey } : {},
-                    signal: AbortSignal.timeout(Math.min(timeoutMs, 8_000)),
-                  })
-                  if (!r2.ok) continue
-                  const b2 = (await r2.json().catch(() => ({}))) as { data?: Array<{ id?: string }> }
-                  const items2 = (b2.data ?? []).map((m) => String(m.id ?? '')).filter(Boolean).sort()
-                  if (items2.length) return { items: items2 }
-                }
-              } catch {
-                /* 回退失败则给出清晰提示 */
+
+          const secs = Math.max(1, Math.round(timeoutMs / 1000))
+          const timeoutMsg = `获取模型超时（${secs} 秒），请检查端点地址或网络，也可直接手动添加模型`
+          const controller = new AbortController()
+          let timer: ReturnType<typeof setTimeout> | undefined
+          let timedOut = false
+          const timeoutPromise = new Promise<{ items: string[]; error: string; timedOut: true }>((resolve) => {
+            timer = setTimeout(() => {
+              timedOut = true
+              controller.abort()
+              resolve({ items: [], error: timeoutMsg, timedOut: true })
+            }, timeoutMs)
+            timer.unref?.()
+          })
+
+          const work = async (): Promise<{ items: string[]; error?: string; timedOut?: boolean }> => {
+            try {
+              const r = await fetch(endpoint, { headers, signal: controller.signal })
+              const body = (await r.json().catch(() => ({}))) as {
+                data?: Array<{ id?: string }>
+                error?: { message?: string }
+                message?: string
               }
-              return { items: [], error: '该 Anthropic 端点不支持自动拉取模型列表，请直接在下方手动添加模型名' }
+              if (!r.ok) {
+                if (style === 'anthropic' && (r.status === 404 || /not support/i.test(String(body.message ?? body.error?.message ?? '')))) {
+                  // 阿里云百炼 / MAAS 等网关的 /apps/anthropic 不提供 /v1/models，但同域名 /compatible-mode/v1/models 可拉取
+                  // 与主请求共享同一个 controller，总时长严格受 timeoutMs 约束
+                  try {
+                    const origin = new URL(clean).origin
+                    for (const fb of [`${origin}/compatible-mode/v1/models`, `${origin}/v1/models`]) {
+                      if (fb === endpoint || controller.signal.aborted) continue
+                      const r2 = await fetch(fb, {
+                        headers: apiKey ? { authorization: `Bearer ${apiKey}`, 'x-api-key': apiKey } : {},
+                        signal: controller.signal,
+                      })
+                      if (!r2.ok) continue
+                      const b2 = (await r2.json().catch(() => ({}))) as { data?: Array<{ id?: string }> }
+                      const items2 = (b2.data ?? []).map((m) => String(m.id ?? '')).filter(Boolean).sort()
+                      if (items2.length) return { items: items2 }
+                    }
+                  } catch {
+                    if (timedOut || controller.signal.aborted) return { items: [], error: timeoutMsg, timedOut: true }
+                    /* 回退失败则给出清晰提示 */
+                  }
+                  if (timedOut || controller.signal.aborted) return { items: [], error: timeoutMsg, timedOut: true }
+                  return { items: [], error: '该 Anthropic 端点不支持自动拉取模型列表，请直接在下方手动添加模型名' }
+                }
+                const msg = body.error?.message ?? body.message ?? '端点没有返回模型列表'
+                return { items: [], error: `HTTP ${r.status}：${msg}` }
+              }
+              return { items: (body.data ?? []).map((m) => String(m.id ?? '')).filter(Boolean).sort() }
+            } catch (e) {
+              const err = e as Error
+              if (timedOut || controller.signal.aborted || err.name === 'TimeoutError' || err.name === 'AbortError') {
+                return { items: [], error: timeoutMsg, timedOut: true }
+              }
+              return { items: [], error: err.message || '网络请求失败' }
             }
-            const msg = body.error?.message ?? body.message ?? '端点没有返回模型列表'
-            return { items: [], error: `HTTP ${r.status}：${msg}` }
           }
-          return { items: (body.data ?? []).map((m) => String(m.id ?? '')).filter(Boolean).sort() }
+
+          try {
+            return await Promise.race([work(), timeoutPromise])
+          } finally {
+            if (timer) clearTimeout(timer)
+          }
         }
 
         /**
          * all=true：对话框底部的模型菜单要一次看到「所有供应商 × 各自的模型」，所以并发拉每一家的 /models。
          * 一家失败（没 Key / 404 / 超时）只记在那家名下，不影响别家——菜单该照常能用；
          * 拉不到时退回那家缓存过的列表（或当前 model），至少不空着。
+         * 注意：不阻塞主 stdin 循环，避免拉模型超时期间卡住其它交互命令。
          */
         if (cmd.all) {
-          // 没 Key 的那家也要拉：免鉴权的端点照样能列模型
+          const allTimeoutMs = clampTimeout(cmd.timeoutMs, 8_000)
           const targets = providerList.filter((p) => p.baseURL)
-          const rows: Array<{ id: string; name: string; items: string[]; error?: string }> = []
-          await Promise.all(
-            targets.map(async (p) => {
-              const row: { id: string; name: string; items: string[]; error?: string } = {
-                id: p.id,
-                name: p.name || p.baseURL,
-                items: [],
-              }
-              try {
-                const res = await fetchModelsFrom(p.baseURL, p.apiKey, p.api, 8_000)
-                if (res.error) {
-                  row.error = res.error
-                } else if (res.items.length) {
-                  p.models = res.items
-                  row.items = modelsOf(p)
+          void (async () => {
+            const rows: Array<{ id: string; name: string; items: string[]; error?: string }> = []
+            await Promise.all(
+              targets.map(async (p) => {
+                const row: { id: string; name: string; items: string[]; error?: string } = {
+                  id: p.id,
+                  name: p.name || p.baseURL,
+                  items: [],
                 }
-              } catch (e) {
-                row.error = (e as Error).message
-              }
-              if (!row.items.length) row.items = modelsOf(p)
-              rows.push(row)
-            }),
-          )
-          // 按 providerList 的原顺序排（不能按并发完成的先后）：不然搜索框里的分组顺序每次打开都在跳
-          rows.sort((a, b) => providerList.findIndex((p) => p.id === a.id) - providerList.findIndex((p) => p.id === b.id))
-          if (rows.some((r) => !r.error && r.items.length)) {
-            await saveSettings(opts.dataDir, { providers: providerList }).catch(() => {})
-          }
-          send({
-            type: 'models',
-            items: rows.flatMap((r) => r.items),
-            byProvider: rows,
-            providers: providerList.map(publicProvider),
-            activeProvider: activeId,
-          })
+                try {
+                  const res = await fetchModelsFrom(p.baseURL, p.apiKey, p.api, allTimeoutMs)
+                  if (res.error) {
+                    row.error = res.error
+                  } else if (res.items.length) {
+                    p.models = res.items
+                    row.items = modelsOf(p)
+                  }
+                } catch (e) {
+                  row.error = (e as Error).message
+                }
+                if (!row.items.length) row.items = modelsOf(p)
+                rows.push(row)
+              }),
+            )
+            // 按 providerList 的原顺序排（不能按并发完成的先后）：不然搜索框里的分组顺序每次打开都在跳
+            rows.sort((a, b) => providerList.findIndex((p) => p.id === a.id) - providerList.findIndex((p) => p.id === b.id))
+            if (rows.some((r) => !r.error && r.items.length)) {
+              await saveSettings(opts.dataDir, { providers: providerList }).catch(() => {})
+            }
+            send({
+              type: 'models',
+              items: rows.flatMap((r) => r.items),
+              byProvider: rows,
+              providers: providerList.map(publicProvider),
+              activeProvider: activeId,
+            })
+          })()
           break
         }
         // providerId 给了就按「那一家」的端点/Key 拉（设置面板里可能正在看别家，还没保存）
+        const requestId = typeof cmd.requestId === 'number' ? cmd.requestId : null
+        const timeoutMs = clampTimeout(cmd.timeoutMs, 10_000)
         const wantProvider = String(cmd.providerId ?? '').trim()
         const fromList = wantProvider ? providerList.find((p) => p.id === wantProvider) : undefined
-        const baseURL = String(cmd.baseURL ?? '').trim() || fromList?.baseURL || opts.baseURL
-        const apiKey = String(cmd.apiKey ?? '').trim() || fromList?.apiKey || opts.apiKey
+        const explicitUrl = String(cmd.baseURL ?? '').trim()
+        const baseURL = explicitUrl || fromList?.baseURL || opts.baseURL
+        const explicitKey = String(cmd.apiKey ?? '').trim()
+        const apiKey = explicitKey || (fromList ? fromList.apiKey : explicitUrl ? '' : opts.apiKey)
         const api = parseApi(cmd.api) ?? fromList?.api
-        // 没 Key 也照拉：免鉴权的端点（本地推理服务/网关）不该被卡在这儿
-        try {
-          const res = await fetchModelsFrom(baseURL, apiKey, api, 15_000)
+        const ownerId = wantProvider ? (fromList?.id ?? wantProvider) : null
+        // 没 Key 也照拉，且异步执行不阻塞主 stdin 循环
+        void (async () => {
+          const res = await fetchModelsFrom(baseURL, apiKey, api, timeoutMs)
           if (res.error) {
-            send({ type: 'error', message: `拉取失败：${res.error}` })
-            break
+            if (requestId !== null) {
+              send({
+                type: 'models',
+                requestId,
+                items: [],
+                error: res.error,
+                timedOut: Boolean(res.timedOut),
+                providerId: ownerId,
+                providers: providerList.map(publicProvider),
+                activeProvider: activeId,
+              })
+            } else {
+              send({ type: 'error', message: `拉取失败：${res.error}` })
+            }
+            return
           }
-          const owner = fromList ?? providerList.find((p) => p.baseURL === baseURL)
           send({
             type: 'models',
+            ...(requestId !== null ? { requestId } : {}),
             items: res.items,
-            providerId: owner?.id ?? null,
+            providerId: ownerId,
             providers: providerList.map(publicProvider),
             activeProvider: activeId,
           })
-        } catch (e) {
-          send({ type: 'error', message: `拉取模型失败：${(e as Error).message}` })
-        }
+        })()
         break
       }
       case 'approve': {
@@ -1676,6 +1742,8 @@ async function main(): Promise<void> {
         break
       }
       case 'provider-add': {
+        const requestId = typeof cmd.requestId === 'number' ? cmd.requestId : undefined
+        const silent = cmd.silent === true
         const url = String(cmd.baseURL ?? '').trim()
         if (!url) { send({ type: 'error', message: '端点地址不能为空' }); break }
         const rawModels = Array.isArray(cmd.models)
@@ -1718,6 +1786,8 @@ async function main(): Promise<void> {
           agent = await buildAgent()
           send({
             type: 'config',
+            ...(requestId !== undefined ? { requestId } : {}),
+            ...(silent ? { silent: true } : {}),
             reasoning,
             baseURL: p.baseURL,
             model: p.model,
@@ -1881,6 +1951,8 @@ async function main(): Promise<void> {
       case 'config-active': {
         // 新界面只改「当前这一家」的字段：Key 从不回传给前端，
         // 所以整份 providers 回传会把别家的 Key 抹成空。这里按字段就地更新。
+        const requestId = typeof cmd.requestId === 'number' ? cmd.requestId : undefined
+        const silent = cmd.silent === true
         const wantId = String(cmd.id ?? '').trim() || activeId
         let p = providerList.find((x) => x.id === wantId)
         const url = String(cmd.baseURL ?? '').trim()
@@ -1888,6 +1960,34 @@ async function main(): Promise<void> {
         const model = String(cmd.model ?? '').trim()
         if (!p) {
           if (!url) {
+            // 尚未配置任何供应商时，单独切换 vision 等全局开关也能直接落盘
+            if (typeof cmd.vision === 'boolean') {
+              opts.vision = cmd.vision
+              try {
+                await saveSettings(opts.dataDir, { vision: opts.vision })
+                agent = await buildAgent()
+                send({
+                  type: 'config',
+                  ...(requestId !== undefined ? { requestId } : {}),
+                  ...(silent ? { silent: true } : {}),
+                  reasoning,
+                  baseURL: opts.baseURL,
+                  model: llm.cfg.model,
+                  apiKeyMasked: maskKey(opts.apiKey),
+                  hasKey: Boolean(opts.apiKey),
+                  verify: opts.verify,
+                  vision: opts.vision,
+                  logsDir: audit.logsDir,
+                  providers: providerList.map(publicProvider),
+                  activeProvider: activeId,
+                  contextWindow: contextWindowFor(llm.cfg.model) ?? null,
+                  saved: true,
+                })
+              } catch (e) {
+                send({ type: 'error', message: `配置已生效，但没写进磁盘：${(e as Error).message}` })
+              }
+              break
+            }
             send({ type: 'error', message: '没有可编辑的供应商' })
             break
           }
@@ -1953,6 +2053,8 @@ async function main(): Promise<void> {
           agent = await buildAgent()
           send({
             type: 'config',
+            ...(requestId !== undefined ? { requestId } : {}),
+            ...(silent ? { silent: true } : {}),
             reasoning,
             baseURL: p.baseURL,
             model: p.model,

@@ -704,10 +704,11 @@ export default function App() {
   )
 
   const saveSettings = useCallback((p: SettingsSave) => {
-    setSettingsOpen(false)
     if (p.mode === 'add') {
       void sendCmd({
         cmd: 'provider-add',
+        ...(p.requestId !== undefined ? { requestId: p.requestId } : {}),
+        ...(p.silent ? { silent: true } : {}),
         name: p.name,
         baseURL: p.baseURL,
         api: p.api,
@@ -723,6 +724,8 @@ export default function App() {
     } else {
       void sendCmd({
         cmd: 'config-active',
+        ...(p.requestId !== undefined ? { requestId: p.requestId } : {}),
+        ...(p.silent ? { silent: true } : {}),
         id: p.id,
         name: p.name,
         baseURL: p.baseURL,
@@ -1037,17 +1040,26 @@ export default function App() {
           models={state.models}
           modelsOwner={state.modelsOwner}
           upstreamModels={state.upstreamModels}
+          modelsResult={state.modelsResult}
+          configLoadedNonce={state.configLoadedNonce}
+          configSavedNonce={state.configSavedNonce}
+          lastConfigRequestId={state.lastConfigRequestId}
           verify={state.verify}
           vision={state.vision}
           logsDir={state.logsDir}
           version={state.version}
           nodeVersion={state.nodeVersion}
           onSave={saveSettings}
+          onToggleVision={(nextVision) =>
+            void sendCmd({ cmd: 'config-active', id: state.activeProvider, vision: nextVision, silent: true })
+          }
           onSelect={(id) => void sendCmd({ cmd: 'provider-use', id })}
           onRemove={(id) => void sendCmd({ cmd: 'provider-remove', id })}
           onNeedModels={(req) =>
             void sendCmd({
               cmd: 'list-models',
+              requestId: req.requestId,
+              timeoutMs: req.timeoutMs,
               ...(req.providerId ? { providerId: req.providerId } : {}),
               ...(req.baseURL ? { baseURL: req.baseURL } : {}),
               ...(req.api ? { api: req.api } : {}),

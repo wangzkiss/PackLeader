@@ -51,6 +51,15 @@ export interface DialogState {
   value: string
 }
 
+export interface ModelsFetchResult {
+  requestId: number
+  owner: string
+  items: string[]
+  error?: string
+  timedOut?: boolean
+  at: number
+}
+
 export interface State {
   connected: boolean
   version: string
@@ -94,6 +103,11 @@ export interface State {
   modelsOwner: string
   /** 每家供应商从上游 /models 拉回来的候选清单（不覆盖已保存的模型表，供设置里点选秒加） */
   upstreamModels: Record<string, string[]>
+  /** 最近一次按 requestId 发起的「重新获取」回包（含成功/空列表/超时/错误），供设置面板即时结束 loading */
+  modelsResult: ModelsFetchResult | null
+  configLoadedNonce: number
+  configSavedNonce: number
+  lastConfigRequestId: number | null
   verify: string
   vision: boolean
   /** 思考等级：模型名右侧的档位选择器 */
@@ -166,6 +180,10 @@ export const initialState = (): State => ({
   models: [],
   modelsOwner: '',
   upstreamModels: {},
+  modelsResult: null,
+  configLoadedNonce: 0,
+  configSavedNonce: 0,
+  lastConfigRequestId: null,
   verify: '',
   vision: true,
   reasoning: 'auto',
@@ -739,6 +757,10 @@ const applyEvent = (s: State, e: HostEvent): State => {
       const baseProviders = (Array.isArray(e.providers) ? e.providers : s.providers) as Provider[]
       const byProvider = e.byProvider as Array<{ id?: string; error?: string; items?: string[] }> | undefined
       const owner = String(e.providerId ?? (Array.isArray(byProvider) ? 'all' : '__new__'))
+      const reqId = typeof e.requestId === 'number' ? e.requestId : 0
+      const fetchErr = typeof e.error === 'string' && e.error ? e.error : undefined
+      const timedOut = Boolean(e.timedOut)
+      const items = Array.isArray(e.items) ? (e.items as string[]) : []
       let providers = baseProviders
       const upstreamModels = { ...s.upstreamModels }
       if (Array.isArray(byProvider)) {
@@ -750,15 +772,25 @@ const applyEvent = (s: State, e: HostEvent): State => {
           }
           return p
         })
-      } else if (owner && owner !== 'all' && Array.isArray(e.items)) {
-        // 单家「重新获取」只更新上游候选清单，不覆盖已保存的模型表（点保存才落盘）
-        upstreamModels[owner] = e.items as string[]
+      } else if (!fetchErr && owner && owner !== 'all' && Array.isArray(e.items)) {
+        // 单家「重新获取」只更新上游候选清单，不覆盖已保存的模型表
+        upstreamModels[owner] = items
       }
       return {
         ...next,
-        models: (Array.isArray(e.items) ? e.items : s.models) as string[],
-        modelsOwner: owner || s.modelsOwner,
+        models: !fetchErr && Array.isArray(e.items) ? items : s.models,
+        modelsOwner: !fetchErr && owner ? owner : s.modelsOwner,
         upstreamModels,
+        modelsResult: reqId
+          ? {
+              requestId: reqId,
+              owner,
+              items,
+              ...(fetchErr ? { error: fetchErr } : {}),
+              ...(timedOut ? { timedOut: true } : {}),
+              at: Date.now(),
+            }
+          : s.modelsResult,
         providers,
         activeProvider: String(e.activeProvider ?? s.activeProvider),
       }
@@ -777,26 +809,27 @@ const applyEvent = (s: State, e: HostEvent): State => {
         verify: e.verify === undefined ? s.verify : String(e.verify),
         vision: e.vision === undefined ? s.vision : Boolean(e.vision),
         logsDir: e.logsDir === undefined ? s.logsDir : String(e.logsDir),
+        configLoadedNonce: s.configLoadedNonce + 1,
         settings: { baseURL: String(e.baseURL ?? s.settings.baseURL), apiKey: '', model: String(e.model ?? s.model) },
       }
-    case 'config':
-      return toast(
-        {
-          ...next,
-          model: String(e.model ?? s.model),
-          providers: (e.providers as Provider[]) ?? s.providers,
-          activeProvider: String(e.activeProvider ?? s.activeProvider),
-          hasKey: e.hasKey === undefined ? s.hasKey : Boolean(e.hasKey),
-          apiKeyMasked: e.apiKeyMasked === undefined ? s.apiKeyMasked : String(e.apiKeyMasked),
-          contextWindow: e.contextWindow === undefined ? s.contextWindow : (e.contextWindow as number | null),
-          verify: e.verify === undefined ? s.verify : String(e.verify),
-          vision: e.vision === undefined ? s.vision : Boolean(e.vision),
-          reasoning: e.reasoning === undefined ? s.reasoning : reasoningOf(e.reasoning),
-          logsDir: e.logsDir === undefined ? s.logsDir : String(e.logsDir),
-        },
-        'info',
-        e.saved ? '设置已保存' : '设置已生效',
-      )
+    case 'config': {
+      const updated: State = {
+        ...next,
+        model: String(e.model ?? s.model),
+        providers: (e.providers as Provider[]) ?? s.providers,
+        activeProvider: String(e.activeProvider ?? s.activeProvider),
+        hasKey: e.hasKey === undefined ? s.hasKey : Boolean(e.hasKey),
+        apiKeyMasked: e.apiKeyMasked === undefined ? s.apiKeyMasked : String(e.apiKeyMasked),
+        contextWindow: e.contextWindow === undefined ? s.contextWindow : (e.contextWindow as number | null),
+        verify: e.verify === undefined ? s.verify : String(e.verify),
+        vision: e.vision === undefined ? s.vision : Boolean(e.vision),
+        reasoning: e.reasoning === undefined ? s.reasoning : reasoningOf(e.reasoning),
+        logsDir: e.logsDir === undefined ? s.logsDir : String(e.logsDir),
+        configSavedNonce: s.configSavedNonce + 1,
+        lastConfigRequestId: typeof e.requestId === 'number' ? e.requestId : s.lastConfigRequestId,
+      }
+      return e.silent === true ? updated : toast(updated, 'info', e.saved ? '设置已保存' : '设置已生效')
+    }
     case 'skills': {
       const skills = (Array.isArray(e.skills) ? e.skills : s.skills) as SkillItem[]
       return e.saved ? toast({ ...next, skills }, 'info', '技能配置已保存') : { ...next, skills }

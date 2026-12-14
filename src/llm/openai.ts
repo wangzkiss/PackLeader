@@ -11,19 +11,39 @@
 
 import type { LlmMessage, ToolCall, ToolSchema } from '../core/types.ts'
 
-export type ApiStyle = 'openai' | 'anthropic' | 'codex-cli'
+export type ApiStyle = 'openai' | 'openai-responses' | 'anthropic' | 'codex-cli'
 
-/** 根据显式配置或端点地址推断接口协议（支持 OpenAI、Anthropic 及本机 Codex CLI） */
+/** 根据显式配置或端点地址推断接口协议（支持 OpenAI、OpenAI Responses、Anthropic 及本机 Codex CLI） */
 export function resolveApiStyle(baseURL: string, explicit?: ApiStyle): ApiStyle {
-  if (explicit === 'anthropic' || explicit === 'openai' || explicit === 'codex-cli') return explicit
+  if (explicit === 'anthropic' || explicit === 'openai' || explicit === 'openai-responses' || explicit === 'codex-cli') {
+    return explicit
+  }
   const u = (baseURL ?? '').trim().replace(/\/+$/, '')
   if (/^codex:\/\//i.test(u) || /\/codex(?:\/v\d+)?$/i.test(u)) {
     return 'codex-cli'
+  }
+  if (/\/responses$/i.test(u)) {
+    return 'openai-responses'
   }
   if (/\/anthropic(?:\/v\d+)?$/i.test(u) || /:\/\/[^/]*anthropic\.com(?:\/|$)/i.test(u) || /\/messages$/i.test(u)) {
     return 'anthropic'
   }
   return 'openai'
+}
+
+/** 构造 OpenAI Responses API 的请求地址 */
+export function openaiResponsesUrl(baseURL: string): string {
+  const clean = baseURL.trim().replace(/\/+$/, '')
+  if (/\/responses$/i.test(clean)) return clean
+  return `${clean}/responses`
+}
+
+/** 识别 /chat/completions 拒绝「工具 + reasoning_effort」并提示改用 /v1/responses 的 400 报错 */
+export function isResponsesRequiredError(status: number, detail: string): boolean {
+  if (status !== 400 && status !== 422) return false
+  return /use\s+\/?v1\/responses|only\s+supported\s+in\s+\/?v1\/responses|function\s+tools\s+with\s+reasoning_effort|not\s+supported.*\/chat\/completions/i.test(
+    detail,
+  )
 }
 
 /** 构造 Anthropic Messages API 的请求地址 */
@@ -150,6 +170,10 @@ interface WireMessage {
 
 export class OpenAiClient {
   readonly cfg: OpenAiConfig
+  /** 同一个客户端实例在 /chat/completions 命中「请改用 /v1/responses」后自动切到 Responses API，避免每步多试一次 */
+  private preferResponses = false
+  /** 网关既不支持工具+reasoning_effort、又未实现 /responses 时，自动降级为不带 reasoning_effort */
+  private dropReasoningEffort = false
 
   constructor(cfg: OpenAiConfig) {
     // 逐个字段兜底（而不是 `{ ...默认, ...cfg }`）：调用方显式传 undefined 时不会把默认值打穿
@@ -285,6 +309,64 @@ export class OpenAiClient {
     }
   }
 
+  /** 将内部 LlmMessage[] 转为 OpenAI Responses API 格式（system → instructions，toolCalls/tool → function_call / function_call_output） */
+  private toResponsesWire(messages: LlmMessage[]): {
+    instructions?: string
+    input: Array<Record<string, unknown>>
+  } {
+    const sysParts: string[] = []
+    const input: Array<Record<string, unknown>> = []
+
+    for (const m of messages) {
+      if (m.role === 'system') {
+        if (m.content?.trim()) sysParts.push(m.content)
+        continue
+      }
+      if (m.role === 'assistant') {
+        if (m.content) {
+          input.push({
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: m.content }],
+          })
+        }
+        for (const c of m.toolCalls ?? []) {
+          input.push({
+            type: 'function_call',
+            call_id: c.id,
+            name: c.name,
+            arguments: c.rawArguments ?? JSON.stringify(c.args ?? {}),
+          })
+        }
+        continue
+      }
+      if (m.role === 'tool') {
+        input.push({
+          type: 'function_call_output',
+          call_id: m.toolCallId ?? '',
+          output: m.content || '(空返回)',
+        })
+        continue
+      }
+      // user 消息
+      const parts: Array<Record<string, unknown>> = []
+      if (m.content) parts.push({ type: 'input_text', text: m.content })
+      for (const img of m.images ?? []) {
+        parts.push({
+          type: 'input_image',
+          image_url: `data:${img.mime};base64,${img.dataBase64}`,
+        })
+      }
+      if (!parts.length) parts.push({ type: 'input_text', text: ' ' })
+      input.push({ role: 'user', content: parts })
+    }
+
+    return {
+      ...(sysParts.length ? { instructions: sysParts.join('\n\n') } : {}),
+      input,
+    }
+  }
+
   async chat(opts: ChatOptions): Promise<ChatResult> {
     const started = Date.now()
     const retries = Math.max(0, this.cfg.retries ?? 2)
@@ -330,9 +412,17 @@ export class OpenAiClient {
   }
 
   /** 单次请求：首字节超时、块间空闲超时都在这一层看着 */
-  private async once(opts: ChatOptions, started: number): Promise<ChatResult> {
-    const apiStyle = resolveApiStyle(this.cfg.baseURL, this.cfg.api)
+  private async once(
+    opts: ChatOptions,
+    started: number,
+    override?: { style?: 'openai' | 'openai-responses' | 'anthropic'; dropReasoning?: boolean },
+  ): Promise<ChatResult> {
+    const resolved = resolveApiStyle(this.cfg.baseURL, this.cfg.api)
+    const apiStyle: 'openai' | 'openai-responses' | 'anthropic' =
+      override?.style ?? (resolved === 'openai' && this.preferResponses ? 'openai-responses' : resolved === 'codex-cli' ? 'openai' : resolved)
     const isAnthropic = apiStyle === 'anthropic'
+    const isResponses = apiStyle === 'openai-responses'
+    const shouldDropReasoning = Boolean(override?.dropReasoning || this.dropReasoningEffort)
     let url: string
     let headers: Record<string, string>
     let body: Record<string, unknown>
@@ -365,8 +455,51 @@ export class OpenAiClient {
         ...(this.cfg.apiKey ? { 'x-api-key': this.cfg.apiKey } : {}),
         accept: 'text/event-stream',
       }
+    } else if (isResponses) {
+      url = openaiResponsesUrl(this.cfg.baseURL)
+      const wire = this.toResponsesWire(opts.messages)
+      const extra: Record<string, unknown> = { ...(this.cfg.extraBody ?? {}) }
+      const effort = typeof extra.reasoning_effort === 'string' ? extra.reasoning_effort : undefined
+      delete extra.reasoning_effort
+      const reasoningObj =
+        extra.reasoning && typeof extra.reasoning === 'object'
+          ? extra.reasoning
+          : effort && effort !== 'auto'
+            ? { effort, summary: 'auto' }
+            : undefined
+      delete extra.reasoning
+      // GPT-5/6 与 o 系列推理模型在 Responses API 下传非 1.0 temperature 容易触发 400，有 reasoning 或推理模型时省略
+      const isReasoningModel = /^(?:o\d|gpt-[56])/i.test(this.cfg.model.trim())
+      body = {
+        model: this.cfg.model,
+        ...(wire.instructions ? { instructions: wire.instructions } : {}),
+        input: wire.input,
+        stream: true,
+        ...(reasoningObj ? { reasoning: reasoningObj } : {}),
+        ...(!reasoningObj && !isReasoningModel ? { temperature: this.cfg.temperature } : {}),
+        ...(this.cfg.maxTokens ? { max_output_tokens: this.cfg.maxTokens } : {}),
+        ...extra,
+      }
+      if (opts.tools.length) {
+        // 显式 strict: false，避免 OpenAI Responses API 默认 strict: true 拒绝带可选参数的工具 schema
+        body.tools = opts.tools.map((t) => ({
+          type: 'function',
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+          strict: false,
+        }))
+        body.tool_choice = 'auto'
+      }
+      headers = {
+        'content-type': 'application/json',
+        ...(this.cfg.apiKey ? { authorization: `Bearer ${this.cfg.apiKey}` } : {}),
+        accept: 'text/event-stream',
+      }
     } else {
       url = `${this.cfg.baseURL.replace(/\/+$/, '')}/chat/completions`
+      const extra: Record<string, unknown> = { ...(this.cfg.extraBody ?? {}) }
+      if (shouldDropReasoning) delete extra.reasoning_effort
       body = {
         model: this.cfg.model,
         messages: this.toWire(opts.messages),
@@ -374,7 +507,7 @@ export class OpenAiClient {
         stream_options: { include_usage: true },
         temperature: this.cfg.temperature,
         ...(this.cfg.maxTokens ? { max_tokens: this.cfg.maxTokens } : {}),
-        ...(this.cfg.extraBody ?? {}),
+        ...extra,
       }
       if (opts.tools.length) {
         body.tools = opts.tools.map((t) => ({
@@ -475,6 +608,26 @@ export class OpenAiClient {
       resetIdle()
       const detail = await res.text().catch(() => '')
       cleanup()
+      // OpenAI GPT-5/6 推理模型在 /chat/completions 下不支持「function tools + reasoning_effort」，
+      // 自动切到 /v1/responses（保留思考与全部工具）；若网关未实现 /responses，则兜底去掉 reasoning_effort 重试。
+      if (apiStyle === 'openai' && !override?.style && isResponsesRequiredError(res.status, detail)) {
+        try {
+          const fallbackRes = await this.once(opts, started, { style: 'openai-responses' })
+          this.preferResponses = true
+          return fallbackRes
+        } catch (respErr) {
+          if (
+            respErr instanceof LlmError &&
+            (respErr.status === 404 || respErr.status === 405 || respErr.status === 501) &&
+            !shouldDropReasoning &&
+            this.cfg.extraBody?.reasoning_effort !== undefined
+          ) {
+            this.dropReasoningEffort = true
+            return await this.once(opts, started, { style: 'openai', dropReasoning: true })
+          }
+          throw respErr
+        }
+      }
       const retryable = res.status === 429 || res.status >= 500
       const code = isContextOverflowError(res.status, detail) ? 'context-overflow' : undefined
       throw new LlmError(`LLM ${res.status} ${res.statusText}${detail ? `: ${detail.slice(0, 500)}` : ''}`, retryable, {
@@ -515,10 +668,132 @@ export class OpenAiClient {
     const usage = { prompt: 0, completion: 0, cacheRead: 0, cacheWrite: 0 }
     /** index → 聚合中的调用 */
     const pending = new Map<number, { id: string; name: string; args: string }>()
+    /** Responses API 中 item_id → output_index 映射（部分事件只带 item_id） */
+    const itemIdToIndex = new Map<string, number>()
 
     const decoder = new TextDecoder()
     let buffer = ''
     let streamErr: LlmError | null = null
+    const consumeResponses = (raw: string): boolean => {
+      const lines = raw.replace(/\r\n/g, '\n').split('\n')
+      let eventName = ''
+      const dataLines: string[] = []
+      for (const l of lines) {
+        if (l.startsWith('event:')) eventName = l.slice(6).trim()
+        else if (l.startsWith('data:')) dataLines.push(l.slice(5).trim())
+      }
+      const data = dataLines.join('')
+      if (!data) return true
+      if (data === '[DONE]') return false
+      let chunk: any
+      try {
+        chunk = JSON.parse(data)
+      } catch {
+        return true
+      }
+      const evType = String(chunk.type || eventName)
+      if (evType === 'error' || evType === 'response.failed') {
+        const msg = chunk.response?.error?.message ?? chunk.error?.message ?? chunk.message ?? data
+        const detail = typeof msg === 'string' ? msg : JSON.stringify(msg)
+        const code = isContextOverflowError(400, detail) ? 'context-overflow' : undefined
+        streamErr = new LlmError(`LLM 错误：${detail.slice(0, 500)}`, false, { code })
+        return false
+      }
+      if (evType === 'response.output_text.delta') {
+        const delta = chunk.delta
+        if (typeof delta === 'string' && delta) {
+          text += delta
+          opts.onText?.(delta)
+        }
+        return true
+      }
+      if (evType === 'response.reasoning_summary_text.delta' || evType === 'response.reasoning_text.delta') {
+        const delta = chunk.delta
+        if (typeof delta === 'string' && delta) {
+          reasoning += delta
+          opts.onReasoning?.(delta)
+        }
+        return true
+      }
+      if (evType === 'response.output_item.added') {
+        const idx = typeof chunk.output_index === 'number' ? chunk.output_index : pending.size
+        const item = chunk.item
+        if (item?.type === 'function_call') {
+          if (typeof item.id === 'string' && item.id) itemIdToIndex.set(item.id, idx)
+          pending.set(idx, {
+            id: String(item.call_id ?? item.id ?? ''),
+            name: String(item.name ?? ''),
+            args: typeof item.arguments === 'string' ? item.arguments : '',
+          })
+        }
+        return true
+      }
+      if (evType === 'response.function_call_arguments.delta') {
+        const idx =
+          typeof chunk.output_index === 'number'
+            ? chunk.output_index
+            : (typeof chunk.item_id === 'string' ? itemIdToIndex.get(chunk.item_id) : undefined) ?? 0
+        const cur = pending.get(idx) ?? { id: '', name: '', args: '' }
+        if (typeof chunk.delta === 'string') cur.args += chunk.delta
+        pending.set(idx, cur)
+        return true
+      }
+      if (evType === 'response.function_call_arguments.done') {
+        const idx =
+          typeof chunk.output_index === 'number'
+            ? chunk.output_index
+            : (typeof chunk.item_id === 'string' ? itemIdToIndex.get(chunk.item_id) : undefined) ?? 0
+        const cur = pending.get(idx) ?? { id: '', name: '', args: '' }
+        if (typeof chunk.arguments === 'string' && chunk.arguments) cur.args = chunk.arguments
+        if (typeof chunk.name === 'string' && chunk.name && !cur.name) cur.name = chunk.name
+        pending.set(idx, cur)
+        return true
+      }
+      if (evType === 'response.output_item.done') {
+        const idx = typeof chunk.output_index === 'number' ? chunk.output_index : pending.size
+        const item = chunk.item
+        if (item?.type === 'function_call') {
+          const prev = pending.get(idx) ?? { id: '', name: '', args: '' }
+          pending.set(idx, {
+            id: String(item.call_id ?? prev.id ?? item.id ?? ''),
+            name: String(item.name ?? prev.name ?? ''),
+            args: typeof item.arguments === 'string' && item.arguments ? item.arguments : prev.args,
+          })
+        } else if (item?.type === 'message' && !text && Array.isArray(item.content)) {
+          const joined = item.content
+            .filter((p: any) => p?.type === 'output_text' && typeof p.text === 'string')
+            .map((p: any) => p.text)
+            .join('')
+          if (joined) {
+            text += joined
+            opts.onText?.(joined)
+          }
+        } else if (item?.type === 'reasoning' && !reasoning && Array.isArray(item.summary)) {
+          const joined = item.summary
+            .filter((p: any) => typeof p?.text === 'string')
+            .map((p: any) => p.text)
+            .join('\n')
+          if (joined) {
+            reasoning += joined
+            opts.onReasoning?.(joined)
+          }
+        }
+        return true
+      }
+      if (evType === 'response.completed' || evType === 'response.incomplete') {
+        const resp = chunk.response
+        const u = resp?.usage
+        if (u) {
+          usage.prompt = u.input_tokens ?? usage.prompt
+          usage.completion = u.output_tokens ?? usage.completion
+          usage.cacheRead = u.input_tokens_details?.cached_tokens ?? usage.cacheRead
+        }
+        finish = evType === 'response.incomplete' ? 'length' : pending.size > 0 ? 'tool_calls' : 'stop'
+        return false
+      }
+      return true
+    }
+
     const consumeAnthropic = (raw: string): boolean => {
       const lines = raw.replace(/\r\n/g, '\n').split('\n')
       let eventName = ''
@@ -594,6 +869,7 @@ export class OpenAiClient {
 
     const consume = (raw: string): boolean => {
       if (isAnthropic) return consumeAnthropic(raw)
+      if (isResponses) return consumeResponses(raw)
       // 一个 SSE 事件可能有多行 data:
       const data = raw
         .replace(/\r\n/g, '\n')

@@ -115,7 +115,6 @@ try {
     New-Item -ItemType Directory -Force -Path $stageRuntime | Out-Null
     Copy-Item $resolvedNode (Join-Path $stageRuntime 'node.exe') -Force
     $payloadFlags = $payloadFlags -bor 1
-    Write-Host ("内置 Node.js {0} ← {1} ({2:N1} MB)" -f $bundledNodeVer, $resolvedNode, ((Get-Item $resolvedNode).Length / 1MB))
   } else {
     Write-Host '模式：精简包（-NoBundleNode，不含 Node 运行时）'
   }
@@ -141,7 +140,6 @@ try {
   }
   foreach ($jd in $junkDirs) {
     if (Test-Path $jd.FullName) {
-      Write-Host ('  跳过目录 {0}' -f $jd.FullName.Substring($stage.Length + 1))
       Remove-Item $jd.FullName -Recurse -Force
     }
   }
@@ -153,7 +151,6 @@ try {
   )
   Get-ChildItem $stage -Recurse -File -Force -Include $junkPatterns |
     ForEach-Object {
-      Write-Host ('  跳过 {0}' -f $_.FullName.Substring($stage.Length + 1))
       Remove-Item $_.FullName -Force
     }
 

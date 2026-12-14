@@ -11,7 +11,7 @@ export interface Provider {
   name: string
   baseURL: string
   model: string
-  api?: '' | 'openai' | 'anthropic' | 'codex-cli'
+  api?: '' | 'openai' | 'openai-responses' | 'anthropic' | 'codex-cli'
   models?: string[]
   apiKeyMasked?: string
   hasKey?: boolean

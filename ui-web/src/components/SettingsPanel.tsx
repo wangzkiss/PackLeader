@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ModelsFetchResult } from '../store'
 import type { CodexCliStatus, Provider } from '../types'
 
-export type ProviderApi = '' | 'openai' | 'anthropic' | 'codex-cli'
+export type ProviderApi = '' | 'openai' | 'openai-responses' | 'anthropic' | 'codex-cli'
 
 export interface SettingsSave {
   mode: 'edit' | 'add'
@@ -352,7 +352,9 @@ export function SettingsPanel({
     }
     setName(p.name ?? '')
     setBaseURL(p.baseURL ?? '')
-    setApi(p.api === 'openai' || p.api === 'anthropic' || p.api === 'codex-cli' ? p.api : '')
+    setApi(
+      p.api === 'openai' || p.api === 'openai-responses' || p.api === 'anthropic' || p.api === 'codex-cli' ? p.api : '',
+    )
     setApiKey('')
     setModel(p.model ?? '')
     setMdRows(rowsFromProvider(p))
@@ -744,8 +746,9 @@ export function SettingsPanel({
                 scheduleAutoSave(AUTOSAVE_DISCRETE_MS)
               }}
             >
-              <option value="">自动识别（/anthropic 走 Anthropic，/codex 走本机 Codex CLI）</option>
-              <option value="openai">OpenAI 兼容（/chat/completions）</option>
+              <option value="">自动识别（/anthropic 走 Anthropic，/responses 走 Responses，/codex 走 Codex CLI）</option>
+              <option value="openai">OpenAI 兼容（/chat/completions，不兼容时自动回退 /responses）</option>
+              <option value="openai-responses">OpenAI Responses（/responses，支持 GPT 思考+工具）</option>
               <option value="anthropic">Anthropic 兼容（/v1/messages）</option>
               <option value="codex-cli">Codex CLI（调用本机 codex）</option>
             </select>

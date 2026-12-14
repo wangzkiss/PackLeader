@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import type { Mode, ReasoningEffort } from '../types'
 import type { PendingFile, QueuedMessage } from '../store'
+import { BranchPicker } from './BranchPicker'
 import { QueuedMessagesBar } from './QueuedMessagesBar'
 
 interface Props {
@@ -259,6 +260,7 @@ export function ComposerView({
             <span className="cwd-icon">▣</span>
             {cwdLabel(cwd)}
           </button>
+          <BranchPicker key={cwd} cwd={cwd} running={running} readOnly={mode === 'read-only'} />
           <span className="grow" />
           <button className="pill ctx-pill" title="上下文用量" onClick={(e) => onContext(e.currentTarget.getBoundingClientRect())}>
             ◌ {contextLabel}

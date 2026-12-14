@@ -13,6 +13,8 @@
  * GUI 只做渲染，不碰 agent 逻辑；协议是纯 JSON 行，前端换成 WPF / 浏览器 / 终端都不用改核心。
  */
 
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { createInterface } from 'node:readline'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -1425,7 +1427,7 @@ async function main(): Promise<void> {
       }
       case 'list-models': {
         const parseApi = (v: unknown): ApiStyle | undefined =>
-          v === 'openai' || v === 'anthropic' || v === 'codex-cli' ? v : undefined
+          v === 'openai' || v === 'openai-responses' || v === 'anthropic' || v === 'codex-cli' ? v : undefined
         const clampTimeout = (v: unknown, fallback: number): number => {
           const n = Number(v)
           if (!Number.isFinite(n) || n <= 0) return fallback
@@ -1450,12 +1452,13 @@ async function main(): Promise<void> {
           } catch {
             return { items: [], error: '端点地址格式无效，请检查后再试' }
           }
+          const cleanModelsBase = style === 'openai-responses' ? clean.replace(/\/responses$/i, '') : clean
           const endpoint =
             style === 'anthropic'
               ? /\/v\d+$/i.test(clean)
                 ? `${clean}/models`
                 : `${clean}/v1/models`
-              : `${clean}/models`
+              : `${cleanModelsBase}/models`
           const headers: Record<string, string> =
             style === 'anthropic'
               ? { 'anthropic-version': '2023-06-01', ...(apiKey ? { 'x-api-key': apiKey } : {}) }
@@ -1842,7 +1845,9 @@ async function main(): Promise<void> {
           baseURL: url,
           apiKey: String(cmd.apiKey ?? '').trim(),
           model: String(cmd.model ?? '').trim() || dedupModels[0] || 'deepseek-chat',
-          ...(cmd.api === 'openai' || cmd.api === 'anthropic' || cmd.api === 'codex-cli' ? { api: cmd.api } : {}),
+          ...(cmd.api === 'openai' || cmd.api === 'openai-responses' || cmd.api === 'anthropic' || cmd.api === 'codex-cli'
+            ? { api: cmd.api }
+            : {}),
         }
         if (dedupModels.length) p.models = modelsOf({ ...p, models: dedupModels })
         const cw = Number(cmd.contextWindow)
@@ -2083,7 +2088,9 @@ async function main(): Promise<void> {
             baseURL: url,
             apiKey: key,
             model: model || 'deepseek-chat',
-            ...(cmd.api === 'openai' || cmd.api === 'anthropic' || cmd.api === 'codex-cli' ? { api: cmd.api } : {}),
+            ...(cmd.api === 'openai' || cmd.api === 'openai-responses' || cmd.api === 'anthropic' || cmd.api === 'codex-cli'
+            ? { api: cmd.api }
+            : {}),
           }
           providerList = [...providerList, p]
         } else {
@@ -2092,8 +2099,9 @@ async function main(): Promise<void> {
           if (model) p.model = model
           if (typeof cmd.name === 'string') p.name = cmd.name.trim()
           if (Object.prototype.hasOwnProperty.call(cmd, 'api')) {
-            if (cmd.api === 'openai' || cmd.api === 'anthropic' || cmd.api === 'codex-cli') p.api = cmd.api
-            else delete p.api
+            if (cmd.api === 'openai' || cmd.api === 'openai-responses' || cmd.api === 'anthropic' || cmd.api === 'codex-cli') {
+              p.api = cmd.api
+            } else delete p.api
           }
         }
         if (Object.prototype.hasOwnProperty.call(cmd, 'contextWindow')) {
@@ -2365,6 +2373,196 @@ async function main(): Promise<void> {
         const month = typeof cmd.month === 'string' && /^\d{4}-\d{2}$/.test(cmd.month) ? cmd.month : undefined
         const report = audit.queryUsageReport({ range, month, recentLimit: 80 })
         send({ type: 'usage-report', requestId: reqId, report })
+        break
+      }
+      case 'git-branches':
+      case 'git-refresh':
+      case 'git-switch':
+      case 'git-pull': {
+        const action = String(cmd.cmd)
+        const targetRoot = opts.root
+        const replyBase = { type: 'git-branches', action, cwd: targetRoot, requestId: cmd.requestId ?? null }
+        const sameCwd = (a: string, b: string): boolean => {
+          if (!a) return true
+          const ra = resolve(a)
+          const rb = resolve(b)
+          return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb
+        }
+        if (typeof cmd.cwd === 'string' && cmd.cwd.trim() && !sameCwd(cmd.cwd, targetRoot)) {
+          send({ ...replyBase, error: '工作目录已改变，请重新打开分支列表' })
+          break
+        }
+        const execFileAsync = promisify(execFile)
+        const runGit = async (args: string[], timeout = 6_000): Promise<{ stdout: string; stderr: string }> => {
+          const r = await execFileAsync('git', args, {
+            cwd: targetRoot,
+            timeout,
+            windowsHide: true,
+            env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+          })
+          return { stdout: String(r.stdout ?? '').trim(), stderr: String(r.stderr ?? '').trim() }
+        }
+        const formatGitErr = (e: unknown): string => {
+          const err = e as Error & { stderr?: string; killed?: boolean; code?: string | number }
+          const raw = (err?.stderr || err?.message || String(e)).trim()
+          if (err?.killed || /timed out|ETIMEDOUT/i.test(raw)) {
+            return 'Git 操作超时，请检查网络连接或远程仓库状态'
+          }
+          if (/Your local changes to the following files would be overwritten/i.test(raw)) {
+            const files = raw
+              .split(/\r?\n/)
+              .filter((l) => /^\t/.test(l))
+              .map((l) => l.trim())
+            const shown = files.slice(0, 6).join('、')
+            const more = files.length > 6 ? ` 等 ${files.length} 个文件` : ''
+            return `工作区有未提交的本地改动，切换/拉取会覆盖${shown ? `：${shown}${more}` : '部分文件'}。请先提交或暂存（git stash）后再试。`
+          }
+          if (/untracked working tree files would be overwritten/i.test(raw)) {
+            return '工作区存在未跟踪文件，切换/拉取会被覆盖。请先清理、移动或暂存后再试。'
+          }
+          if (/no tracking information|no upstream branch/i.test(raw)) {
+            return '当前分支未关联远程上游分支，请先绑定上游或指定远程分支拉取。'
+          }
+          if (/Could not resolve host|unable to access|Failed to connect|Connection refused/i.test(raw)) {
+            return '无法连接远程仓库，请检查网络、代理或仓库鉴权配置。'
+          }
+          if (/Permission denied \(publickey\)|Authentication failed/i.test(raw)) {
+            return '远程仓库鉴权失败，请检查 SSH 密钥或 Git 凭据配置。'
+          }
+          if (/CONFLICT|Merge conflict|Automatic merge failed/i.test(raw)) {
+            return '拉取时发生合并冲突，请先在工作区解决冲突后再继续。'
+          }
+          if (/not a git repository/i.test(raw)) {
+            return '当前目录不是 Git 仓库'
+          }
+          const cleaned = raw
+            .replace(/^Command failed:\s*git[^\r\n]*\r?\n?/i, '')
+            .replace(/^(?:error|fatal):\s*/gim, '')
+            .trim()
+          return cleaned.slice(0, 320) || 'Git 命令执行失败'
+        }
+        const readRepoState = async () => {
+          const localRaw = (await runGit(['for-each-ref', '--sort=-committerdate', '--format=%(refname:lstrip=2)', 'refs/heads/'])).stdout
+          const branches = localRaw ? localRaw.split(/\r?\n/).filter(Boolean) : []
+          const remoteRaw = await runGit(['for-each-ref', '--sort=-committerdate', '--format=%(refname:lstrip=2)', 'refs/remotes/'])
+            .then((r) => r.stdout)
+            .catch(() => '')
+          const localSet = new Set(branches)
+          const remoteBranches = remoteRaw
+            ? remoteRaw
+                .split(/\r?\n/)
+                .map((x) => x.trim())
+                .filter((x) => {
+                  if (!x || x.endsWith('/HEAD') || !x.includes('/')) return false
+                  const short = x.slice(x.indexOf('/') + 1)
+                  return Boolean(short) && !localSet.has(short)
+                })
+                .slice(0, 80)
+            : []
+          const current = await runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'])
+            .then((r) => r.stdout)
+            .catch(() => '')
+          const detached = current
+            ? ''
+            : await runGit(['rev-parse', '--short', 'HEAD'])
+                .then((r) => r.stdout)
+                .catch(() => '')
+          const upstream = current
+            ? await runGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
+                .then((r) => r.stdout)
+                .catch(() => '')
+            : ''
+          let ahead = 0
+          let behind = 0
+          if (upstream) {
+            const counts = await runGit(['rev-list', '--left-right', '--count', 'HEAD...@{u}'])
+              .then((r) => r.stdout)
+              .catch(() => '')
+            const parts = counts.split(/\s+/)
+            if (parts.length >= 2) {
+              ahead = Number(parts[0]) || 0
+              behind = Number(parts[1]) || 0
+            }
+          }
+          const statusOut = await runGit(['status', '--porcelain'])
+            .then((r) => r.stdout)
+            .catch(() => '')
+          const dirtyCount = statusOut ? statusOut.split(/\r?\n/).filter(Boolean).length : 0
+          return { current, detached, branches, remoteBranches, upstream, ahead, behind, dirtyCount }
+        }
+
+        // 异步执行，绝不阻塞主 stdin 循环（尤其是 fetch / pull 网络请求）
+        void (async () => {
+          try {
+            let notice = ''
+            let warning = ''
+            if (action === 'git-refresh') {
+              const hasRemote = await runGit(['remote'])
+                .then((r) => Boolean(r.stdout.trim()))
+                .catch(() => false)
+              if (hasRemote) {
+                try {
+                  await runGit(['fetch', '--prune', '--quiet'], 15_000)
+                  notice = '已同步远端分支与状态'
+                } catch (fe) {
+                  warning = `远端同步失败，已刷新本地状态（${formatGitErr(fe)}）`
+                }
+              } else {
+                notice = '已刷新本地分支状态'
+              }
+            } else if (action === 'git-switch') {
+              if (policy.mode === 'read-only') throw new Error('只读模式下不允许切换分支')
+              if (activeRuns.size > 0) throw new Error('有任务正在运行，请等待当前轮次结束后再切换分支')
+              const want = typeof cmd.branch === 'string' ? cmd.branch.trim() : ''
+              if (!want) throw new Error('未指定目标分支')
+              const isRemote = cmd.remote === true
+              if (isRemote) {
+                const remoteList = (await runGit(['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/remotes/'])).stdout
+                  .split(/\r?\n/)
+                  .filter(Boolean)
+                if (!remoteList.includes(want)) throw new Error(`远程分支不存在：${want}`)
+                await runGit(['switch', '--track', '--', want], 15_000)
+                notice = `已检出并切换到 ${want.slice(want.indexOf('/') + 1)}`
+              } else {
+                const localList = (await runGit(['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads/'])).stdout
+                  .split(/\r?\n/)
+                  .filter(Boolean)
+                if (!localList.includes(want)) throw new Error(`本地分支不存在：${want}`)
+                await runGit(['switch', '--no-guess', '--', want], 15_000)
+                notice = `已切换到分支 ${want}`
+              }
+            } else if (action === 'git-pull') {
+              if (policy.mode === 'read-only') throw new Error('只读模式下不允许拉取代码')
+              if (activeRuns.size > 0) throw new Error('有任务正在运行，请等待当前轮次结束后再拉取')
+              const curBranch = await runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'])
+                .then((r) => r.stdout)
+                .catch(() => '')
+              if (!curBranch) throw new Error('当前处于游离 HEAD 状态，请先切换到具体分支后再拉取')
+              const pulled = await runGit(['pull'], 30_000)
+              const combined = `${pulled.stdout}\n${pulled.stderr}`.trim()
+              if (/Already up to date/i.test(combined)) {
+                notice = `${curBranch} 已是最新，无需更新`
+              } else {
+                const summaryLine = combined
+                  .split(/\r?\n/)
+                  .map((l) => l.trim())
+                  .filter(Boolean)
+                  .slice(-1)[0]
+                notice = summaryLine ? `拉取成功：${summaryLine.slice(0, 120)}` : `分支 ${curBranch} 拉取完成`
+              }
+            }
+
+            const repo = await readRepoState()
+            send({
+              ...replyBase,
+              ...repo,
+              ...(notice ? { notice } : {}),
+              ...(warning ? { warning } : {}),
+            })
+          } catch (e) {
+            send({ ...replyBase, error: formatGitErr(e) })
+          }
+        })()
         break
       }
       case 'cwd': {

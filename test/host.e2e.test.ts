@@ -864,3 +864,92 @@ test('host: list-models 单家拉取超时后按时回包且不阻塞其它命�
     await new Promise<void>((ok) => hung.close(() => ok()))
   }
 })
+
+test('host: git-branches / git-switch / git-refresh / git-pull 完整流程与冲突提示', async () => {
+  const { execFile } = await import('node:child_process')
+  const { promisify } = await import('node:util')
+  const runGit = async (cwd: string, args: string[]) =>
+    (await promisify(execFile)('git', args, { cwd, windowsHide: true })).stdout.trim()
+
+  const base = await mkdtemp(join(tmpdir(), 'pl-git-e2e-'))
+  const remoteDir = join(base, 'remote.git')
+  const peerDir = join(base, 'peer')
+  const workDir = join(base, 'work')
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-git-data-'))
+
+  await runGit(base, ['init', '--bare', remoteDir])
+  await runGit(base, ['clone', remoteDir, workDir])
+  await runGit(workDir, ['config', 'user.email', 'test@example.com'])
+  await runGit(workDir, ['config', 'user.name', 'Test'])
+  await writeFile(join(workDir, 'a.txt'), 'v1\n', 'utf8')
+  await runGit(workDir, ['add', 'a.txt'])
+  await runGit(workDir, ['commit', '-m', 'init'])
+  await runGit(workDir, ['branch', '-M', 'main'])
+  await runGit(workDir, ['push', '-u', 'origin', 'main'])
+  await runGit(workDir, ['checkout', '-b', 'feat'])
+  await writeFile(join(workDir, 'a.txt'), 'feat\n', 'utf8')
+  await runGit(workDir, ['add', 'a.txt'])
+  await runGit(workDir, ['commit', '-m', 'feat change'])
+  await runGit(workDir, ['checkout', 'main'])
+
+  // 另一份克隆向远端推一个新提交和一个远端分支
+  await runGit(base, ['clone', remoteDir, peerDir])
+  await runGit(peerDir, ['config', 'user.email', 'peer@example.com'])
+  await runGit(peerDir, ['config', 'user.name', 'Peer'])
+  await runGit(peerDir, ['checkout', 'main'])
+  await writeFile(join(peerDir, 'b.txt'), 'from remote\n', 'utf8')
+  await runGit(peerDir, ['add', 'b.txt'])
+  await runGit(peerDir, ['commit', '-m', 'remote update'])
+  await runGit(peerDir, ['push', 'origin', 'main'])
+  await runGit(peerDir, ['checkout', '-b', 'remote-only'])
+  await runGit(peerDir, ['push', 'origin', 'remote-only'])
+
+  const host = new HostProc(
+    ['--cwd', workDir, '--data-dir', dataDir, '--mode', 'guarded'],
+    { PL_API_KEY: '', DEEPSEEK_API_KEY: '', OPENAI_API_KEY: '' },
+  )
+  try {
+    await host.next('ready')
+
+    // 1. 初始查询本地分支
+    host.send({ cmd: 'git-branches', cwd: workDir, requestId: 1 })
+    const b1 = await host.next('git-branches')
+    assert.equal(b1.requestId, 1)
+    assert.equal(b1.current, 'main')
+    assert.equal(b1.dirtyCount, 0)
+    assert.ok((b1.branches as string[]).includes('feat'))
+
+    // 2. 刷新（git fetch --prune）：发现 behind=1 与远端分支 origin/remote-only
+    host.send({ cmd: 'git-refresh', cwd: workDir, requestId: 2 })
+    const b2 = await host.next('git-branches', 15_000)
+    assert.equal(b2.requestId, 2)
+    assert.equal(b2.behind, 1)
+    assert.ok((b2.remoteBranches as string[]).includes('origin/remote-only'))
+
+    // 3. 拉取（git pull）：同步远端提交，behind 归零
+    host.send({ cmd: 'git-pull', cwd: workDir, requestId: 3 })
+    const b3 = await host.next('git-branches', 15_000)
+    assert.equal(b3.requestId, 3)
+    assert.equal(b3.behind, 0)
+    assert.match(String(b3.notice ?? ''), /拉取/)
+
+    // 4. 制造工作区冲突后切 feat：应返回友好中文提示，而非原始 Command failed
+    await writeFile(join(workDir, 'a.txt'), 'dirty local\n', 'utf8')
+    host.send({ cmd: 'git-switch', cwd: workDir, branch: 'feat', requestId: 4 })
+    const b4 = await host.next('git-branches', 10_000)
+    assert.equal(b4.requestId, 4)
+    assert.match(String(b4.error ?? ''), /工作区有未提交的本地改动/)
+
+    // 5. 恢复干净后切到本地 feat 与远程 origin/remote-only 均成功
+    await runGit(workDir, ['checkout', '--', 'a.txt'])
+    host.send({ cmd: 'git-switch', cwd: workDir, branch: 'feat', requestId: 5 })
+    const b5 = await host.next('git-branches', 10_000)
+    assert.equal(b5.current, 'feat')
+
+    host.send({ cmd: 'git-switch', cwd: workDir, branch: 'origin/remote-only', remote: true, requestId: 6 })
+    const b6 = await host.next('git-branches', 10_000)
+    assert.equal(b6.current, 'remote-only')
+  } finally {
+    await host.close()
+  }
+})

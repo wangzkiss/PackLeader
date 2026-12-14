@@ -2198,10 +2198,20 @@ async function main(): Promise<void> {
       }
       case 'new-session': {
         // 新建会话不打断正在跑的轮次：它们在原会话里继续并发跑
+        const group = typeof cmd.group === 'string' ? cmd.group.trim() : ''
         session = await Session.create(opts.dataDir, meta())
+        if (group) {
+          await Session.setMeta(opts.dataDir, session.id, { group })
+          session.meta.group = group
+        }
         attachReadModel(session)
         agent = await buildAgent()
         send(state())
+        if (group) {
+          const items = await Session.list(opts.dataDir)
+          readModel?.syncMeta(items)
+          send({ type: 'sessions', items })
+        }
         break
       }
       case 'delete-session': {

@@ -9,7 +9,7 @@ interface Props {
   searchHits: SearchHit[] | null
   onSearch: (q: string) => void
   onPick: (id: string) => void
-  onNew: () => void
+  onNew: (group?: string) => void
   onRename: (s: SessionItem) => void
   onGroup: (s: SessionItem) => void
   onUngroup: (s: SessionItem) => void
@@ -89,6 +89,18 @@ function SidebarView({
     }
   }
 
+  const expandGroup = (g: string) => {
+    if (!collapsed.has(g)) return
+    const next = new Set(collapsed)
+    next.delete(g)
+    setCollapsed(next)
+    try {
+      localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...next]))
+    } catch {
+      /* ignore */
+    }
+  }
+
   const buckets = new Map<string, SessionItem[]>()
   for (const s of sessions) {
     const g = (s.group ?? '').trim()
@@ -108,7 +120,7 @@ function SidebarView({
 
   return (
     <aside className="sidebar" style={{ width }}>
-      <button className="new-chat" onClick={onNew}>
+      <button className="new-chat" onClick={() => onNew()}>
         <span className="plus">＋</span>
         <span>新对话</span>
       </button>
@@ -183,11 +195,18 @@ function SidebarView({
               return (
                 <div key={g || '__none'} className={`group${g ? ' named' : ''}`}>
                   {g && (
-                    <button
-                      type="button"
+                    <div
+                      role="button"
+                      tabIndex={0}
                       className={`group-head${!isCollapsed ? ' open' : ''}${dropGroup === g ? ' drop-over' : ''}`}
                       title={`${g}（${rows.length} 个对话，点击${isCollapsed ? '展开' : '收起'}）`}
                       onClick={() => toggleGroup(g)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          toggleGroup(g)
+                        }
+                      }}
                       onDragOver={(e) => {
                         if (!dragId) return
                         e.preventDefault()
@@ -231,7 +250,34 @@ function SidebarView({
                       <span className="group-name">{g}</span>
                       {isCollapsed && hasRunning && <span className="session-run-dot" title="该分组有运行中的对话" />}
                       <span className="group-count">{rows.length}</span>
-                    </button>
+                      <button
+                        type="button"
+                        className="group-new-btn"
+                        title={`在「${g}」中新建对话`}
+                        aria-label={`在 ${g} 中新建对话`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          expandGroup(g)
+                          onNew(g)
+                        }}
+                      >
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden>
+                          <path
+                            d="M10 3.25a6.75 6.75 0 1 1-3.36 12.6l-2.89.8.8-2.89A6.75 6.75 0 0 1 10 3.25Z"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                          <path
+                            d="M10 7.1v5.8M7.1 10h5.8"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      </button>
+                    </div>
                   )}
                   {!isCollapsed &&
                     rows.map((s) => (

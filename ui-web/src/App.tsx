@@ -535,9 +535,10 @@ export default function App() {
     },
     [state.sessionId],
   )
-  const newChat = useCallback(() => {
+  const newChat = useCallback((group?: string) => {
     dispatch({ type: 'reset-for-session' })
-    void sendCmd({ cmd: 'new-session' })
+    const g = typeof group === 'string' ? group.trim() : ''
+    void sendCmd(g ? { cmd: 'new-session', group: g } : { cmd: 'new-session' })
   }, [])
 
   const onSearch = useCallback((query: string) => dispatch({ type: 'set-search', query }), [])

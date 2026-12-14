@@ -601,18 +601,47 @@ export class ReadModel {
     }
   }
 
-  /** 落盘事件后顺手更新投影：事件本身、所在轮摘要、会话行 */
+  /** 从尾部倒查指定轮（或最后一轮）区间，避免长会话每次 onEvent 从头全量扫描 spansOf */
+  private findTailTurnSpan(events: SessionEvent[], wantTurn?: number): TurnSpan | undefined {
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i]!
+      if (ev.kind !== 'turn/start') continue
+      if (wantTurn !== undefined && ev.turn !== wantTurn) continue
+      let to = events.length
+      for (let j = i + 1; j < events.length; j++) {
+        if (events[j]!.kind === 'turn/start') {
+          to = j
+          break
+        }
+      }
+      return { turn: ev.turn, from: i, to }
+    }
+    return undefined
+  }
+
+  /** 落盘事件后顺手更新投影：合并到单一 SQLite 事务，减少同步写盘开销 */
   onEvent(session: Session, e: SessionEvent): void {
-    this.insertEvent(session.id, e)
-    if (e.kind === 'turn/end' && typeof e.turn === 'number') {
-      const span = spansOf(session.events).find((s) => s.turn === e.turn)
+    const needSummary = e.kind === 'turn/end' || e.kind === 'user/message' || e.kind === 'turn/start'
+    if (!needSummary) {
+      this.insertEvent(session.id, e)
+      return
+    }
+    try {
+      this.db.exec('BEGIN')
+      this.insertEvent(session.id, e)
+      const span =
+        e.kind === 'turn/end' && typeof e.turn === 'number'
+          ? this.findTailTurnSpan(session.events, e.turn)
+          : this.findTailTurnSpan(session.events)
       if (span) this.upsertTurn(session.id, summaryOf(session.events, span))
       this.upsertSession(session)
-    } else if (e.kind === 'user/message' || e.kind === 'turn/start') {
-      const spans = spansOf(session.events)
-      const lastSpan = spans[spans.length - 1]
-      if (lastSpan) this.upsertTurn(session.id, summaryOf(session.events, lastSpan))
-      this.upsertSession(session)
+      this.db.exec('COMMIT')
+    } catch {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
     }
   }
 

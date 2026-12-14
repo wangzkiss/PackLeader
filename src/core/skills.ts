@@ -37,6 +37,8 @@ export interface SkillDef {
   /** 入口脚本（相对技能目录） */
   entry: string
   fields: SkillField[]
+  /** 技能启用后注入 runtimeContext 的使用要点（声明式，消除 host.ts 硬编码分支） */
+  contextHint?: (config: Record<string, string>) => string
 }
 
 export interface SkillState {
@@ -79,6 +81,9 @@ export const SKILL_DEFS: SkillDef[] = [
       { key: 'username', label: '登录账号', placeholder: 'Archery 网页登录用户名' },
       { key: 'password', label: '登录密码', secret: true, placeholder: '只存本机数据目录，不回显' },
     ],
+    contextHint: (cfg) =>
+      `- archery：Archery 只读数据库查询已启用（地址 ${cfg.url || 'http://10.1.10.129'}）。` +
+      '环境分工：线上/生产库用 archery，开发/测试库用 dbx——不要混用。不要用 shell 直连数据库；查陌生表先 desc 看注释再写 SQL；写操作走网页工单，不要尝试绕过。',
   },
   {
     id: 'jumpserver',
@@ -94,6 +99,9 @@ export const SKILL_DEFS: SkillDef[] = [
       { key: 'accessKey', label: 'AccessKey（可选）', placeholder: '作业中心备用通道用；不用可留空' },
       { key: 'secret', label: 'AccessKey Secret（可选）', secret: true, placeholder: '与 AccessKey 成对' },
     ],
+    contextHint: (cfg) =>
+      `- jumpserver：JumpServer 堡垒机已启用（地址 ${cfg.url || 'http://js.everhomes.com'}，默认 koko 通道）。` +
+      '在服务器上跑命令用它，不要用 shell 直接 ssh；先 assets 找 id 再 run；修改/删除类命令逐条征得用户同意后带 allowMutating=true。',
   },
   {
     id: 'eo-deploy',
@@ -109,6 +117,9 @@ export const SKILL_DEFS: SkillDef[] = [
       { key: 'gitlabUrl', label: 'GitLab 地址（可选）', placeholder: '留空 = 脚本默认值' },
       { key: 'gitlabToken', label: 'GitLab Token（可选）', secret: true, placeholder: 'merge/branches 需要；不用可留空' },
     ],
+    contextHint: (cfg) =>
+      `- eo：EO 部署工具已启用（Jenkins ${cfg.jenkinsUrl || 'http://10.1.10.141:8080/'}）。` +
+      '能效后端打包/发版/合并用它；先 list/branches 探路；build/deploy/redeploy/merge 逐条征得用户同意后带 allowMutating=true；prod 单独确认。',
   },
   {
     id: 'devops',
@@ -122,6 +133,9 @@ export const SKILL_DEFS: SkillDef[] = [
       { key: 'username', label: '登录账号', placeholder: 'DevOps 网页登录用户名' },
       { key: 'password', label: '登录密码', secret: true, placeholder: '只存本机数据目录，不回显' },
     ],
+    contextHint: (cfg) =>
+      `- devops：DevOps（Redmine）问题管理已启用（地址 ${cfg.url || 'http://devops.lab.everhomes.com'}）。` +
+      '查/流转公司 DevOps 问题用它；mine 查指派给我的问题，改状态前先 statuses 看可选状态；update/comment 逐条征得用户同意后带 allowMutating=true。',
   },
   {
     id: 'server-ops',
@@ -137,6 +151,9 @@ export const SKILL_DEFS: SkillDef[] = [
       { key: 'password', label: 'SSH 密码', secret: true, placeholder: '只存本机数据目录，不回显' },
       { key: 'node', label: 'Node 路径（可选）', placeholder: '留空 = 复用内置 Node' },
     ],
+    contextHint: (cfg) =>
+      `- server-ops：开发/测试服务器 SSH 查看已启用（开发 ${cfg.devHost || '10.1.10.125'} / 测试 ${cfg.testHost || '10.1.10.147'}，账号 ${cfg.username || 'everhomes'}）。` +
+      '看后端服务状态/日志：开发/测试用 server-ops（env=dev/test），线上生产用 jumpserver 堡垒机——不要直连生产。修改类命令先征得用户同意再带 allowMutating=true。',
   },
   {
     id: 'dbx-mcp',
@@ -153,10 +170,24 @@ export const SKILL_DEFS: SkillDef[] = [
       { key: 'scope', label: '连接作用域（可选）', placeholder: '留空 = all；可填连接名/ID 逗号分隔，只暴露这些' },
       { key: 'node', label: 'Node 路径（可选）', placeholder: '留空 = 复用内置 Node' },
     ],
+    contextHint: () =>
+      '- dbx：DBX MCP 数据库连接已启用。环境分工：开发/测试库用 dbx，线上/生产库用 archery——不要混用。先 connections 确认连接名（eo-mysql-dev/eo-mysql-test 等），查陌生表先 describe；默认只读，写操作先征得用户同意再带 allowMutating=true；生产连接默认不碰。',
   },
 ]
 
 export const skillDefOf = (id: string): SkillDef | undefined => SKILL_DEFS.find((d) => d.id === id)
+
+/** 将所有已启用技能的使用要点拼成 runtimeContext 段落（供 host 注入） */
+export function formatSkillsContext(states: Record<string, SkillState> | undefined): string {
+  const lines: string[] = []
+  for (const def of SKILL_DEFS) {
+    const st = states?.[def.id]
+    if (!st?.enabled) continue
+    const hint = def.contextHint?.(st.config)
+    if (hint) lines.push(hint)
+  }
+  return lines.length ? `已启用的技能插件：\n${lines.join('\n')}` : ''
+}
 
 /** 净化 config.json / host 命令传来的 skills 字段：认不出的 id 丢掉，值一律转字符串 */
 export function cleanSkills(raw: unknown): Record<string, SkillState> | undefined {

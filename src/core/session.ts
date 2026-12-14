@@ -228,6 +228,7 @@ export class Session {
   private idx: SessionIndex | null = null
   private idxTimer: ReturnType<typeof setTimeout> | null = null
   private idxDirty = false
+  private dirEnsured = false
 
   private constructor(id: string, dir: string, events: SessionEvent[], meta: SessionMeta) {
     this.id = id
@@ -498,7 +499,10 @@ export class Session {
     const event = { seq: this.seq + 1, at: Date.now(), ...payload } as SessionEvent
     this.seq = event.seq
     this.events.push(event)
-    await mkdir(dirname(this.file), { recursive: true })
+    if (!this.dirEnsured) {
+      await mkdir(dirname(this.file), { recursive: true })
+      this.dirEnsured = true
+    }
     const body = JSON.stringify(event)
     await appendFile(this.file, `${body}\n`, 'utf8')
     this.touchIndex(event, Buffer.byteLength(body, 'utf8'))

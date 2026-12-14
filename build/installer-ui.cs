@@ -1,6 +1,6 @@
 // PackLeader 安装包 / 卸载包的界面层。
 //
-// 和主窗口（ui/PackLeader.ps1）一套观感：纯色深灰底 #0E1015 + 圆角卡片 #191C24 +
+// 和主窗口一套观感：纯色深灰底 #0E1015 + 圆角卡片 #191C24 +
 // 蓝渐变主按钮 #3B82F6→#2B6CB0，危险动作用暗红。WinForms 的 Button / CheckBox /
 // ProgressBar 都是系统画的，深色底上一眼就是「另一个年代」，所以这几个都自绘。
 // 编译见 scripts/build-dist.ps1：和 installer.cs 一起交给 in-box 的 csc.exe。

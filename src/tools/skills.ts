@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { killProcessTree } from '../core/proc.ts'
 import type { Tool, ToolContext, ToolOutcome } from '../core/tools.ts'
 import { needString, optNumber, optString } from '../core/tools.ts'
 import {
@@ -55,19 +56,10 @@ function runNode(
       resolve({ stdout, stderr, exitCode, timedOut, aborted, spawnError })
     }
     const killTree = () => {
-      if (process.platform === 'win32' && child.pid) {
-        try {
-          const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-            windowsHide: true,
-            stdio: 'ignore',
-          })
-          killer.on('error', () => undefined)
-          killer.unref?.()
-        } catch {
-          child.kill()
-        }
-      } else child.kill()
-      setTimeout(() => finish(-1), 4000).unref?.()
+      killProcessTree(child, {
+        onFallback: () => finish(-1),
+        fallbackMs: 4000,
+      })
     }
     const onAbort = () => {
       if (settled) return

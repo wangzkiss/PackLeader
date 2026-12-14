@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { createStickController, type StickController } from './stick'
@@ -70,6 +70,34 @@ function ToastItem({ t, drop }: { t: { id: number; kind: string; text: string };
   )
 }
 
+/** 底部运行状态条：把 1 秒读秒定时器隔离到叶子组件，避免每秒触发整个 App 根组件与所有卡片重渲染 */
+const ThinkStrip = memo(function ThinkStripView({
+  verb,
+  startedAt,
+  fallbackMs,
+}: {
+  verb: string
+  startedAt?: number
+  fallbackMs: number
+}) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setNow(Date.now())
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const elapsed = Math.max(0, Math.floor((startedAt ? now - startedAt : fallbackMs) / 1000))
+  return (
+    <div className="think-strip">
+      <span className="think-strip-icon">✦</span>
+      <span className="think-strip-text">
+        {verb} · 用时 {elapsed} 秒
+      </span>
+    </div>
+  )
+})
+
 export default function App() {
   const [state, dispatch] = useReducer(reducer, undefined, initialState)
   const readySent = useRef(false)
@@ -97,7 +125,6 @@ export default function App() {
     const v = Number(raw)
     return Number.isFinite(v) ? Math.max(0.85, Math.min(1.3, Math.round(v * 20) / 20)) : DEFAULT_ZOOM
   })())
-  const [, setTick] = useState(0)
   const reqRef = useRef(0)
   const requestedTurns = useRef(new Set<string>())
   const requestedFiles = useRef(new Set<string>())
@@ -301,13 +328,6 @@ export default function App() {
       window.removeEventListener('keydown', onKey)
     }
   }, [])
-
-  // 运行中的读秒
-  useEffect(() => {
-    if (!state.running) return
-    const timer = window.setInterval(() => setTick((n) => n + 1), 1000)
-    return () => window.clearInterval(timer)
-  }, [state.running])
 
   // 会话变化 / 一轮结束：拉轮索引（读模型）
   useEffect(() => {
@@ -705,6 +725,13 @@ export default function App() {
     [state.providers],
   )
 
+  const openModeMenu = useCallback((rect: DOMRect) => openMenu('mode', rect), [openMenu])
+  const openModelMenu = useCallback((rect: DOMRect) => openMenu('model', rect), [openMenu])
+  const openReasoningMenu = useCallback((rect: DOMRect) => openMenu('reasoning', rect), [openMenu])
+  const openContextMenu = useCallback((rect: DOMRect) => openMenu('context', rect), [openMenu])
+  const onRemoveFile = useCallback((path: string) => dispatch({ type: 'remove-file', path }), [])
+  const onOpenSkills = useCallback(() => setSkillsOpen(true), [])
+
   const saveSettings = useCallback((p: SettingsSave) => {
     if (p.mode === 'add') {
       void sendCmd({
@@ -807,7 +834,6 @@ export default function App() {
     : lastLiveStep?.text && !lastLiveStep.textDone
       ? '回答中'
       : '思考中'
-  const elapsed = state.live ? Math.max(0, Math.floor((state.live.startedAt ? Date.now() - state.live.startedAt : state.live.ms) / 1000)) : 0
   const contextPct = state.contextWindow
     ? `${Math.min(100, Math.round((state.usage.latestPrompt / state.contextWindow) * 100))}%`
     : '—'
@@ -844,7 +870,7 @@ export default function App() {
         nodeVersion={state.nodeVersion}
         connected={state.connected}
         onSettings={openSettings}
-        onSkills={() => setSkillsOpen(true)}
+        onSkills={onOpenSkills}
         onUsage={() => {
           setUsageOpen(true)
           setUsageLoading(true)
@@ -945,12 +971,7 @@ export default function App() {
 
           <div className="think-strip-wrap">
             {state.running && state.live && (
-              <div className="think-strip">
-                <span className="think-strip-icon">✦</span>
-                <span className="think-strip-text">
-                  {verb} · 用时 {elapsed} 秒
-                </span>
-              </div>
+              <ThinkStrip verb={verb} startedAt={state.live.startedAt} fallbackMs={state.live.ms} />
             )}
           </div>
 
@@ -976,23 +997,23 @@ export default function App() {
             <Composer
               running={state.running}
               mode={state.mode}
-              onMode={(rect) => openMenu('mode', rect)}
+              onMode={openModeMenu}
               onSend={sendText}
               onStop={onStop}
               model={state.model}
-              onModel={(rect) => openMenu('model', rect)}
-            reasoning={state.reasoning}
-            onReasoning={(rect) => openMenu('reasoning', rect)}
+              onModel={openModelMenu}
+              reasoning={state.reasoning}
+              onReasoning={openReasoningMenu}
               onSettings={openSettings}
               files={state.pendingFiles}
               fileUrls={fileUrls}
               onAttach={pickFiles}
-              onRemoveFile={(path) => dispatch({ type: 'remove-file', path })}
+              onRemoveFile={onRemoveFile}
               onPreview={setPreview}
               cwd={state.cwd}
               onPickFolder={openFolderPicker}
               contextLabel={contextPct}
-              onContext={(rect) => openMenu('context', rect)}
+              onContext={openContextMenu}
               usageText={usageText}
               queuedMessages={currentQueued}
               onSendQueuedNow={sendQueuedNow}

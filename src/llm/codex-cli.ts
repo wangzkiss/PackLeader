@@ -13,6 +13,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Audit } from '../core/audit.ts'
 import type { Renderer, TurnResult } from '../core/loop.ts'
+import { killProcessTree } from '../core/proc.ts'
 import type { ReasoningEffort } from '../core/settings.ts'
 import { Session } from '../core/session.ts'
 import type { Attachment, Mode, ToolCall, ToolResult } from '../core/types.ts'
@@ -214,31 +215,7 @@ function runCapture(
   })
 }
 
-function killTree(child: ChildProcess): void {
-  const pid = child.pid
-  if (!pid) return
-  if (process.platform === 'win32') {
-    try {
-      const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore',
-      })
-      killer.unref?.()
-    } catch {
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        /* ignore */
-      }
-    }
-    return
-  }
-  try {
-    child.kill('SIGTERM')
-  } catch {
-    /* ignore */
-  }
-}
+const killTree = (child: ChildProcess): void => killProcessTree(child)
 
 function isTransientCodexFailure(message: string): boolean {
   return /(?:HTTP|status)\s*5\d\d|service unavailable|temporarily unavailable|upstream.*(?:busy|unavailable)|try again later/i.test(message)

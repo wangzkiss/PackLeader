@@ -96,11 +96,10 @@ static class Program
             }
         }
 
-        bool legacyPs = HasFlag(args, "--ps") || HasFlag(args, "--legacy");
         string deskExe = Path.Combine(appDir, Path.Combine("desk", "PackLeaderDesk.exe"));
 
         // GUI 模式直连 WebView2 桌面壳：省掉中间再拉起一层 node src/cli.ts gui（减少 150~400ms 启动耗时）
-        if (!cli && !legacyPs && File.Exists(deskExe))
+        if (!cli && File.Exists(deskExe))
         {
             StringBuilder deskArgs = new StringBuilder();
             deskArgs.Append("--root ").Append(Quote(appDir));

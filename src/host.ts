@@ -13,14 +13,11 @@
  * GUI 只做渲染，不碰 agent 逻辑；协议是纯 JSON 行，前端换成 WPF / 浏览器 / 终端都不用改核心。
  */
 
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import { createInterface } from 'node:readline'
-import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { existsSync } from 'node:fs'
-import { mkdir, readdir, stat, writeFile } from 'node:fs/promises'
-import { ApprovalBroker, type ApprovalRequest, type Approver } from './core/approval.ts'
+import { stat } from 'node:fs/promises'
+import { ApprovalBroker } from './core/approval.ts'
 import { Checkpoints } from './core/checkpoint.ts'
 import { Agent, type PendingInsert, type Renderer } from './core/loop.ts'
 import { Policy } from './core/policy.ts'
@@ -45,7 +42,7 @@ import {
 import type { PerfMode, Provider, ReasoningEffort } from './core/settings.ts'
 import { PerfLog, resolveLogsDir, shouldEmitResSample, type ResThrottleState } from './core/perf.ts'
 import { registerSecret } from './core/redact.ts'
-import { SKILL_DEFS, publicSkills, registerSkillSecrets, type SkillState } from './core/skills.ts'
+import { formatSkillsContext, publicSkills, registerSkillSecrets, type SkillState } from './core/skills.ts'
 import {
   McpManager,
   cleanMcpServers,
@@ -53,267 +50,35 @@ import {
   registerMcpSecrets,
   type McpServersMap,
 } from './core/mcp.ts'
-import type { AskRequest } from './core/tools.ts'
 import { MemoryStore } from './core/memory.ts'
 import { ReadModel } from './core/readmodel.ts'
 import type { Attachment, Decision, Mode, ToolCall } from './core/types.ts'
-import { LLM_DEFAULT_TIMEOUTS, OpenAiClient, resolveApiStyle, type ApiStyle } from './llm/openai.ts'
-import { detectCodexCli, installCodexCli, readLocalCodexModels, runCodexTurn } from './llm/codex-cli.ts'
+import { LLM_DEFAULT_TIMEOUTS, OpenAiClient, resolveApiStyle } from './llm/openai.ts'
+import { detectCodexCli, installCodexCli } from './llm/codex-cli.ts'
+import { findTurnRunner } from './llm/runner.ts'
 import { createDefaultTools } from './tools/index.ts'
 import type { Audit } from './core/audit.ts'
 import { PREVIEW_CHARS, TurnTimeline } from './core/timeline.ts'
 import { APP_VERSION } from './core/version.ts'
+import {
+  HostApprover,
+  HostAsker,
+  createHostEmitter,
+  parseHostArgs,
+  summarizeCall,
+} from './host/protocol.ts'
+import { handleGitCommand } from './host/git.ts'
+import { handleListModels } from './host/models.ts'
+import { handleListDirs } from './host/dirs.ts'
 
-// 事件序号：每个出站消息一个单调 seq，界面据此发现丢行（断档）并重新同步。
-// 和历史里的 session event seq 不是一个东西，但同样是「只增不减」。
-let uiSeq = 0
-const writeEvent = (e: Record<string, unknown>): void => {
-  process.stdout.write(`${JSON.stringify({ ...e, seq: ++uiSeq, at: Date.now() })}\n`)
-}
+export { summarizeCall }
 
-// 流式增量在 host 侧合批：每个 token 一行会让界面每秒解析几十次 JSON。
-// 40ms 一冲（约 25 行/秒）；切换会话、切换类型或任何非增量事件到来前强制冲刷，保证多会话并发不串台。
-let deltaTimer: ReturnType<typeof setTimeout> | undefined
-let deltaSession: string | undefined
-const deltaBuf: { text: string; reasoning: string } = { text: '', reasoning: '' }
-const flushDeltas = (): void => {
-  if (deltaTimer) {
-    clearTimeout(deltaTimer)
-    deltaTimer = undefined
-  }
-  const sess = deltaSession
-  deltaSession = undefined
-  for (const type of ['reasoning', 'text'] as const) {
-    const delta = deltaBuf[type]
-    if (!delta) continue
-    deltaBuf[type] = ''
-    writeEvent(sess ? { type, delta, session: sess } : { type, delta })
-  }
-}
-
-const send = (e: Record<string, unknown>): void => {
-  const type = String(e.type)
-  if (type === 'text' || type === 'reasoning') {
-    const other = type === 'text' ? 'reasoning' : 'text'
-    const sess = typeof e.session === 'string' && e.session ? e.session : undefined
-    // 会话切换或类型切换时先把缓冲区冲掉：多会话并发与思考→正文顺序都不能被打乱
-    if ((deltaBuf.text || deltaBuf.reasoning) && deltaSession !== sess) flushDeltas()
-    if (deltaBuf[other]) flushDeltas()
-    deltaSession = sess
-    deltaBuf[type] += String(e.delta ?? '')
-    if (!deltaTimer) {
-      deltaTimer = setTimeout(flushDeltas, 40)
-      deltaTimer.unref?.()
-    }
-    return
-  }
-  flushDeltas()
-  writeEvent(e)
-}
-
-// ---------- 参数 ----------
-
-interface Opts {
-  dataDir: string
-  /** dataDir 是否由 --data-dir / PACKLEADER_HOME 显式指定（用于隔离测试与自定义数据目录的默认日志） */
-  dataDirSet: boolean
-  root: string
-  mode: Mode
-  /** mode 是否由命令行/环境变量显式指定（否则就以 config.json 里记的档为准） */
-  modeSet: boolean
-  /** 显式给的 Key（--api-key / PL_API_KEY）；空串＝没指定，交给 config.json 决定 */
-  apiKey: string
-  /** DEEPSEEK_API_KEY / OPENAI_API_KEY 这类第三方变量：只在 config.json 也没配 Key 时兜底 */
-  apiKeyEnv: string
-  /** 显式给的端点；空串＝没指定，交给 config.json（再不行用内置 DeepSeek 端点） */
-  baseURL: string
-  /** 显式给的模型；空串＝没指定，交给 config.json（再不行用 deepseek-chat） */
-  model: string
-  maxSteps: number
-  session?: string
-  cont: boolean
-  /** 验证命令：空串＝自动识别项目 */
-  verify: string
-  noVerify: boolean
-  /** 模型能不能看图（决定图片是否作为 image part 发过去） */
-  vision: boolean
-  /** vision 是否由命令行/环境变量显式指定（否则以 config.json 为准，缺省开） */
-  visionSet: boolean
-  /** LLM 三层超时（毫秒）：来自 config.json 的 *Secs，缺省由客户端决定 */
-  llmTimeouts: { firstByteMs?: number; idleMs?: number; timeoutMs?: number }
-  /** 日志目录：命令行 --logs-dir / PL_LOGS 显式给的值；空串＝交给 config.json 再退默认 */
-  logsDir?: string
-}
-
-function parseArgs(argv: string[]): Opts {
-  const flags: Record<string, string | boolean> = {}
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]!
-    if (!a.startsWith('--')) continue
-    const eq = a.indexOf('=')
-    if (eq !== -1) {
-      flags[a.slice(2, eq)] = a.slice(eq + 1)
-      continue
-    }
-    const key = a.slice(2)
-    const next = argv[i + 1]
-    if (next && !next.startsWith('--')) {
-      flags[key] = next
-      i++
-    } else flags[key] = true
-  }
-  const s = (k: string): string | undefined => (typeof flags[k] === 'string' ? (flags[k] as string) : undefined)
-  const mode = (s('mode') ?? process.env.PL_MODE ?? 'guarded') as Mode
-  if (!['read-only', 'guarded', 'full'].includes(mode)) throw new Error('--mode 只能是 read-only / guarded / full')
-  return {
-    dataDir: resolve(s('data-dir') ?? process.env.PACKLEADER_HOME ?? join(homedir(), '.packleader')),
-    dataDirSet: s('data-dir') !== undefined || Boolean(process.env.PACKLEADER_HOME?.trim()),
-    root: resolve(s('cwd') ?? process.cwd()),
-    mode,
-    modeSet: s('mode') !== undefined || process.env.PL_MODE !== undefined,
-    apiKey: s('api-key') ?? process.env.PL_API_KEY ?? '',
-    apiKeyEnv: process.env.DEEPSEEK_API_KEY ?? process.env.OPENAI_API_KEY ?? '',
-    baseURL: s('base-url') ?? process.env.PL_BASE_URL ?? process.env.DEEPSEEK_BASE_URL ?? '',
-    model: s('model') ?? process.env.PL_MODEL ?? '',
-    maxSteps: Number(s('max-steps') ?? 100) || 100,
-    session: s('resume'),
-    cont: flags.continue === true,
-    verify: s('verify') ?? '',
-    noVerify: flags['no-verify'] === true,
-    // 命令行 --vision / --no-vision 可以强制；没给就先记"未指定"，等读到 config.json 再定
-    vision: flags.vision === true || process.env.PL_VISION === '1',
-    visionSet: flags.vision === true || flags['no-vision'] === true || process.env.PL_VISION !== undefined,
-    llmTimeouts: {},
-    logsDir: s('logs-dir'),
-  }
-}
-
-// ---------- 审批 ----------
-
-/** 提问通道：把问题发给界面，等用户点一个选项（跳过则返回 null）；按会话隔离挂起态 */
-class HostAsker {
-  private pending = new Map<string, { sessionId: string; payload: Record<string, unknown>; resolve: (v: string | null) => void }>()
-
-  lastFor(sessionId: string): Record<string, unknown> | undefined {
-    let hit: Record<string, unknown> | undefined
-    for (const item of this.pending.values()) {
-      if (item.sessionId === sessionId) hit = item.payload
-    }
-    return hit
-  }
-
-  ask(req: AskRequest, sessionId: string): Promise<string | null> {
-    const reqId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-    const payload = { type: 'question', session: sessionId, reqId, question: req.question, options: req.options }
-    send(payload)
-    return new Promise<string | null>((resolve) => this.pending.set(reqId, { sessionId, payload, resolve }))
-  }
-
-  answer(reqId: string, value: string | null): void {
-    const item = this.pending.get(reqId)
-    if (!item) return
-    this.pending.delete(reqId)
-    item.resolve(value)
-  }
-
-  rejectSession(sessionId: string): void {
-    for (const [k, item] of [...this.pending]) {
-      if (item.sessionId !== sessionId) continue
-      this.pending.delete(k)
-      item.resolve(null)
-    }
-  }
-
-  rejectAll(): void {
-    for (const [k, item] of [...this.pending]) {
-      this.pending.delete(k)
-      item.resolve(null)
-    }
-  }
-}
-
-class HostApprover {
-  private pending = new Map<string, { sessionId: string; payload: Record<string, unknown>; resolve: (d: Decision) => void }>()
-
-  lastFor(sessionId: string): Record<string, unknown> | undefined {
-    let hit: Record<string, unknown> | undefined
-    for (const item of this.pending.values()) {
-      if (item.sessionId === sessionId) hit = item.payload
-    }
-    return hit
-  }
-
-  ask(req: ApprovalRequest, sessionId: string): Promise<Decision> {
-    const payload = {
-      type: 'approval',
-      session: sessionId,
-      reqId: req.reqId,
-      tool: req.tool,
-      reason: req.reason,
-      detail: req.detail ?? '',
-      // diff 只走实时通道，不进 session.jsonl：会话日志里存这份等于把每个文件的
-      // 完整改动再写一遍，回放时也用不上（历史轮次看得到实际写好的文件）
-      diff: req.diff ?? null,
-    }
-    send(payload)
-    return new Promise<Decision>((resolve) => this.pending.set(req.reqId, { sessionId, payload, resolve }))
-  }
-
-  forSession(sessionId: string): Approver {
-    return { ask: (req) => this.ask(req, sessionId) }
-  }
-
-  decide(reqId: string, decision: Decision): void {
-    const item = this.pending.get(reqId)
-    if (!item) return
-    this.pending.delete(reqId)
-    item.resolve(decision)
-  }
-
-  rejectSession(sessionId: string): void {
-    for (const [id, item] of [...this.pending]) {
-      if (item.sessionId !== sessionId) continue
-      this.pending.delete(id)
-      item.resolve('denied')
-    }
-  }
-
-  /** GUI 被关掉时：所有悬着的审批一律拒（fail-closed） */
-  rejectAll(): void {
-    for (const [id, item] of [...this.pending]) {
-      this.pending.delete(id)
-      item.resolve('denied')
-    }
-  }
-}
-
-// ---------- 给 UI 用的一行摘要 ----------
-
-export function summarizeCall(name: string, args: Record<string, unknown>): string {
-  const pick = (k: string): string | undefined => (typeof args[k] === 'string' ? (args[k] as string) : undefined)
-  const one = (s: string): string => (s.length > 100 ? `${s.slice(0, 100)}…` : s)
-  switch (name) {
-    case 'read':
-    case 'write':
-    case 'edit':
-      return one(pick('path') ?? '')
-    case 'glob':
-      return one(pick('pattern') ?? '')
-    case 'grep':
-      return one([pick('pattern'), pick('path') ? `in ${pick('path')}` : ''].filter(Boolean).join(' '))
-    case 'shell':
-      return one(pick('command') ?? '')
-    case 'todo_write':
-      return 'todo'
-    default:
-      return one(JSON.stringify(args))
-  }
-}
+const { send, flushDeltas } = createHostEmitter()
 
 // ---------- 主流程 ----------
 
 async function main(): Promise<void> {
-  const opts = parseArgs(process.argv.slice(2))
+  const opts = parseHostArgs(process.argv.slice(2))
   const saved = await loadSettings(opts.dataDir)
   // 性能日志：界面进程通过 PL_PERF* 把档位与 run 带下来（「双击 → 窗口 → 一轮回答」是同一条时间轴），
   // 命令行直接跑时按 config.json。写不出来一律静默降级，不影响主流程。
@@ -486,7 +251,7 @@ async function main(): Promise<void> {
     }
   }
 
-  const approver = new HostApprover()
+  const approver = new HostApprover(send)
 
   const meta = (): { cwd: string; model: string; baseURL: string; mode: string; version: string } => ({
     cwd: opts.root,
@@ -861,48 +626,10 @@ async function main(): Promise<void> {
     return `当前工作目录已有的记忆（${items.length} 条）：\n${body}${more}`
   }
 
-  /** 已启用技能的使用要点进 runtimeContext（启停变化才更新快照，不碰 system 前缀） */
-  const formatSkillsContext = (): string => {
-    const lines: string[] = []
-    for (const def of SKILL_DEFS) {
-      const st = skillStates?.[def.id]
-      if (!st?.enabled) continue
-      const cfg = st.config
-      if (def.id === 'archery') {
-        lines.push(
-          `- archery：Archery 只读数据库查询已启用（地址 ${cfg.url || 'http://10.1.10.129'}）。` +
-            '环境分工：线上/生产库用 archery，开发/测试库用 dbx——不要混用。不要用 shell 直连数据库；查陌生表先 desc 看注释再写 SQL；写操作走网页工单，不要尝试绕过。',
-        )
-      } else if (def.id === 'dbx-mcp') {
-        lines.push(
-          '- dbx：DBX MCP 数据库连接已启用。环境分工：开发/测试库用 dbx，线上/生产库用 archery——不要混用。先 connections 确认连接名（eo-mysql-dev/eo-mysql-test 等），查陌生表先 describe；默认只读，写操作先征得用户同意再带 allowMutating=true；生产连接默认不碰。',
-        )
-      } else if (def.id === 'eo-deploy') {
-        lines.push(
-          `- eo：EO 部署工具已启用（Jenkins ${cfg.jenkinsUrl || 'http://10.1.10.141:8080/'}）。` +
-            '能效后端打包/发版/合并用它；先 list/branches 探路；build/deploy/redeploy/merge 逐条征得用户同意后带 allowMutating=true；prod 单独确认。',
-        )
-      } else if (def.id === 'devops') {
-        lines.push(
-          `- devops：DevOps（Redmine）问题管理已启用（地址 ${cfg.url || 'http://devops.lab.everhomes.com'}）。` +
-            '查/流转公司 DevOps 问题用它；mine 查指派给我的问题，改状态前先 statuses 看可选状态；update/comment 逐条征得用户同意后带 allowMutating=true。',
-        )
-      } else if (def.id === 'server-ops') {
-        lines.push(
-          `- server-ops：开发/测试服务器 SSH 查看已启用（开发 ${cfg.devHost || '10.1.10.125'} / 测试 ${cfg.testHost || '10.1.10.147'}，账号 ${cfg.username || 'everhomes'}）。` +
-            '看后端服务状态/日志：开发/测试用 server-ops（env=dev/test），线上生产用 jumpserver 堡垒机——不要直连生产。修改类命令先征得用户同意再带 allowMutating=true。',
-        )
-      } else if (def.id === 'jumpserver') {
-        lines.push(
-          `- jumpserver：JumpServer 堡垒机已启用（地址 ${cfg.url || 'http://js.everhomes.com'}，默认 koko 通道）。` +
-            '在服务器上跑命令用它，不要用 shell 直接 ssh；先 assets 找 id 再 run；修改/删除类命令逐条征得用户同意后带 allowMutating=true。',
-        )
-      }
-    }
-    return lines.length ? `已启用的技能插件：\n${lines.join('\n')}` : ''
-  }
+  /** 已启用技能的使用要点进 runtimeContext（声明式定义见 core/skills.ts） */
+  const skillsContext = (): string => formatSkillsContext(skillStates)
 
-  const asker = new HostAsker()
+  const asker = new HostAsker(send)
 
   /**
    * 供应商列表的运行时视图与当前默认供应商 id（启动值来自 config.json）。
@@ -1001,7 +728,7 @@ async function main(): Promise<void> {
       verify: opts.noVerify ? null : opts.verify === '' ? undefined : { label: opts.verify },
       systemPrompt: MEMORY_RULE_PROMPT,
       runtimeContext: async () =>
-        [formatMemoryContext(await curMemory.all()), formatSkillsContext(), mcpManager.describeForContext()].filter(Boolean).join('\n\n'),
+        [formatMemoryContext(await curMemory.all()), skillsContext(), mcpManager.describeForContext()].filter(Boolean).join('\n\n'),
       ask: (req) => asker.ask(req, sid),
       signal: overrides?.signal,
       // 关掉看图时，截图只给路径、不读 base64
@@ -1218,8 +945,9 @@ async function main(): Promise<void> {
     const execPromise = (async (): Promise<void> => {
       const turnRenderer = createRunRenderer(run)
       const eff = sessionLlmConfig(targetSession)
-      const isCodexCli = resolveApiStyle(eff.baseURL, eff.provider?.api) === 'codex-cli'
-      const turnAgent = isCodexCli
+      const apiStyle = resolveApiStyle(eff.baseURL, eff.provider?.api)
+      const externalRunner = findTurnRunner(apiStyle)
+      const turnAgent = externalRunner
         ? null
         : await buildAgent(targetSession, {
             memory: turnMemory,
@@ -1231,8 +959,8 @@ async function main(): Promise<void> {
       if (turnAgent) run.agent = turnAgent
       try {
         const prepared = await prepare(text, paths, targetSession)
-        const r = isCodexCli
-          ? await runCodexTurn(
+        const r = externalRunner
+          ? await externalRunner.runTurn(
               {
                 dataDir: opts.dataDir,
                 cwd: sessRoot,
@@ -1426,200 +1154,15 @@ async function main(): Promise<void> {
         break
       }
       case 'list-models': {
-        const parseApi = (v: unknown): ApiStyle | undefined =>
-          v === 'openai' || v === 'openai-responses' || v === 'anthropic' || v === 'codex-cli' ? v : undefined
-        const clampTimeout = (v: unknown, fallback: number): number => {
-          const n = Number(v)
-          if (!Number.isFinite(n) || n <= 0) return fallback
-          return Math.min(30_000, Math.max(2_000, Math.round(n)))
-        }
-        const fetchModelsFrom = async (
-          baseURL: string,
-          apiKey: string,
-          api: ApiStyle | undefined,
-          timeoutMs: number,
-        ): Promise<{ items: string[]; error?: string; timedOut?: boolean }> => {
-          const clean = baseURL.trim().replace(/\/+$/, '')
-          const style = resolveApiStyle(clean, api)
-          if (style === 'codex-cli' && /^codex:\/\//i.test(clean)) {
-            return { items: await readLocalCodexModels() }
-          }
-          try {
-            const parsed = new URL(clean)
-            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-              return { items: [], error: '端点地址必须以 http:// 或 https:// 开头' }
-            }
-          } catch {
-            return { items: [], error: '端点地址格式无效，请检查后再试' }
-          }
-          const cleanModelsBase = style === 'openai-responses' ? clean.replace(/\/responses$/i, '') : clean
-          const endpoint =
-            style === 'anthropic'
-              ? /\/v\d+$/i.test(clean)
-                ? `${clean}/models`
-                : `${clean}/v1/models`
-              : `${cleanModelsBase}/models`
-          const headers: Record<string, string> =
-            style === 'anthropic'
-              ? { 'anthropic-version': '2023-06-01', ...(apiKey ? { 'x-api-key': apiKey } : {}) }
-              : apiKey
-                ? { authorization: `Bearer ${apiKey}` }
-                : {}
-
-          const secs = Math.max(1, Math.round(timeoutMs / 1000))
-          const timeoutMsg = `获取模型超时（${secs} 秒），请检查端点地址或网络，也可直接手动添加模型`
-          const controller = new AbortController()
-          let timer: ReturnType<typeof setTimeout> | undefined
-          let timedOut = false
-          const timeoutPromise = new Promise<{ items: string[]; error: string; timedOut: true }>((resolve) => {
-            timer = setTimeout(() => {
-              timedOut = true
-              controller.abort()
-              resolve({ items: [], error: timeoutMsg, timedOut: true })
-            }, timeoutMs)
-            timer.unref?.()
-          })
-
-          const work = async (): Promise<{ items: string[]; error?: string; timedOut?: boolean }> => {
-            try {
-              const r = await fetch(endpoint, { headers, signal: controller.signal })
-              const body = (await r.json().catch(() => ({}))) as {
-                data?: Array<{ id?: string }>
-                error?: { message?: string }
-                message?: string
-              }
-              if (!r.ok) {
-                if (style === 'anthropic' && (r.status === 404 || /not support/i.test(String(body.message ?? body.error?.message ?? '')))) {
-                  // 阿里云百炼 / MAAS 等网关的 /apps/anthropic 不提供 /v1/models，但同域名 /compatible-mode/v1/models 可拉取
-                  // 与主请求共享同一个 controller，总时长严格受 timeoutMs 约束
-                  try {
-                    const origin = new URL(clean).origin
-                    for (const fb of [`${origin}/compatible-mode/v1/models`, `${origin}/v1/models`]) {
-                      if (fb === endpoint || controller.signal.aborted) continue
-                      const r2 = await fetch(fb, {
-                        headers: apiKey ? { authorization: `Bearer ${apiKey}`, 'x-api-key': apiKey } : {},
-                        signal: controller.signal,
-                      })
-                      if (!r2.ok) continue
-                      const b2 = (await r2.json().catch(() => ({}))) as { data?: Array<{ id?: string }> }
-                      const items2 = (b2.data ?? []).map((m) => String(m.id ?? '')).filter(Boolean).sort()
-                      if (items2.length) return { items: items2 }
-                    }
-                  } catch {
-                    if (timedOut || controller.signal.aborted) return { items: [], error: timeoutMsg, timedOut: true }
-                    /* 回退失败则给出清晰提示 */
-                  }
-                  if (timedOut || controller.signal.aborted) return { items: [], error: timeoutMsg, timedOut: true }
-                  return { items: [], error: '该 Anthropic 端点不支持自动拉取模型列表，请直接在下方手动添加模型名' }
-                }
-                const msg = body.error?.message ?? body.message ?? '端点没有返回模型列表'
-                return { items: [], error: `HTTP ${r.status}：${msg}` }
-              }
-              return { items: (body.data ?? []).map((m) => String(m.id ?? '')).filter(Boolean).sort() }
-            } catch (e) {
-              const err = e as Error
-              if (timedOut || controller.signal.aborted || err.name === 'TimeoutError' || err.name === 'AbortError') {
-                return { items: [], error: timeoutMsg, timedOut: true }
-              }
-              return { items: [], error: err.message || '网络请求失败' }
-            }
-          }
-
-          try {
-            return await Promise.race([work(), timeoutPromise])
-          } finally {
-            if (timer) clearTimeout(timer)
-          }
-        }
-
-        /**
-         * all=true：对话框底部的模型菜单要一次看到「所有供应商 × 各自的模型」，所以并发拉每一家的 /models。
-         * 一家失败（没 Key / 404 / 超时）只记在那家名下，不影响别家——菜单该照常能用；
-         * 拉不到时退回那家缓存过的列表（或当前 model），至少不空着。
-         * 注意：不阻塞主 stdin 循环，避免拉模型超时期间卡住其它交互命令。
-         */
-        if (cmd.all) {
-          const allTimeoutMs = clampTimeout(cmd.timeoutMs, 8_000)
-          const targets = providerList.filter((p) => p.baseURL)
-          void (async () => {
-            const rows: Array<{ id: string; name: string; items: string[]; error?: string }> = []
-            await Promise.all(
-              targets.map(async (p) => {
-                const row: { id: string; name: string; items: string[]; error?: string } = {
-                  id: p.id,
-                  name: p.name || p.baseURL,
-                  items: [],
-                }
-                try {
-                  const res = await fetchModelsFrom(p.baseURL, p.apiKey, p.api, allTimeoutMs)
-                  if (res.error) {
-                    row.error = res.error
-                  } else if (res.items.length) {
-                    p.models = res.items
-                    row.items = modelsOf(p)
-                  }
-                } catch (e) {
-                  row.error = (e as Error).message
-                }
-                if (!row.items.length) row.items = modelsOf(p)
-                rows.push(row)
-              }),
-            )
-            // 按 providerList 的原顺序排（不能按并发完成的先后）：不然搜索框里的分组顺序每次打开都在跳
-            rows.sort((a, b) => providerList.findIndex((p) => p.id === a.id) - providerList.findIndex((p) => p.id === b.id))
-            if (rows.some((r) => !r.error && r.items.length)) {
-              await saveSettings(opts.dataDir, { providers: providerList }).catch(() => {})
-            }
-            send({
-              type: 'models',
-              items: rows.flatMap((r) => r.items),
-              byProvider: rows,
-              providers: providerList.map(publicProvider),
-              activeProvider: activeId,
-            })
-          })()
-          break
-        }
-        // providerId 给了就按「那一家」的端点/Key 拉（设置面板里可能正在看别家，还没保存）
-        const requestId = typeof cmd.requestId === 'number' ? cmd.requestId : null
-        const timeoutMs = clampTimeout(cmd.timeoutMs, 10_000)
-        const wantProvider = String(cmd.providerId ?? '').trim()
-        const fromList = wantProvider ? providerList.find((p) => p.id === wantProvider) : undefined
-        const explicitUrl = String(cmd.baseURL ?? '').trim()
-        const baseURL = explicitUrl || fromList?.baseURL || opts.baseURL
-        const explicitKey = String(cmd.apiKey ?? '').trim()
-        const apiKey = explicitKey || (fromList ? fromList.apiKey : explicitUrl ? '' : opts.apiKey)
-        const api = parseApi(cmd.api) ?? fromList?.api
-        const ownerId = wantProvider ? (fromList?.id ?? wantProvider) : null
-        // 没 Key 也照拉，且异步执行不阻塞主 stdin 循环
-        void (async () => {
-          const res = await fetchModelsFrom(baseURL, apiKey, api, timeoutMs)
-          if (res.error) {
-            if (requestId !== null) {
-              send({
-                type: 'models',
-                requestId,
-                items: [],
-                error: res.error,
-                timedOut: Boolean(res.timedOut),
-                providerId: ownerId,
-                providers: providerList.map(publicProvider),
-                activeProvider: activeId,
-              })
-            } else {
-              send({ type: 'error', message: `拉取失败：${res.error}` })
-            }
-            return
-          }
-          send({
-            type: 'models',
-            ...(requestId !== null ? { requestId } : {}),
-            items: res.items,
-            providerId: ownerId,
-            providers: providerList.map(publicProvider),
-            activeProvider: activeId,
-          })
-        })()
+        handleListModels(cmd, {
+          dataDir: opts.dataDir,
+          defaultBaseURL: opts.baseURL,
+          defaultApiKey: opts.apiKey,
+          providerList,
+          activeId,
+          publicProvider,
+          send,
+        })
         break
       }
       case 'approve': {
@@ -2286,76 +1829,7 @@ async function main(): Promise<void> {
         break
       }
       case 'list-dirs': {
-        // 暗色目录选择器弹框用：列给定目录的子文件夹 + 盘符/快捷入口，不依赖系统原生白框
-        const reqId = cmd.requestId ?? null
-        const rawDir = typeof cmd.dir === 'string' && cmd.dir.trim() ? cmd.dir.trim() : opts.root
-        const target = resolve(rawDir)
-        const drives: string[] = []
-        if (process.platform === 'win32') {
-          for (let c = 65; c <= 90; c++) {
-            const root = `${String.fromCharCode(c)}:\\`
-            try {
-              if (existsSync(root)) drives.push(root)
-            } catch {
-              /* 忽略不可访问盘符 */
-            }
-          }
-        } else {
-          drives.push('/')
-        }
-        const home = homedir()
-        const candShortcuts: Array<{ label: string; path: string }> = [
-          { label: '用户目录', path: home },
-          { label: '桌面', path: join(home, 'Desktop') },
-          { label: '文档', path: join(home, 'Documents') },
-          { label: '下载', path: join(home, 'Downloads') },
-        ]
-        const shortcuts = candShortcuts.filter((x) => {
-          try {
-            return existsSync(x.path)
-          } catch {
-            return false
-          }
-        })
-        try {
-          const st = await stat(target)
-          if (!st.isDirectory()) {
-            send({ type: 'dirs-listed', requestId: reqId, path: target, parent: dirname(target), drives, shortcuts, dirs: [], error: '该路径不是文件夹' })
-            break
-          }
-          const entries = await readdir(target, { withFileTypes: true })
-          const dirs = entries
-            .filter((e) => e.isDirectory())
-            .map((e) => ({ name: e.name, path: join(target, e.name) }))
-            .sort((a, b) => {
-              const aDot = a.name.startsWith('.') ? 1 : 0
-              const bDot = b.name.startsWith('.') ? 1 : 0
-              if (aDot !== bDot) return aDot - bDot
-              return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
-            })
-          const p = dirname(target)
-          send({
-            type: 'dirs-listed',
-            requestId: reqId,
-            path: target,
-            parent: p === target ? null : p,
-            drives,
-            shortcuts,
-            dirs,
-          })
-        } catch (e) {
-          const p = dirname(target)
-          send({
-            type: 'dirs-listed',
-            requestId: reqId,
-            path: target,
-            parent: p === target ? null : p,
-            drives,
-            shortcuts,
-            dirs: [],
-            error: `无法读取目录：${(e as Error).message}`,
-          })
-        }
+        await handleListDirs(cmd, opts.root, send)
         break
       }
       case 'query-usage': {
@@ -2379,190 +1853,12 @@ async function main(): Promise<void> {
       case 'git-refresh':
       case 'git-switch':
       case 'git-pull': {
-        const action = String(cmd.cmd)
-        const targetRoot = opts.root
-        const replyBase = { type: 'git-branches', action, cwd: targetRoot, requestId: cmd.requestId ?? null }
-        const sameCwd = (a: string, b: string): boolean => {
-          if (!a) return true
-          const ra = resolve(a)
-          const rb = resolve(b)
-          return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb
-        }
-        if (typeof cmd.cwd === 'string' && cmd.cwd.trim() && !sameCwd(cmd.cwd, targetRoot)) {
-          send({ ...replyBase, error: '工作目录已改变，请重新打开分支列表' })
-          break
-        }
-        const execFileAsync = promisify(execFile)
-        const runGit = async (args: string[], timeout = 6_000): Promise<{ stdout: string; stderr: string }> => {
-          const r = await execFileAsync('git', args, {
-            cwd: targetRoot,
-            timeout,
-            windowsHide: true,
-            env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
-          })
-          return { stdout: String(r.stdout ?? '').trim(), stderr: String(r.stderr ?? '').trim() }
-        }
-        const formatGitErr = (e: unknown): string => {
-          const err = e as Error & { stderr?: string; killed?: boolean; code?: string | number }
-          const raw = (err?.stderr || err?.message || String(e)).trim()
-          if (err?.killed || /timed out|ETIMEDOUT/i.test(raw)) {
-            return 'Git 操作超时，请检查网络连接或远程仓库状态'
-          }
-          if (/Your local changes to the following files would be overwritten/i.test(raw)) {
-            const files = raw
-              .split(/\r?\n/)
-              .filter((l) => /^\t/.test(l))
-              .map((l) => l.trim())
-            const shown = files.slice(0, 6).join('、')
-            const more = files.length > 6 ? ` 等 ${files.length} 个文件` : ''
-            return `工作区有未提交的本地改动，切换/拉取会覆盖${shown ? `：${shown}${more}` : '部分文件'}。请先提交或暂存（git stash）后再试。`
-          }
-          if (/untracked working tree files would be overwritten/i.test(raw)) {
-            return '工作区存在未跟踪文件，切换/拉取会被覆盖。请先清理、移动或暂存后再试。'
-          }
-          if (/no tracking information|no upstream branch/i.test(raw)) {
-            return '当前分支未关联远程上游分支，请先绑定上游或指定远程分支拉取。'
-          }
-          if (/Could not resolve host|unable to access|Failed to connect|Connection refused/i.test(raw)) {
-            return '无法连接远程仓库，请检查网络、代理或仓库鉴权配置。'
-          }
-          if (/Permission denied \(publickey\)|Authentication failed/i.test(raw)) {
-            return '远程仓库鉴权失败，请检查 SSH 密钥或 Git 凭据配置。'
-          }
-          if (/CONFLICT|Merge conflict|Automatic merge failed/i.test(raw)) {
-            return '拉取时发生合并冲突，请先在工作区解决冲突后再继续。'
-          }
-          if (/not a git repository/i.test(raw)) {
-            return '当前目录不是 Git 仓库'
-          }
-          const cleaned = raw
-            .replace(/^Command failed:\s*git[^\r\n]*\r?\n?/i, '')
-            .replace(/^(?:error|fatal):\s*/gim, '')
-            .trim()
-          return cleaned.slice(0, 320) || 'Git 命令执行失败'
-        }
-        const readRepoState = async () => {
-          const localRaw = (await runGit(['for-each-ref', '--sort=-committerdate', '--format=%(refname:lstrip=2)', 'refs/heads/'])).stdout
-          const branches = localRaw ? localRaw.split(/\r?\n/).filter(Boolean) : []
-          const remoteRaw = await runGit(['for-each-ref', '--sort=-committerdate', '--format=%(refname:lstrip=2)', 'refs/remotes/'])
-            .then((r) => r.stdout)
-            .catch(() => '')
-          const localSet = new Set(branches)
-          const remoteBranches = remoteRaw
-            ? remoteRaw
-                .split(/\r?\n/)
-                .map((x) => x.trim())
-                .filter((x) => {
-                  if (!x || x.endsWith('/HEAD') || !x.includes('/')) return false
-                  const short = x.slice(x.indexOf('/') + 1)
-                  return Boolean(short) && !localSet.has(short)
-                })
-                .slice(0, 80)
-            : []
-          const current = await runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'])
-            .then((r) => r.stdout)
-            .catch(() => '')
-          const detached = current
-            ? ''
-            : await runGit(['rev-parse', '--short', 'HEAD'])
-                .then((r) => r.stdout)
-                .catch(() => '')
-          const upstream = current
-            ? await runGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
-                .then((r) => r.stdout)
-                .catch(() => '')
-            : ''
-          let ahead = 0
-          let behind = 0
-          if (upstream) {
-            const counts = await runGit(['rev-list', '--left-right', '--count', 'HEAD...@{u}'])
-              .then((r) => r.stdout)
-              .catch(() => '')
-            const parts = counts.split(/\s+/)
-            if (parts.length >= 2) {
-              ahead = Number(parts[0]) || 0
-              behind = Number(parts[1]) || 0
-            }
-          }
-          const statusOut = await runGit(['status', '--porcelain'])
-            .then((r) => r.stdout)
-            .catch(() => '')
-          const dirtyCount = statusOut ? statusOut.split(/\r?\n/).filter(Boolean).length : 0
-          return { current, detached, branches, remoteBranches, upstream, ahead, behind, dirtyCount }
-        }
-
-        // 异步执行，绝不阻塞主 stdin 循环（尤其是 fetch / pull 网络请求）
-        void (async () => {
-          try {
-            let notice = ''
-            let warning = ''
-            if (action === 'git-refresh') {
-              const hasRemote = await runGit(['remote'])
-                .then((r) => Boolean(r.stdout.trim()))
-                .catch(() => false)
-              if (hasRemote) {
-                try {
-                  await runGit(['fetch', '--prune', '--quiet'], 15_000)
-                  notice = '已同步远端分支与状态'
-                } catch (fe) {
-                  warning = `远端同步失败，已刷新本地状态（${formatGitErr(fe)}）`
-                }
-              } else {
-                notice = '已刷新本地分支状态'
-              }
-            } else if (action === 'git-switch') {
-              if (policy.mode === 'read-only') throw new Error('只读模式下不允许切换分支')
-              if (activeRuns.size > 0) throw new Error('有任务正在运行，请等待当前轮次结束后再切换分支')
-              const want = typeof cmd.branch === 'string' ? cmd.branch.trim() : ''
-              if (!want) throw new Error('未指定目标分支')
-              const isRemote = cmd.remote === true
-              if (isRemote) {
-                const remoteList = (await runGit(['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/remotes/'])).stdout
-                  .split(/\r?\n/)
-                  .filter(Boolean)
-                if (!remoteList.includes(want)) throw new Error(`远程分支不存在：${want}`)
-                await runGit(['switch', '--track', '--', want], 15_000)
-                notice = `已检出并切换到 ${want.slice(want.indexOf('/') + 1)}`
-              } else {
-                const localList = (await runGit(['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads/'])).stdout
-                  .split(/\r?\n/)
-                  .filter(Boolean)
-                if (!localList.includes(want)) throw new Error(`本地分支不存在：${want}`)
-                await runGit(['switch', '--no-guess', '--', want], 15_000)
-                notice = `已切换到分支 ${want}`
-              }
-            } else if (action === 'git-pull') {
-              if (policy.mode === 'read-only') throw new Error('只读模式下不允许拉取代码')
-              if (activeRuns.size > 0) throw new Error('有任务正在运行，请等待当前轮次结束后再拉取')
-              const curBranch = await runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'])
-                .then((r) => r.stdout)
-                .catch(() => '')
-              if (!curBranch) throw new Error('当前处于游离 HEAD 状态，请先切换到具体分支后再拉取')
-              const pulled = await runGit(['pull'], 30_000)
-              const combined = `${pulled.stdout}\n${pulled.stderr}`.trim()
-              if (/Already up to date/i.test(combined)) {
-                notice = `${curBranch} 已是最新，无需更新`
-              } else {
-                const summaryLine = combined
-                  .split(/\r?\n/)
-                  .map((l) => l.trim())
-                  .filter(Boolean)
-                  .slice(-1)[0]
-                notice = summaryLine ? `拉取成功：${summaryLine.slice(0, 120)}` : `分支 ${curBranch} 拉取完成`
-              }
-            }
-
-            const repo = await readRepoState()
-            send({
-              ...replyBase,
-              ...repo,
-              ...(notice ? { notice } : {}),
-              ...(warning ? { warning } : {}),
-            })
-          } catch (e) {
-            send({ ...replyBase, error: formatGitErr(e) })
-          }
-        })()
+        handleGitCommand(cmd, {
+          root: opts.root,
+          mode: policy.mode,
+          hasActiveRuns: activeRuns.size > 0,
+          send,
+        })
         break
       }
       case 'cwd': {

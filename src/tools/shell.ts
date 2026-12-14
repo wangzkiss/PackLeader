@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { basename, delimiter, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { killProcessTree } from '../core/proc.ts'
 import type { Tool } from '../core/tools.ts'
 import { needString, optNumber } from '../core/tools.ts'
 
@@ -165,23 +166,11 @@ export function runShell(
     // 孙进程（node、python、构建工具）还活着并握着 stdout 管道，close 事件就一直不来——
     // runShell 的 promise 永远不 resolve，界面上就是「点了停止还在跑」。所以按整棵树杀。
     const killTree = () => {
-      if (isWin && child.pid) {
-        try {
-          const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-            windowsHide: true,
-            stdio: 'ignore',
-          })
-          killer.on('error', () => undefined)
-          killer.unref?.()
-        } catch {
-          child.kill()
-        }
-      } else {
-        child.kill()
-      }
-      setTimeout(() => child.kill('SIGKILL'), 2000).unref?.()
-      // 兜底：树没杀干净（或句柄还没释放）也不能让调用方无限等
-      setTimeout(() => finish(-1), 4000).unref?.()
+      killProcessTree(child, {
+        sigkillAfterMs: 2000,
+        onFallback: () => finish(-1),
+        fallbackMs: 4000,
+      })
     }
 
     // 超时与取消要分开记：日志里出现过 992ms 就报「超时被终止」的，实际是点了停止——

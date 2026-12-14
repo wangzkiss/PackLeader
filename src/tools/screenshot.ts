@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { extname, isAbsolute, join, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { killProcessTree } from '../core/proc.ts'
 import type { Tool } from '../core/tools.ts'
 import { needString, optNumber, optString } from '../core/tools.ts'
 import type { ImageRef } from '../core/types.ts'
@@ -107,12 +108,7 @@ function runPsFile(scriptPath: string, timeoutMs: number, signal?: AbortSignal):
       resolveP({ stdout, stderr, code, ms: Date.now() - started })
     }
     const onAbort = (): void => {
-      try {
-        if (child.pid) spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
-        else child.kill()
-      } catch {
-        child.kill()
-      }
+      killProcessTree(child)
       stderr += '\n[已取消]'
       finish(-1)
     }

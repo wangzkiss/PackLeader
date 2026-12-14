@@ -227,7 +227,7 @@ dist\PackLeader-Setup-0.1.0.exe --uninstall /S   # 静默卸载（默认保留 ~
 |---|---|
 | `pl "任务"` | 单次执行任务，完成后退出 |
 | `pl` | 交互模式（支持 `/help` `/compact` `/cost` `/mode` `/model` `/undo` `/sessions` `/exit`） |
-| `pl gui [--tray] [--dev] [--ps]` | 打开桌面窗口（`--tray` 仅进托盘，`--dev` 开 DevTools，`--ps` 回退旧 WPF 界面） |
+| `pl gui [--tray] [--dev]` | 打开桌面窗口（`--tray` 仅进托盘，`--dev` 开 DevTools） |
 | `pl doctor` | 环境与模型端点自检 |
 | `pl audit [-n N] [--tool X] [--session <id>] [--cost] [--json]` | 查看审计记录与用量成本（`pl audit rebuild` 可从 JSONL 重建） |
 | `pl undo [--turn N] [--session <id>] [--force]` | 按轮次撤销文件改动 |

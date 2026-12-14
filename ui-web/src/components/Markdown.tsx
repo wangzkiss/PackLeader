@@ -1,6 +1,7 @@
-import { isValidElement, useState } from 'react'
+import { isValidElement, memo, useDeferredValue, useState } from 'react'
 import type { ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
+import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
 function CodeBlock({ children }: { children?: ReactNode }) {
@@ -33,22 +34,28 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   )
 }
 
-export function Markdown({ text }: { text: string }) {
+/** 提到模块顶层常量，避免每次父组件重渲染时重建数组/对象引用导致整棵 Markdown AST 重解析 */
+const REMARK_PLUGINS = [remarkGfm]
+const MD_COMPONENTS: Components = {
+  a: ({ href, children }) => (
+    <a href={href} target="_blank" rel="noreferrer">
+      {children}
+    </a>
+  ),
+  pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+}
+
+function MarkdownView({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  // 流式输出时用 React 19 useDeferredValue 让出高优先级交互（滚动/输入/点击），完成后立即渲染最终文本
+  const deferred = useDeferredValue(text)
+  const rendered = streaming ? deferred : text
   return (
     <div className="md">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          a: ({ href, children }) => (
-            <a href={href} target="_blank" rel="noreferrer">
-              {children}
-            </a>
-          ),
-          pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
-        }}
-      >
-        {text}
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MD_COMPONENTS}>
+        {rendered}
       </ReactMarkdown>
     </div>
   )
 }
+
+export const Markdown = memo(MarkdownView)

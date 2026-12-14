@@ -17,10 +17,10 @@ process.on('warning', (w) => {
 })
 
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { join, resolve } from 'node:path'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { createInterface } from 'node:readline/promises'
 import { ApprovalBroker } from './core/approval.ts'
 import { Checkpoints } from './core/checkpoint.ts'
@@ -31,7 +31,7 @@ import { llmTimeoutsOf, loadSettingsSync, providersOf, reasoningFrom, reasoningE
 import { registerSkillSecrets } from './core/skills.ts'
 import { PERF_MODES } from './core/settings.ts'
 import type { PerfMode } from './core/settings.ts'
-import { PerfLog, newRunId, resolveLogsDir, perfDir } from './core/perf.ts'
+import { newRunId, resolveLogsDir, perfDir } from './core/perf.ts'
 import { analyze, loadPerfRecords, renderPerfReport } from './core/perfreport.ts'
 import type { Mode } from './core/types.ts'
 import { OpenAiClient } from './llm/openai.ts'
@@ -44,7 +44,7 @@ import { CliRenderer, bold, cyan, dim, gray, green, red, yellow } from './tui/re
 import { APP_VERSION } from './core/version.ts'
 const VERSION = APP_VERSION
 const BOOL_FLAGS = new Set([
-  'yes', 'deny', 'json', 'continue', 'no-color', 'force', 'cost', 'help', 'version', 'show-reasoning', 'repl', 'tray', 'ps', 'dev',
+  'yes', 'deny', 'json', 'continue', 'no-color', 'force', 'cost', 'help', 'version', 'show-reasoning', 'repl', 'tray', 'dev',
 ])
 
 interface Parsed {
@@ -181,7 +181,6 @@ ${bold('用法')}
   pl doctor                  自检（node / shell / 数据目录 / 端点 / 模型）
   pl gui                     打开桌面窗口（里面可以填端点/Key；关窗收进托盘，右键托盘退出）
   pl gui --tray              只进托盘，不弹窗口（开机自启用它）
-  pl gui --ps                强制用旧 PowerShell 界面（新壳出问题时）
   pl perf [--runs N]         启动 / 卡顿 / 慢工具的性能报告（默认看最近 3 次启动）
 
 ${bold('选项')}
@@ -214,7 +213,7 @@ ${dim('配置文件：<数据目录>/config.json（界面里填的端点/Key 存
 `)
 }
 
-/** 桌面窗口：默认用 WebView2 + React 新壳，--ps 或新壳未构建时回退旧 WPF/PowerShell 界面 */
+/** 桌面窗口：启动 WebView2 + React 桌面壳（PackLeaderDesk.exe） */
 async function cmdGui(cfg: Config, flags: Record<string, string | boolean>): Promise<void> {
   const repoRoot = join(import.meta.dirname, '..')
 
@@ -223,91 +222,35 @@ async function cmdGui(cfg: Config, flags: Record<string, string | boolean>): Pro
   if (!process.env.PL_PERF_RUN) process.env.PL_PERF_RUN = newRunId()
   if (!process.env.PL_PERF_T0) process.env.PL_PERF_T0 = String(Date.now())
 
-  // 新壳：WebView2 + React（build/out/PackLeaderDesk.exe 或安装目录下的 desk/）。
-  // 老 PowerShell 界面保留：--ps 强制用，或新壳没构建时自动回退。
   const deskCandidates = [
     join(repoRoot, 'desk', 'PackLeaderDesk.exe'),
     join(repoRoot, 'build', 'out', 'PackLeaderDesk.exe'),
   ]
-  const desk = flags.ps === true ? undefined : deskCandidates.find((p) => existsSync(p))
-  if (desk) {
-    const args = ['--root', repoRoot, '--cwd', cfg.root, '--data-dir', cfg.dataDir]
-    if (typeof flags.resume === 'string') args.push('--resume', flags.resume)
-    if (flags.tray) args.push('--tray')
-    if (flags.dev) args.push('--dev')
-    const child = spawn(desk, args, {
-      env: {
-        ...process.env,
-        PL_NODE: process.execPath,
-        PL_PERF: cfg.perf,
-        PL_PERF_RUN: process.env.PL_PERF_RUN ?? '',
-        PL_PERF_T0: process.env.PL_PERF_T0 ?? '',
-        PL_LOGS: cfg.logsDir,
-      },
-      stdio: 'inherit',
-      windowsHide: false,
-    })
-    process.stdout.write(`${dim('已打开窗口（WebView2）；旧界面用 pl gui --ps。')}\n`)
-    await new Promise<void>((r) => child.on('close', () => r()))
-    return
-  }
-
-  const ps1 = join(repoRoot, 'ui', 'PackLeader.ps1')
-  if (!existsSync(ps1)) {
-    process.stderr.write(`${red('找不到界面脚本')}：${ps1}\n`)
-    process.exitCode = 1
-    return
-  }
-  const ps = process.env.SystemRoot
-    ? join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    : 'powershell.exe'
-  if (!existsSync(ps)) {
-    process.stderr.write(`${red('找不到 Windows PowerShell')}：${ps}\n`)
+  const desk = deskCandidates.find((p) => existsSync(p))
+  if (!desk) {
+    process.stderr.write(`${red('找不到桌面壳')}：PackLeaderDesk.exe（请先运行 scripts/build-desk.ps1 构建）\n`)
     process.exitCode = 1
     return
   }
 
-  const perf = new PerfLog('node', { mode: cfg.perf })
-
-  // PowerShell 5.1 只把「带 BOM 的 UTF-8」当 UTF-8，否则中文全变乱码并破坏引号。
-  // 与其要求编辑器保存成 BOM，不如启动时生成一份带 BOM 的临时副本（源码编码再怎么变都不影响）。
-  const copyT0 = Date.now()
-  const text = (await readFile(ps1, 'utf8')).replace(/^\uFEFF+/, '')
-  const tempScript = join(tmpdir(), `packleader-ui-${process.pid}.ps1`)
-  await writeFile(tempScript, `\uFEFF${text}`, 'utf8')
-  perf.span('script-copy', Date.now() - copyT0, { bytes: text.length })
-
-  const spawnT0 = Date.now()
-  const child = spawn(ps, ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', tempScript], {
+  const args = ['--root', repoRoot, '--cwd', cfg.root, '--data-dir', cfg.dataDir]
+  if (typeof flags.resume === 'string') args.push('--resume', flags.resume)
+  if (flags.tray) args.push('--tray')
+  if (flags.dev) args.push('--dev')
+  const child = spawn(desk, args, {
     env: {
       ...process.env,
-      // 性能日得：界面进程写自己那份，档位与 run / t0 必须一致
+      PL_NODE: process.execPath,
       PL_PERF: cfg.perf,
       PL_PERF_RUN: process.env.PL_PERF_RUN ?? '',
       PL_PERF_T0: process.env.PL_PERF_T0 ?? '',
-      PL_GUI_ROOT: repoRoot,
-      PL_GUI_CWD: cfg.root,
-      PL_GUI_MODE: cfg.mode,
-      PL_GUI_DATA: cfg.dataDir,
-      // 日志目录一条路传下去：GUI 的 packleader-ui.log 与性能日志都写这里
       PL_LOGS: cfg.logsDir,
-      PL_GUI_BASE_URL: cfg.baseURL,
-      PL_GUI_API_KEY: cfg.apiKey,
-      PL_GUI_MODEL: cfg.model,
-      PL_GUI_SESSION: typeof flags.resume === 'string' ? flags.resume : '',
-      // 只进托盘不弹窗：开机自启的快捷方式带 --tray 就这么一路传下去
-      PL_GUI_TRAY: flags.tray ? '1' : '',
     },
     stdio: 'inherit',
-    // 从启动器 exe（无控制台进程）拉起时会新开一个黑窗，这里压掉
-    windowsHide: true,
+    windowsHide: false,
   })
-  perf.span('ps-spawn', Date.now() - spawnT0, { pid: child.pid ?? 0 })
-  process.stdout.write(`${dim('已打开窗口；关闭窗口后收进托盘，右键托盘图标可以退出。')}\n`)
+  process.stdout.write(`${dim('已打开窗口（WebView2）；关闭窗口后收进托盘，右键托盘图标可以退出。')}\n`)
   await new Promise<void>((r) => child.on('close', () => r()))
-  perf.span('ui-lifetime', Date.now() - spawnT0)
-  await perf.close()
-  await rm(tempScript, { force: true })
 }
 
 /**

@@ -42,7 +42,7 @@ function StageConclusion({ block }: { block: TextBlock }) {
           className="stage-md"
           style={clamped ? { maxHeight: `${STAGE_COLLAPSE_PX}px` } : undefined}
         >
-          <Markdown text={block.text} />
+          <Markdown text={block.text} streaming={block.streaming} />
         </div>
         {clamped && <div className="stage-fade" aria-hidden />}
         {!block.streaming && overflow && (
@@ -293,7 +293,7 @@ export function TurnTimelineFlow({
         if (block.isFinal) {
           return (
             <div key={block.id} className="final-conclusion">
-              <Markdown text={block.text} />
+              <Markdown text={block.text} streaming={block.streaming} />
             </div>
           )
         }

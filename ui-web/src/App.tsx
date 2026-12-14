@@ -172,6 +172,7 @@ export default function App() {
         void sendCmd({ cmd: 'cwd', dir: m.path })
       } else if (m.t === 'open-settings') {
         void sendCmd({ cmd: 'load-config' })
+        void sendCmd({ cmd: 'codex-status' })
         setSkillsOpen(false)
         setFolderOpen(false)
         setSettingsOpen(true)
@@ -406,6 +407,7 @@ export default function App() {
 
   const openSettings = useCallback(() => {
     void sendCmd({ cmd: 'load-config' })
+    void sendCmd({ cmd: 'codex-status' })
     setSettingsOpen(true)
   }, [])
 
@@ -1044,6 +1046,7 @@ export default function App() {
           configLoadedNonce={state.configLoadedNonce}
           configSavedNonce={state.configSavedNonce}
           lastConfigRequestId={state.lastConfigRequestId}
+          codexStatus={state.codexStatus}
           verify={state.verify}
           vision={state.vision}
           logsDir={state.logsDir}
@@ -1053,6 +1056,8 @@ export default function App() {
           onToggleVision={(nextVision) =>
             void sendCmd({ cmd: 'config-active', id: state.activeProvider, vision: nextVision, silent: true })
           }
+          onCheckCodex={() => void sendCmd({ cmd: 'codex-status' })}
+          onInstallCodex={() => void sendCmd({ cmd: 'codex-install' })}
           onSelect={(id) => void sendCmd({ cmd: 'provider-use', id })}
           onRemove={(id) => void sendCmd({ cmd: 'provider-remove', id })}
           onNeedModels={(req) =>

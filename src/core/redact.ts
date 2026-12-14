@@ -21,7 +21,7 @@ const PATTERNS: Array<[RegExp, string]> = [
   // 命令行开关形态：--password xxx / --token=xxx
   [/(--?(?:password|passwd|token|api-key|apikey)[ =])\S{4,}/gi, '$1***'],
   // 环境变量形态
-  [/\b((?:PL_API_KEY|DEEPSEEK_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY)=)\S+/g, '$1***'],
+  [/\b((?:PL_API_KEY|DEEPSEEK_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|PACKLEADER_CODEX_API_KEY)=)\S+/g, '$1***'],
 ]
 
 export class Redactor {

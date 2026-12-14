@@ -1,5 +1,6 @@
 import type {
   Approval,
+  CodexCliStatus,
   HostEvent,
   LiveStep,
   LiveTurn,
@@ -108,6 +109,7 @@ export interface State {
   configLoadedNonce: number
   configSavedNonce: number
   lastConfigRequestId: number | null
+  codexStatus: CodexCliStatus
   verify: string
   vision: boolean
   /** 思考等级：模型名右侧的档位选择器 */
@@ -184,6 +186,16 @@ export const initialState = (): State => ({
   configLoadedNonce: 0,
   configSavedNonce: 0,
   lastConfigRequestId: null,
+  codexStatus: {
+    checked: false,
+    installed: false,
+    version: '',
+    source: '',
+    path: '',
+    installing: false,
+    progress: '',
+    error: '',
+  },
   verify: '',
   vision: true,
   reasoning: 'auto',
@@ -829,6 +841,32 @@ const applyEvent = (s: State, e: HostEvent): State => {
         lastConfigRequestId: typeof e.requestId === 'number' ? e.requestId : s.lastConfigRequestId,
       }
       return e.silent === true ? updated : toast(updated, 'info', e.saved ? '设置已保存' : '设置已生效')
+    }
+    case 'codex-status': {
+      const installing = e.installing === undefined ? s.codexStatus.installing : Boolean(e.installing)
+      const installed = e.installed === undefined ? s.codexStatus.installed : Boolean(e.installed)
+      const version = e.version === undefined ? s.codexStatus.version : String(e.version ?? '')
+      const src = e.source === 'system' || e.source === 'managed' || e.source === '' ? e.source : s.codexStatus.source
+      const path = e.path === undefined ? s.codexStatus.path : String(e.path ?? '')
+      const progress = installing ? String(e.progress ?? s.codexStatus.progress) : ''
+      const error = installing ? '' : String(e.error ?? '')
+      const updated: State = {
+        ...next,
+        codexStatus: {
+          checked: true,
+          installed,
+          version,
+          source: src,
+          path,
+          installing,
+          progress,
+          error,
+        },
+      }
+      if (e.justInstalled === true) {
+        return toast(updated, 'info', `Codex CLI 安装完成（${version || '已就绪'}）`)
+      }
+      return updated
     }
     case 'skills': {
       const skills = (Array.isArray(e.skills) ? e.skills : s.skills) as SkillItem[]

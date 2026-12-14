@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ModelsFetchResult } from '../store'
-import type { Provider } from '../types'
+import type { CodexCliStatus, Provider } from '../types'
+
+export type ProviderApi = '' | 'openai' | 'anthropic' | 'codex-cli'
 
 export interface SettingsSave {
   mode: 'edit' | 'add'
   id: string
   name: string
   baseURL: string
-  api: '' | 'openai' | 'anthropic'
+  api: ProviderApi
   apiKey: string
   model: string
   models: string[]
@@ -24,7 +26,7 @@ export interface PullRequest {
   timeoutMs: number
   providerId: string
   baseURL: string
-  api?: '' | 'openai' | 'anthropic'
+  api?: ProviderApi
   apiKey: string
 }
 
@@ -38,6 +40,7 @@ interface Props {
   configLoadedNonce: number
   configSavedNonce: number
   lastConfigRequestId: number | null
+  codexStatus: CodexCliStatus
   verify: string
   vision: boolean
   logsDir: string
@@ -45,6 +48,8 @@ interface Props {
   nodeVersion?: string
   onSave: (payload: SettingsSave) => void
   onToggleVision: (vision: boolean) => void
+  onCheckCodex: () => void
+  onInstallCodex: () => void
   onSelect: (id: string) => void
   onRemove: (id: string) => void
   onNeedModels: (req: PullRequest) => void
@@ -105,6 +110,7 @@ export function SettingsPanel({
   configLoadedNonce,
   configSavedNonce,
   lastConfigRequestId,
+  codexStatus,
   verify,
   vision,
   logsDir,
@@ -112,6 +118,8 @@ export function SettingsPanel({
   nodeVersion,
   onSave,
   onToggleVision,
+  onCheckCodex,
+  onInstallCodex,
   onSelect,
   onRemove,
   onNeedModels,
@@ -132,7 +140,7 @@ export function SettingsPanel({
   const [selected, setSelected] = useState(activeProvider || providers[0]?.id || NEW_ID)
   const [name, setName] = useState('')
   const [baseURL, setBaseURL] = useState('')
-  const [api, setApi] = useState<'' | 'openai' | 'anthropic'>('')
+  const [api, setApi] = useState<ProviderApi>('')
   const [apiKey, setApiKey] = useState('')
   const [model, setModel] = useState('')
   const [mdRows, setMdRows] = useState<ModelDraftRow[]>(() =>
@@ -344,7 +352,7 @@ export function SettingsPanel({
     }
     setName(p.name ?? '')
     setBaseURL(p.baseURL ?? '')
-    setApi(p.api === 'openai' || p.api === 'anthropic' ? p.api : '')
+    setApi(p.api === 'openai' || p.api === 'anthropic' || p.api === 'codex-cli' ? p.api : '')
     setApiKey('')
     setModel(p.model ?? '')
     setMdRows(rowsFromProvider(p))
@@ -632,12 +640,17 @@ export function SettingsPanel({
     return { cls: 'saved', text: '✓ 已自动保存' }
   })()
 
+  const codexEffective =
+    api === 'codex-cli' ||
+    (!api && (/^codex:\/\//i.test(baseURL.trim()) || /\/codex(?:\/v\d+)?$/i.test(baseURL.trim().replace(/\/+$/, ''))))
+  const isCodexLocal = /^codex:\/\//i.test(baseURL.trim())
+
   return (
     <div className="settings-mask" onClick={handleClose}>
       <div className="settings" onClick={(e) => e.stopPropagation()}>
         <div className="settings-title">模型设置</div>
         <div className="settings-sub">
-          支持 OpenAI 与 Anthropic 兼容端点（端点不校验鉴权时 Key 可留空）。已有供应商修改后自动保存并立即生效；新增供应商请点击「保存此供应商」。
+          支持 OpenAI、Anthropic 及本机 Codex CLI（端点不校验鉴权时 Key 可留空）。已有供应商修改后自动保存并立即生效；新增供应商请点击「保存此供应商」。
         </div>
 
         <div className="settings-scroll">
@@ -700,7 +713,11 @@ export function SettingsPanel({
             <input
               className="settings-input mono"
               value={baseURL}
-              placeholder="https://api.deepseek.com/v1 或 https://.../apps/anthropic"
+              placeholder={
+                codexEffective
+                  ? 'https://.../codex 或 codex://local（复用本机 ~/.codex 配置）'
+                  : 'https://api.deepseek.com/v1 或 https://.../apps/anthropic'
+              }
               onChange={(e) => {
                 draftRef.current.baseURL = e.target.value
                 setBaseURL(e.target.value)
@@ -714,16 +731,97 @@ export function SettingsPanel({
               className="settings-input"
               value={api}
               onChange={(e) => {
-                const nextApi = e.target.value as '' | 'openai' | 'anthropic'
+                const nextApi = e.target.value as ProviderApi
                 draftRef.current.api = nextApi
                 setApi(nextApi)
+                if (nextApi === 'codex-cli') {
+                  if (!draftRef.current.baseURL.trim()) {
+                    draftRef.current.baseURL = 'codex://local'
+                    setBaseURL('codex://local')
+                  }
+                  if (!codexStatus.checked && !codexStatus.installing) onCheckCodex()
+                }
                 scheduleAutoSave(AUTOSAVE_DISCRETE_MS)
               }}
             >
-              <option value="">自动识别（地址含 /anthropic 自动走 Anthropic 协议）</option>
+              <option value="">自动识别（/anthropic 走 Anthropic，/codex 走本机 Codex CLI）</option>
               <option value="openai">OpenAI 兼容（/chat/completions）</option>
               <option value="anthropic">Anthropic 兼容（/v1/messages）</option>
+              <option value="codex-cli">Codex CLI（调用本机 codex）</option>
             </select>
+
+            {codexEffective && (
+              <div className="codex-card">
+                <div className="codex-card-head">
+                  <div className="codex-card-status">
+                    <span
+                      className={`codex-dot ${
+                        codexStatus.installing ? 'busy' : codexStatus.installed ? 'ok' : codexStatus.checked ? 'miss' : 'busy'
+                      }`}
+                    />
+                    <span className="codex-title">
+                      {codexStatus.installing
+                        ? '正在下载安装 Codex CLI…'
+                        : !codexStatus.checked
+                          ? '正在检测本机 Codex CLI…'
+                          : codexStatus.installed
+                            ? '本机 Codex CLI 已就绪'
+                            : '未检测到本机 Codex CLI'}
+                    </span>
+                    {codexStatus.installed && codexStatus.version && (
+                      <span className="codex-chip mono">{codexStatus.version}</span>
+                    )}
+                    {codexStatus.installed && codexStatus.source && (
+                      <span className="codex-chip">{codexStatus.source === 'managed' ? 'PackLeader 托管' : '系统已安装'}</span>
+                    )}
+                  </div>
+                  <div className="codex-card-actions">
+                    {!codexStatus.installing && (
+                      <button type="button" className="mc-btn" onClick={onCheckCodex} title="重新检测本机是否已安装 codex">
+                        重新检测
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={`provider-save-btn${!codexStatus.installed ? ' primary' : ''}`}
+                      onClick={onInstallCodex}
+                      disabled={codexStatus.installing}
+                      title="通过 npm 自动下载安装最新版 @openai/codex 到 PackLeader 数据目录"
+                    >
+                      {codexStatus.installing
+                        ? '安装中…'
+                        : codexStatus.installed
+                          ? '一键更新 / 重装'
+                          : '一键下载安装 Codex'}
+                    </button>
+                  </div>
+                </div>
+                {codexStatus.installing && codexStatus.progress && (
+                  <div className="codex-progress mono">{codexStatus.progress}</div>
+                )}
+                {codexStatus.error && <div className="fetch-feedback err">{codexStatus.error}</div>}
+                <div className="codex-card-hint">
+                  {isCodexLocal ? (
+                    <span>将直接复用本机 ~/.codex/config.toml 与 codex login 登录态；如需走中转端点，在上方「端点地址」填入 https://.../codex。</span>
+                  ) : (
+                    <>
+                      <span>将调用本机 Codex CLI 访问上方端点（API Key 通过环境变量传入，不写入命令行）。</span>
+                      <button
+                        type="button"
+                        className="codex-link-btn"
+                        onClick={() => {
+                          draftRef.current.baseURL = 'codex://local'
+                          setBaseURL('codex://local')
+                          scheduleAutoSave(AUTOSAVE_DISCRETE_MS)
+                        }}
+                      >
+                        改用本机 ~/.codex 配置
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="settings-label">API Key</div>
             <input

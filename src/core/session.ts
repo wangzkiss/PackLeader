@@ -35,6 +35,8 @@ export interface SessionMeta {
   model?: string
   /** 这个会话独立的思考等级（只对本对话生效；缺省 = 沿用全局默认设置） */
   reasoning?: 'auto' | 'low' | 'medium' | 'high'
+  /** 若使用本机 Codex CLI，记录对应的 Codex thread_id 供多轮 resume */
+  codexThreadId?: string
   /** 分叉来源会话 id（从历史轮次 fork 时记录） */
   parentSession?: string
   /** 从来源会话的第几轮分叉 */
@@ -464,6 +466,11 @@ export class Session {
       const r = patch.reasoning
       if (r === 'auto' || r === 'low' || r === 'medium' || r === 'high') next.reasoning = r
       else delete next.reasoning
+    }
+    if (patch.codexThreadId !== undefined) {
+      const tid = patch.codexThreadId.trim()
+      if (tid) next.codexThreadId = tid
+      else delete next.codexThreadId
     }
     await mkdir(dir, { recursive: true })
     await writeFile(join(dir, 'meta.json'), `${JSON.stringify(next, null, 2)}\n`, 'utf8')

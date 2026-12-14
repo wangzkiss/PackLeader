@@ -56,6 +56,7 @@ import { MemoryStore } from './core/memory.ts'
 import { ReadModel } from './core/readmodel.ts'
 import type { Attachment, Decision, Mode, ToolCall } from './core/types.ts'
 import { LLM_DEFAULT_TIMEOUTS, OpenAiClient, resolveApiStyle, type ApiStyle } from './llm/openai.ts'
+import { detectCodexCli, installCodexCli, readLocalCodexModels, runCodexTurn } from './llm/codex-cli.ts'
 import { createDefaultTools } from './tools/index.ts'
 import type { Audit } from './core/audit.ts'
 import { PREVIEW_CHARS, TurnTimeline } from './core/timeline.ts'
@@ -565,6 +566,8 @@ async function main(): Promise<void> {
 
   /** 每个正在运行的会话一份独立上下文：多个会话可以同时跑，互不串台、互不阻塞 */
   const activeRuns = new Map<string, ActiveRun>()
+  /** 防止并发重复触发「一键安装 Codex CLI」 */
+  let codexInstallPromise: Promise<void> | null = null
 
   // 索引悬停预览用：这一轮的回答开头（找下一条 assistant/message，碰到新的提问就停）
   const answerAfter = (forSession: Session, start: number): string => {
@@ -1212,17 +1215,40 @@ async function main(): Promise<void> {
 
     const execPromise = (async (): Promise<void> => {
       const turnRenderer = createRunRenderer(run)
-      const turnAgent = await buildAgent(targetSession, {
-        memory: turnMemory,
-        tools: turnTools,
-        renderer: turnRenderer,
-        signal: runController.signal,
-        insertQueue: run.insertQueue,
-      })
-      run.agent = turnAgent
+      const eff = sessionLlmConfig(targetSession)
+      const isCodexCli = resolveApiStyle(eff.baseURL, eff.provider?.api) === 'codex-cli'
+      const turnAgent = isCodexCli
+        ? null
+        : await buildAgent(targetSession, {
+            memory: turnMemory,
+            tools: turnTools,
+            renderer: turnRenderer,
+            signal: runController.signal,
+            insertQueue: run.insertQueue,
+          })
+      if (turnAgent) run.agent = turnAgent
       try {
         const prepared = await prepare(text, paths, targetSession)
-        const r = await turnAgent.runTurn(prepared.text, prepared.files)
+        const r = isCodexCli
+          ? await runCodexTurn(
+              {
+                dataDir: opts.dataDir,
+                cwd: sessRoot,
+                session: targetSession,
+                audit,
+                mode: policyOf(targetSession).mode,
+                model: eff.model,
+                baseURL: eff.baseURL,
+                apiKey: eff.apiKey,
+                reasoning: eff.reasoning,
+                vision: opts.vision,
+                renderer: turnRenderer,
+                signal: runController.signal,
+              },
+              prepared.text,
+              prepared.files,
+            )
+          : await turnAgent!.runTurn(prepared.text, prepared.files)
         // 本轮记下的记忆：按时间戳挑出这一轮新写的，落进会话事件（历史回放要用）
         try {
           const fresh = (await turnMemory.all()).filter((m) => m.at >= t0 - 1)
@@ -1279,7 +1305,7 @@ async function main(): Promise<void> {
             clearTimeout(run.stopWatchdog)
             run.stopWatchdog = undefined
           }
-          turnAgent.signal = undefined
+          if (turnAgent) turnAgent.signal = undefined
           const usage = sessionUsage(targetSession)
           send({ type: 'usage', session: sid, ...usage, contextWindow: contextWindowFor(usage.latestModel) })
           activeRuns.delete(sid)
@@ -1398,7 +1424,8 @@ async function main(): Promise<void> {
         break
       }
       case 'list-models': {
-        const parseApi = (v: unknown): ApiStyle | undefined => (v === 'openai' || v === 'anthropic' ? v : undefined)
+        const parseApi = (v: unknown): ApiStyle | undefined =>
+          v === 'openai' || v === 'anthropic' || v === 'codex-cli' ? v : undefined
         const clampTimeout = (v: unknown, fallback: number): number => {
           const n = Number(v)
           if (!Number.isFinite(n) || n <= 0) return fallback
@@ -1411,6 +1438,10 @@ async function main(): Promise<void> {
           timeoutMs: number,
         ): Promise<{ items: string[]; error?: string; timedOut?: boolean }> => {
           const clean = baseURL.trim().replace(/\/+$/, '')
+          const style = resolveApiStyle(clean, api)
+          if (style === 'codex-cli' && /^codex:\/\//i.test(clean)) {
+            return { items: await readLocalCodexModels() }
+          }
           try {
             const parsed = new URL(clean)
             if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -1419,7 +1450,6 @@ async function main(): Promise<void> {
           } catch {
             return { items: [], error: '端点地址格式无效，请检查后再试' }
           }
-          const style = resolveApiStyle(clean, api)
           const endpoint =
             style === 'anthropic'
               ? /\/v\d+$/i.test(clean)
@@ -1741,6 +1771,62 @@ async function main(): Promise<void> {
         } catch (e) { send({ type: 'error', message: `切换供应商失败：${(e as Error).message}` }) }
         break
       }
+      case 'codex-status': {
+        void (async () => {
+          const st = await detectCodexCli(opts.dataDir)
+          send({
+            type: 'codex-status',
+            installed: st.installed,
+            version: st.version,
+            source: st.source,
+            path: st.path,
+            installing: Boolean(codexInstallPromise),
+          })
+        })()
+        break
+      }
+      case 'codex-install': {
+        if (codexInstallPromise) {
+          send({ type: 'codex-status', installing: true, progress: '正在安装 Codex CLI，请稍候…' })
+          break
+        }
+        send({ type: 'codex-status', installing: true, progress: '正在准备下载安装 @openai/codex…' })
+        codexInstallPromise = (async () => {
+          try {
+            const st = await installCodexCli(opts.dataDir, {
+              onProgress: (progress) => send({ type: 'codex-status', installing: true, progress }),
+            })
+            send({
+              type: 'codex-status',
+              installed: st.installed,
+              version: st.version,
+              source: st.source,
+              path: st.path,
+              installing: false,
+              justInstalled: true,
+            })
+          } catch (e) {
+            const cur = await detectCodexCli(opts.dataDir).catch(() => ({
+              installed: false,
+              version: '',
+              source: '' as const,
+              path: '',
+            }))
+            send({
+              type: 'codex-status',
+              installed: cur.installed,
+              version: cur.version,
+              source: cur.source,
+              path: cur.path,
+              installing: false,
+              error: (e as Error).message,
+            })
+          } finally {
+            codexInstallPromise = null
+          }
+        })()
+        break
+      }
       case 'provider-add': {
         const requestId = typeof cmd.requestId === 'number' ? cmd.requestId : undefined
         const silent = cmd.silent === true
@@ -1756,7 +1842,7 @@ async function main(): Promise<void> {
           baseURL: url,
           apiKey: String(cmd.apiKey ?? '').trim(),
           model: String(cmd.model ?? '').trim() || dedupModels[0] || 'deepseek-chat',
-          ...(cmd.api === 'openai' || cmd.api === 'anthropic' ? { api: cmd.api } : {}),
+          ...(cmd.api === 'openai' || cmd.api === 'anthropic' || cmd.api === 'codex-cli' ? { api: cmd.api } : {}),
         }
         if (dedupModels.length) p.models = modelsOf({ ...p, models: dedupModels })
         const cw = Number(cmd.contextWindow)
@@ -1997,7 +2083,7 @@ async function main(): Promise<void> {
             baseURL: url,
             apiKey: key,
             model: model || 'deepseek-chat',
-            ...(cmd.api === 'openai' || cmd.api === 'anthropic' ? { api: cmd.api } : {}),
+            ...(cmd.api === 'openai' || cmd.api === 'anthropic' || cmd.api === 'codex-cli' ? { api: cmd.api } : {}),
           }
           providerList = [...providerList, p]
         } else {
@@ -2006,7 +2092,7 @@ async function main(): Promise<void> {
           if (model) p.model = model
           if (typeof cmd.name === 'string') p.name = cmd.name.trim()
           if (Object.prototype.hasOwnProperty.call(cmd, 'api')) {
-            if (cmd.api === 'openai' || cmd.api === 'anthropic') p.api = cmd.api
+            if (cmd.api === 'openai' || cmd.api === 'anthropic' || cmd.api === 'codex-cli') p.api = cmd.api
             else delete p.api
           }
         }

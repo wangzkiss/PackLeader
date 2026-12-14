@@ -11,12 +11,23 @@ export interface Provider {
   name: string
   baseURL: string
   model: string
-  api?: '' | 'openai' | 'anthropic'
+  api?: '' | 'openai' | 'anthropic' | 'codex-cli'
   models?: string[]
   apiKeyMasked?: string
   hasKey?: boolean
   contextWindow?: number | null
   modelContextWindows?: Record<string, number> | null
+}
+
+export interface CodexCliStatus {
+  checked: boolean
+  installed: boolean
+  version: string
+  source: 'system' | 'managed' | ''
+  path: string
+  installing: boolean
+  progress: string
+  error: string
 }
 
 export interface Usage {

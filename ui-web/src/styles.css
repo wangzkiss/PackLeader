@@ -2950,6 +2950,105 @@ pre,
   color: #86efac;
 }
 
+.codex-card {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: #10131a;
+  border: 1px solid rgba(96, 165, 250, 0.24);
+  border-radius: 9px;
+}
+
+.codex-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.codex-card-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.codex-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.codex-dot.ok {
+  background: #4ade80;
+}
+
+.codex-dot.miss {
+  background: #fbbf24;
+}
+
+.codex-dot.busy {
+  background: #60a5fa;
+  animation: breath 0.9s ease-in-out infinite alternate;
+}
+
+.codex-title {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.codex-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--dim);
+  font-size: 10.5px;
+}
+
+.codex-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.codex-progress {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(96, 165, 250, 0.08);
+  color: #93c5fd;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codex-card-hint {
+  margin-top: 8px;
+  color: var(--fainter);
+  font-size: 10.5px;
+  line-height: 1.55;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.codex-link-btn {
+  color: #8ab4ff;
+  font-size: 10.5px;
+  text-decoration: underline;
+  padding: 0;
+}
+
+.codex-link-btn:hover {
+  color: #bfdbfe;
+}
+
 .model-row {
   display: flex;
   gap: 6px;

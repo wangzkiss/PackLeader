@@ -11,12 +11,15 @@
 
 import type { LlmMessage, ToolCall, ToolSchema } from '../core/types.ts'
 
-export type ApiStyle = 'openai' | 'anthropic'
+export type ApiStyle = 'openai' | 'anthropic' | 'codex-cli'
 
-/** 根据显式配置或端点地址推断接口协议（支持阿里云百炼 /apps/anthropic、api.anthropic.com 等） */
+/** 根据显式配置或端点地址推断接口协议（支持 OpenAI、Anthropic 及本机 Codex CLI） */
 export function resolveApiStyle(baseURL: string, explicit?: ApiStyle): ApiStyle {
-  if (explicit === 'anthropic' || explicit === 'openai') return explicit
+  if (explicit === 'anthropic' || explicit === 'openai' || explicit === 'codex-cli') return explicit
   const u = (baseURL ?? '').trim().replace(/\/+$/, '')
+  if (/^codex:\/\//i.test(u) || /\/codex(?:\/v\d+)?$/i.test(u)) {
+    return 'codex-cli'
+  }
   if (/\/anthropic(?:\/v\d+)?$/i.test(u) || /:\/\/[^/]*anthropic\.com(?:\/|$)/i.test(u) || /\/messages$/i.test(u)) {
     return 'anthropic'
   }
@@ -478,6 +481,32 @@ export class OpenAiClient {
         status: res.status,
         code,
       })
+    }
+
+    // 部分中转网关在报错时仍返回 HTTP 200 + application/json（而非 SSE），
+    // 直接按 SSE 读只会丢掉全部内容并报「返回空响应」；这里先识别普通 JSON 错误体。
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase()
+    if (contentType.includes('application/json')) {
+      resetIdle()
+      const rawJson = await res.text().catch(() => '')
+      cleanup()
+      let parsed: Record<string, unknown> | null = null
+      try {
+        const v = JSON.parse(rawJson)
+        if (v && typeof v === 'object' && !Array.isArray(v)) parsed = v as Record<string, unknown>
+      } catch {
+        /* 非合法 JSON，落入下方通用提示 */
+      }
+      const errObj = parsed?.error as Record<string, unknown> | string | undefined
+      const errMsg =
+        (typeof errObj === 'string' ? errObj : typeof errObj?.message === 'string' ? errObj.message : '') ||
+        (typeof parsed?.msg === 'string' ? parsed.msg : '') ||
+        (typeof parsed?.message === 'string' ? parsed.message : '')
+      if (errMsg) {
+        const code = isContextOverflowError(400, errMsg) ? 'context-overflow' : undefined
+        throw new LlmError(`LLM 错误：${errMsg.slice(0, 500)}`, false, { code })
+      }
+      throw new LlmError(`LLM 返回非流式 JSON 响应：${rawJson.slice(0, 300) || '(空)'}`, false)
     }
 
     let text = ''

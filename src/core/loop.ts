@@ -245,6 +245,7 @@ export class Agent {
         '界面上那张「执行方案」卡就是用户看的进度：写一次就再也不动＝看着像一步都没做，' +
         '所以每完成一项要把整份清单再写一遍（做完的打勾），收尾给结论之前必须更新到最终状态。',
       '9. 改界面要自己看一眼：构建成功、退出码 0 都不等于界面变对了。用 screenshot 截一张（可以先 click 展开菜单/切标签），对照预期逐条看图；用户给了设计稿/截图就先用 view_image 看一遍再动手，每改一轮重新截、重新对照。',
+      '10. 等待服务就绪或发版生效时，不要在 shell 里用长 Start-Sleep / sleep 干等（如 60s/90s/150s）；优先用 waitfor 工具或带超时的状态探测（如 kubectl rollout status、短间隔条件轮询），就绪即刻返回。',
       '',
       '可用工具：',
       tools.describe(),
@@ -608,8 +609,8 @@ export class Agent {
     let verifyRound = 0
     let stepBase = 0
 
-    // 本回合内出现过的 tool+args，用于省去重复正文；repeatGuard 检测连续相同调用并给建议性提醒
-    const seenCalls = new Map<string, number>()
+    // 本回合内出现过的 tool+args，用于省去大段重复正文；repeatGuard 检测连续及周期重复并给建议性提醒
+    const seenCalls = new Map<string, { step: number; tool: string; path?: string }>()
     const repeatGuard = new RepeatToolGuard()
     let userMsgCount = session.events.filter((e) => e.kind === 'user/message').length
 
@@ -622,9 +623,10 @@ export class Agent {
             reason = 'cancelled'
             break
           }
-          // 中途插话（user/message 增加）后清零重复护栏计数
+          // 中途插话（user/message 增加）后清零重复护栏计数与同轮去重表
           if ((await this.flushInserts()) > 0) {
             repeatGuard.reset()
+            seenCalls.clear()
           }
           const curUserMsgs = session.events.filter((e) => e.kind === 'user/message').length
           if (curUserMsgs !== userMsgCount) {
@@ -667,12 +669,22 @@ export class Agent {
         let messages = buildStepMessages()
         let res: Awaited<ReturnType<OpenAiClient['chat']>>
         try {
+          const onRetry = ({ attempt, maxRetries, delayMs, reason }: { attempt: number; maxRetries: number; delayMs: number; reason: string }) => {
+            renderer?.onNotice?.(
+              `模型请求失败（${reason.slice(0, 80)}），${Math.max(1, Math.round(delayMs / 1000))} 秒后第 ${attempt}/${maxRetries} 次重试…`,
+            )
+          }
+          const onSlowFirstByte = (elapsedMs: number) => {
+            renderer?.onNotice?.(`模型首包响应较慢（已等待 ${Math.round(elapsedMs / 1000)} 秒），仍在等待响应…`)
+          }
           res = await llm.chat({
             messages,
             tools: tools.schemas(),
             signal: this.signal,
             onText: (c) => renderer?.onText?.(c),
             onReasoning: (c) => renderer?.onReasoning?.(c),
+            onRetry,
+            onSlowFirstByte,
           })
         } catch (err) {
           // 上下文超长（400/413）：自动触发压缩（持久摘要或激进裁剪）并重试一次
@@ -807,9 +819,12 @@ export class Agent {
             totalCalls++
             await session.append({ kind: 'tool/call', turn, step, call })
             const sig = callSignature(call.name, call.args)
-            const dupOf = seenCalls.get(sig)
-            dupOfs.push(dupOf)
-            if (dupOf === undefined) seenCalls.set(sig, step)
+            const prev = seenCalls.get(sig)
+            dupOfs.push(prev?.step)
+            if (prev === undefined) {
+              const p = (call.args as Record<string, unknown> | undefined)?.path
+              seenCalls.set(sig, { step, tool: call.name, path: typeof p === 'string' ? p : undefined })
+            }
           }
           const run = (call: ToolCall) => this.executeTool(call, turn, step)
           const outcomes = batch.parallel
@@ -818,26 +833,35 @@ export class Agent {
           for (let k = 0; k < batch.calls.length; k++) {
             const call = batch.calls[k]!
             const { result } = outcomes[k]!
-            // 一字不差的重复调用：结果照给，但提醒一句，别让模型把它当新信息。
-            // 正文不再整段回灌——日志里 68 次重复调用（最多一条命令原样跑了 7 遍）每次都把
-            // 相同输出重新塞进上下文，白白吃 token；模型真要原文会自己 read。
+            // 一字不差的重复调用：
+            //  - 大段结果（>= 1024 字）省略正文防撑爆上下文；
+            //  - 短结果（< 1024 字，如 SQL 聚合数值）保留原文并附提示，避免模型因看不到原数而换参打转。
             const dupOf = dupOfs[k]
             if (dupOf !== undefined) {
               const before = result.content.length
-              result.content =
-                `[提示] 这一步的调用与第 ${dupOf} 步完全相同，结果同上，正文已省略` +
-                `（原本 ${before} 字）。若确实没变化，就换别的查法。` +
-                (result.ok ? '' : `\n原文：${headOfDup(result.content)}`)
+              if (before >= 1024) {
+                result.content =
+                  `[提示] 这一步的调用与第 ${dupOf} 步完全相同，结果同上，正文已省略` +
+                  `（原本 ${before} 字）。若确实没变化，就换别的查法。` +
+                  (result.ok ? '' : `\n原文：${headOfDup(result.content)}`)
+              } else {
+                result.content = `[提示] 这一步的调用与第 ${dupOf} 步完全相同，请直接利用已有结果、不要反复重查：\n${result.content}`
+              }
             }
-            // 连续重复护栏（3/5/8 次）：仅附带建议性提醒，不阻断合法重复
+            // 连续或周期重复护栏（3/5/8 次）：仅附带建议性提醒，不阻断合法重复
             const guard = repeatGuard.observe(call.name, call.args)
             if (guard.reminder) {
               result.content = `${result.content}\n\n${guard.reminder}`
             }
-            // 只有真的写成功了才算"改过文件"，后面据此决定要不要跑验证
+            // 只有真的写成功了才算"改过文件"，后面据此决定要不要跑验证，并失效该文件的读去重缓存
             if (result.ok && (call.name === 'write' || call.name === 'edit')) {
               const p = (call.args as Record<string, unknown> | undefined)?.path
-              if (typeof p === 'string' && p) touched.add(p)
+              if (typeof p === 'string' && p) {
+                touched.add(p)
+                for (const [kSig, meta] of seenCalls) {
+                  if (meta.path === p) seenCalls.delete(kSig)
+                }
+              }
             }
             await session.append({
               kind: 'tool/result',

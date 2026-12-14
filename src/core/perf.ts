@@ -39,8 +39,10 @@ export interface PerfRecord {
 /** 单文件封顶 20MB、保留 7 天；超了删整个文件（一天的明细，删掉比写爆磁盘好） */
 export const PERF_MAX_BYTES = 20 * 1024 * 1024
 export const PERF_KEEP_DAYS = 7
-/** 空闲且无显著变化时的资源心跳间隔（毫秒） */
-export const IDLE_RES_INTERVAL_MS = 60_000
+/** 空闲且无显著变化时的资源心跳间隔（毫秒，默认 5 分钟） */
+export const IDLE_RES_INTERVAL_MS = 300_000
+/** 忙碌但处于等 I/O 静默期（CPU<0.5 且内存波动 <5MB）的心跳间隔（毫秒，默认 15 秒） */
+export const BUSY_QUIET_RES_INTERVAL_MS = 15_000
 
 export interface ResThrottleState {
   lastWriteAt: number
@@ -49,22 +51,24 @@ export interface ResThrottleState {
 }
 
 /**
- * 资源心跳降频判断：活跃期 / 状态切换 / CPU 偏高 / 内存波动 ≥5MB 立即落盘；
- * 完全空闲且无变化时降频到 idleIntervalMs（默认 60s）记一条，避免日志被 97% 重复空行淹没。
+ * 资源心跳降频判断：状态切换 / CPU 偏高 / 内存波动 ≥5MB 立即落盘；
+ * 忙碌但静默等 I/O 时降频到 busyQuietIntervalMs（默认 15s）；
+ * 完全空闲且无变化时降频到 idleIntervalMs（默认 5 分钟），避免日志被大量重复空行淹没。
  */
 export function shouldEmitResSample(
   state: ResThrottleState,
   sample: { cpu: number; rssMb: number; busy: boolean },
   now: number,
   idleIntervalMs: number = IDLE_RES_INTERVAL_MS,
+  busyQuietIntervalMs: number = BUSY_QUIET_RES_INTERVAL_MS,
 ): boolean {
+  const interval = sample.busy ? busyQuietIntervalMs : idleIntervalMs
   const emit =
     state.lastWriteAt === 0 ||
-    sample.busy ||
     state.lastBusy !== sample.busy ||
     sample.cpu >= 0.5 ||
     Math.abs(sample.rssMb - state.lastRss) >= 5 ||
-    now - state.lastWriteAt >= idleIntervalMs
+    now - state.lastWriteAt >= interval
   if (emit) {
     state.lastWriteAt = now
     state.lastRss = sample.rssMb

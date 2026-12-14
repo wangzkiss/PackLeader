@@ -181,7 +181,9 @@ function ProcessGroupCard({
 
   useEffect(() => {
     if (!activeStartedAt) return
-    const timer = window.setInterval(() => setNow(Date.now()), 500)
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setNow(Date.now())
+    }, 1000)
     return () => window.clearInterval(timer)
   }, [activeStartedAt])
 

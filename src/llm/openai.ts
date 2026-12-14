@@ -122,6 +122,10 @@ export interface ChatOptions {
   signal?: AbortSignal
   onText?: (chunk: string) => void
   onReasoning?: (chunk: string) => void
+  /** 可重试错误发生、准备退避重试前回调（供 UI 展示重试状态，避免长时间静默） */
+  onRetry?: (info: { attempt: number; maxRetries: number; delayMs: number; reason: string }) => void
+  /** 首字节等待超过阈值（15s）仍未收到响应头时回调一次，供 UI 提示正在等待而非卡死 */
+  onSlowFirstByte?: (elapsedMs: number) => void
 }
 
 export interface ChatResult {
@@ -284,7 +288,12 @@ export class OpenAiClient {
     const base = Math.max(1, this.cfg.retryBaseMs ?? 500)
     let lastErr: unknown = new Error('LLM 请求失败')
     for (let attempt = 0; attempt <= retries; attempt++) {
-      if (attempt > 0) await this.wait(backoffMs(base, attempt), opts.signal)
+      if (attempt > 0) {
+        const delayMs = backoffMs(base, attempt)
+        const reason = lastErr instanceof Error ? lastErr.message : String(lastErr)
+        opts.onRetry?.({ attempt, maxRetries: retries, delayMs, reason })
+        await this.wait(delayMs, opts.signal)
+      }
       try {
         return await this.once(opts, started)
       } catch (e) {
@@ -398,6 +407,14 @@ export class OpenAiClient {
       opts.signal.addEventListener('abort', onUserAbort, { once: true })
     }
     let firstTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => abortWith('first-byte'), firstByteMs)
+    const slowThresholdMs = 15_000
+    let slowTimer: ReturnType<typeof setTimeout> | null =
+      opts.onSlowFirstByte && firstByteMs > slowThresholdMs
+        ? setTimeout(() => {
+            slowTimer = null
+            opts.onSlowFirstByte?.(slowThresholdMs)
+          }, slowThresholdMs)
+        : null
     let idleTimer: ReturnType<typeof setTimeout> | null = null
     const hardTimer = setTimeout(() => abortWith('hard'), hardMs)
     const resetIdle = () => {
@@ -409,9 +426,14 @@ export class OpenAiClient {
         clearTimeout(firstTimer)
         firstTimer = null
       }
+      if (slowTimer) {
+        clearTimeout(slowTimer)
+        slowTimer = null
+      }
     }
     const cleanup = () => {
       if (firstTimer) clearTimeout(firstTimer)
+      if (slowTimer) clearTimeout(slowTimer)
       if (idleTimer) clearTimeout(idleTimer)
       clearTimeout(hardTimer)
       opts.signal?.removeEventListener('abort', onUserAbort)

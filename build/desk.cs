@@ -123,8 +123,9 @@ namespace PackLeader
             _opt = opt;
             _cwd = opt.Cwd;
             Text = "PackLeader";
-            Width = 1120;
-            Height = 720;
+            Rectangle wa = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1920, 1080);
+            Width = Math.Max(860, Math.Min(1560, wa.Width - 40));
+            Height = Math.Max(520, Math.Min(840, wa.Height - 40));
             MinimumSize = new Size(860, 520);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(0x07, 0x07, 0x08);
@@ -566,8 +567,8 @@ namespace PackLeader
                     double cpuRounded = Math.Round(pct, 1);
                     long rssMb = p.WorkingSet64 / 1048576;
                     bool active = cpuRounded >= 1.0 || _jank > 0 || _resLastRss < 0 || Math.Abs(rssMb - _resLastRss) >= 10;
-                    // 空闲时从 5s 降频到 60s 写一次，避免 desk-*.jsonl 被无意义的 0% CPU 心跳刷爆
-                    if (active || (now - _resLastWrite).TotalSeconds >= 60)
+                    // 空闲时从 5s 降频到 5 分钟（300s）写一次，避免 desk-*.jsonl 被无意义的 0% CPU 心跳刷爆
+                    if (active || (now - _resLastWrite).TotalSeconds >= 300)
                     {
                         Perf.Res(cpuRounded, rssMb, _fps, _jank);
                         _resLastWrite = now;

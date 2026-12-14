@@ -512,6 +512,7 @@ export function createFsTools(root: string): Tool[] {
       const text = await readFile(file, 'utf8')
       const plan = planEdit(text, oldText, newText, args.replace_all === true)
       if (!plan.ok) throw new Error(plan.error)
+      if (plan.next === text) throw new Error('new 与 old 内容相同，文件未发生任何变化，请检查替换内容')
       await writeFile(file, plan.next, 'utf8')
       dropReadCache(file)
       return {

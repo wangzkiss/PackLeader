@@ -68,7 +68,7 @@ export const MUTATING_PATTERNS = [
   '\\bdocker-compose\\s+(down|rm|stop|up|build)\\b',
   '\\bscp\\b',
   '\\brsync\\b',
-  '(?<![0-9&])>>?\\s*(?!/dev/(?:null|stdout|stderr)|&)\\S',
+  '(?<![0-9&])>>?\\s*(?!/dev/(?:null|stdout|stderr|tcp/|udp/)|&)\\S',
   '\\b(DROP|TRUNCATE|ALTER)\\s+(TABLE|DATABASE|INDEX)\\b',
   '\\bDELETE\\s+FROM\\b',
   '\\bUPDATE\\s+\\S+\\s+SET\\b',

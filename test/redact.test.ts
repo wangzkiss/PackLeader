@@ -32,3 +32,8 @@ test('普通文本原样返回', () => {
   const s = 'git status --short 显示 M ui/PackLeader.ps1'
   assert.equal(redact(s), s)
 })
+
+test('shell 命令替换和变量引用不被误脱敏', () => {
+  const cmd = 'TOKEN=$(curl -s http://nacos:8848/login) && echo password=$REDIS_PASSWORD'
+  assert.equal(redact(cmd), cmd)
+})

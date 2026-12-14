@@ -32,3 +32,4 @@
 4. 构建日志自动落在本目录 `logs/`；失败时把日志路径给用户，用 logtail 看尾部定位。
 5. 预合并部分失败时脚本默认取消（非交互不等 input）；确认要继续才设 EO_FORCE_CONTINUE=1。
 6. 凭据在设置面板配置，不要向用户索要或回显。
+7. 发版后验证服务就绪时，优先用 `kubectl rollout status` 或 `waitfor` / 短间隔条件探测，不要用 `Start-Sleep -Seconds 90/150` 盲等。

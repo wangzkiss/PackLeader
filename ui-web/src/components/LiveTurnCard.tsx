@@ -37,7 +37,9 @@ function LiveTurnCardView({
 
   useEffect(() => {
     if (live.status !== 'running') return
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setNow(Date.now())
+    }, 1000)
     return () => window.clearInterval(timer)
   }, [live.status])
 

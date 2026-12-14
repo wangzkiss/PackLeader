@@ -38,7 +38,9 @@ export function ThinkingBar({
 
   useEffect(() => {
     if (!running || !startedAt) return
-    const timer = window.setInterval(() => setNow(Date.now()), 500)
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setNow(Date.now())
+    }, 1000)
     return () => window.clearInterval(timer)
   }, [running, startedAt])
 

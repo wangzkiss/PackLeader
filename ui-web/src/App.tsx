@@ -84,9 +84,12 @@ export default function App() {
     const v = Number(localStorage.getItem('pl.side.w'))
     return Number.isFinite(v) && v >= 180 ? v : 252
   })
+  const DEFAULT_ZOOM = 1.2
   const zoomRef = useRef((() => {
-    const v = Number(localStorage.getItem('pl.zoom'))
-    return Number.isFinite(v) ? Math.max(0.85, Math.min(1.3, Math.round(v * 20) / 20)) : 1
+    const raw = localStorage.getItem('pl.zoom')
+    if (raw === null || raw.trim() === '') return DEFAULT_ZOOM
+    const v = Number(raw)
+    return Number.isFinite(v) ? Math.max(0.85, Math.min(1.3, Math.round(v * 20) / 20)) : DEFAULT_ZOOM
   })())
   const [, setTick] = useState(0)
   const reqRef = useRef(0)
@@ -189,7 +192,7 @@ export default function App() {
     return () => window.clearTimeout(t)
   }, [])
 
-  // 运行采样：仅在运行中统计帧率与长帧，空闲时不跑 rAF（避免空转耗 CPU）
+  // 运行采样：仅在运行中且窗口可见时统计帧率与长帧，隐藏/空闲时停掉 rAF（避免后台空转及切回时的假 jank）
   useEffect(() => {
     if (!state.running) {
       reportPerf(0, 0)
@@ -205,14 +208,36 @@ export default function App() {
       last = t
       raf = requestAnimationFrame(tick)
     }
-    raf = requestAnimationFrame(tick)
+    const startRaf = () => {
+      if (raf || document.hidden) return
+      last = performance.now()
+      raf = requestAnimationFrame(tick)
+    }
+    const stopRaf = () => {
+      if (!raf) return
+      cancelAnimationFrame(raf)
+      raf = 0
+      frames = 0
+      jank = 0
+    }
+    const onVis = () => {
+      if (document.hidden) {
+        stopRaf()
+        reportPerf(0, 0)
+      } else {
+        startRaf()
+      }
+    }
+    startRaf()
+    document.addEventListener('visibilitychange', onVis)
     const timer = window.setInterval(() => {
-      if (!document.hidden) reportPerf(Math.round(frames / 5), jank)
+      if (!document.hidden && raf) reportPerf(Math.round(frames / 5), jank)
       frames = 0
       jank = 0
     }, 5000)
     return () => {
-      cancelAnimationFrame(raf)
+      document.removeEventListener('visibilitychange', onVis)
+      stopRaf()
       window.clearInterval(timer)
       reportPerf(0, 0)
     }
@@ -249,7 +274,7 @@ export default function App() {
         applyZoom(zoomRef.current - STEP)
       } else if (e.key === '0' || e.code === 'Numpad0') {
         e.preventDefault()
-        applyZoom(1)
+        applyZoom(DEFAULT_ZOOM)
       }
     }
     window.addEventListener('wheel', onWheel, { passive: false })

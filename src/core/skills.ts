@@ -373,8 +373,8 @@ const MUTATING_RE = new RegExp(
     String.raw`\bdocker\s+(rm|rmi|stop|kill|restart|create|run|build|push|volume\s+rm|system\s+prune)\b`,
     String.raw`\bdocker-compose\s+(down|rm|stop|up|build)\b`,
     String.raw`\bscp\b`, String.raw`\brsync\b`,
-    // 重定向写文件（排除 2>/dev/null、>/dev/null、2>&1 这类丢弃/合并写法）
-    String.raw`(?<![0-9&])>>?\s*(?!/dev/(?:null|stdout|stderr)|&)\S`,
+    // 重定向写文件（排除 2>/dev/null、>/dev/null、>/dev/tcp/...、2>&1 这类丢弃/探测/合并写法）
+    String.raw`(?<![0-9&])>>?\s*(?!/dev/(?:null|stdout|stderr|tcp/|udp/)|&)\S`,
     String.raw`\b(DROP|TRUNCATE|ALTER)\s+(TABLE|DATABASE|INDEX)\b`,
     String.raw`\bDELETE\s+FROM\b`, String.raw`\bUPDATE\s+\S+\s+SET\b`, String.raw`\bINSERT\s+INTO\b`,
   ].join('|'),

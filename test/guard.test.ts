@@ -30,3 +30,25 @@ test('guard: 连续相同调用在 3 / 5 次触发建议性提醒，换参数或
   assert.equal(afterReset.count, 1)
   assert.equal(afterReset.reminder, undefined)
 })
+
+test('guard: 周期性循环打转（A→B→C→A→B→C）也能在窗口内触发护栏提醒', () => {
+  const g = new RepeatToolGuard({ thresholds: [3, 5], windowSize: 20 })
+  for (let round = 1; round <= 2; round++) {
+    assert.equal(g.observe('archery', { sql: 'SELECT 1' }).reminder, undefined)
+    assert.equal(g.observe('archery', { sql: 'SELECT 2' }).reminder, undefined)
+    assert.equal(g.observe('archery', { sql: 'SELECT 3' }).reminder, undefined)
+  }
+  const r3 = g.observe('archery', { sql: 'SELECT 1' })
+  assert.equal(r3.count, 3)
+  assert.match(r3.reminder ?? '', /第 3 次/)
+  assert.match(r3.reminder ?? '', /循环重复/)
+
+  // 继续打转到第 5 次，带参数预览和强提醒
+  g.observe('archery', { sql: 'SELECT 2' })
+  g.observe('archery', { sql: 'SELECT 1' }) // 第 4 次
+  g.observe('archery', { sql: 'SELECT 2' })
+  const r5 = g.observe('archery', { sql: 'SELECT 1' }) // 第 5 次
+  assert.equal(r5.count, 5)
+  assert.match(r5.reminder ?? '', /第 5 次/)
+  assert.match(r5.reminder ?? '', /SELECT 1/)
+})

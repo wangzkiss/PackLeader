@@ -13,9 +13,9 @@ const PATTERNS: Array<[RegExp, string]> = [
   [/\bsk-[A-Za-z0-9_-]{8,}/g, 'sk-***'],
   // Authorization: Bearer xxx
   [/\b(Bearer)\s+[A-Za-z0-9._\-+/=]{8,}/gi, '$1 ***'],
-  // key=value 形态
+  // key=value 形态（排除 shell 命令替换 $(...) 或变量引用 $VAR，避免误伤 TOKEN=$(curl ...)）
   [
-    /\b((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)["']?\s*[=:]\s*["']?)[^\s"',;&}\]]{4,}/gi,
+    /\b((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)["']?\s*[=:]\s*["']?)(?!\$\(|\$[A-Za-z_])[^\s"',;&}\]]{4,}/gi,
     '$1***',
   ],
   // 命令行开关形态：--password xxx / --token=xxx

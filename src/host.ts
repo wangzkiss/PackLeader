@@ -665,7 +665,10 @@ async function main(): Promise<void> {
         }
         if (run.turnPerf) {
           run.turnPerf.texts++
-          if (!run.turnPerf.firstMs) run.turnPerf.firstMs = Date.now() - run.turnPerf.t0
+          if (!run.turnPerf.firstMs) {
+            run.turnPerf.firstMs = Date.now() - run.turnPerf.t0
+            perf.span('first-delta', run.turnPerf.firstMs, { model: sessionLlmConfig(run.session).model, kind: 'text' })
+          }
         }
         emit({ type: 'text', delta })
       },
@@ -711,6 +714,10 @@ async function main(): Promise<void> {
       onNotice: (text) => emit({ type: 'notice', text }),
       onToolStart: (call: ToolCall) => {
         closeThought()
+        if (run.turnPerf && !run.turnPerf.firstMs) {
+          run.turnPerf.firstMs = Date.now() - run.turnPerf.t0
+          perf.span('first-delta', run.turnPerf.firstMs, { model: sessionLlmConfig(run.session).model, kind: 'tool' })
+        }
         const summary = summarizeCall(call.name, call.args)
         run.timeline.toolStart(call, summary)
         if (run.liveTurn) {
@@ -1420,6 +1427,23 @@ async function main(): Promise<void> {
           }
           if (!r.ok) {
             if (style === 'anthropic' && (r.status === 404 || /not support/i.test(String(body.message ?? body.error?.message ?? '')))) {
+              // 阿里云百炼 / MAAS 等网关的 /apps/anthropic 不提供 /v1/models，但同域名 /compatible-mode/v1/models 可拉取
+              try {
+                const origin = new URL(clean).origin
+                for (const fb of [`${origin}/compatible-mode/v1/models`, `${origin}/v1/models`]) {
+                  if (fb === endpoint) continue
+                  const r2 = await fetch(fb, {
+                    headers: apiKey ? { authorization: `Bearer ${apiKey}`, 'x-api-key': apiKey } : {},
+                    signal: AbortSignal.timeout(Math.min(timeoutMs, 8_000)),
+                  })
+                  if (!r2.ok) continue
+                  const b2 = (await r2.json().catch(() => ({}))) as { data?: Array<{ id?: string }> }
+                  const items2 = (b2.data ?? []).map((m) => String(m.id ?? '')).filter(Boolean).sort()
+                  if (items2.length) return { items: items2 }
+                }
+              } catch {
+                /* 回退失败则给出清晰提示 */
+              }
               return { items: [], error: '该 Anthropic 端点不支持自动拉取模型列表，请直接在下方手动添加模型名' }
             }
             const msg = body.error?.message ?? body.message ?? '端点没有返回模型列表'

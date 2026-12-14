@@ -668,6 +668,7 @@ export default function App() {
         cmd: 'provider-add',
         name: p.name,
         baseURL: p.baseURL,
+        api: p.api,
         apiKey: p.apiKey,
         model: p.model,
         models: p.models,
@@ -683,6 +684,7 @@ export default function App() {
         id: p.id,
         name: p.name,
         baseURL: p.baseURL,
+        api: p.api,
         apiKey: p.apiKey,
         model: p.model,
         models: p.models,
@@ -789,7 +791,14 @@ export default function App() {
             }}
           />
         ))}
-      <TitleBar title={state.title} connected={state.connected} onSettings={openSettings} onSkills={() => setSkillsOpen(true)} />
+      <TitleBar
+        title={state.title}
+        version={state.version}
+        nodeVersion={state.nodeVersion}
+        connected={state.connected}
+        onSettings={openSettings}
+        onSkills={() => setSkillsOpen(true)}
+      />
       <div className="body">
         <Sidebar
           sessions={state.sessions}
@@ -980,6 +989,8 @@ export default function App() {
           verify={state.verify}
           vision={state.vision}
           logsDir={state.logsDir}
+          version={state.version}
+          nodeVersion={state.nodeVersion}
           onSave={saveSettings}
           onSelect={(id) => void sendCmd({ cmd: 'provider-use', id })}
           onRemove={(id) => void sendCmd({ cmd: 'provider-remove', id })}
@@ -988,6 +999,7 @@ export default function App() {
               cmd: 'list-models',
               ...(req.providerId ? { providerId: req.providerId } : {}),
               ...(req.baseURL ? { baseURL: req.baseURL } : {}),
+              ...(req.api ? { api: req.api } : {}),
               ...(req.apiKey ? { apiKey: req.apiKey } : {}),
             })
           }

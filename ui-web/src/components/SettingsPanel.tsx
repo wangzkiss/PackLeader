@@ -7,6 +7,7 @@ export interface SettingsSave {
   id: string
   name: string
   baseURL: string
+  api: '' | 'openai' | 'anthropic'
   apiKey: string
   model: string
   models: string[]
@@ -19,6 +20,7 @@ export interface SettingsSave {
 export interface PullRequest {
   providerId: string
   baseURL: string
+  api?: '' | 'openai' | 'anthropic'
   apiKey: string
 }
 
@@ -31,6 +33,8 @@ interface Props {
   verify: string
   vision: boolean
   logsDir: string
+  version?: string
+  nodeVersion?: string
   onSave: (payload: SettingsSave) => void
   onSelect: (id: string) => void
   onRemove: (id: string) => void
@@ -85,6 +89,8 @@ export function SettingsPanel({
   verify,
   vision,
   logsDir,
+  version,
+  nodeVersion,
   onSave,
   onSelect,
   onRemove,
@@ -106,6 +112,7 @@ export function SettingsPanel({
   const [selected, setSelected] = useState(activeProvider || providers[0]?.id || NEW_ID)
   const [name, setName] = useState('')
   const [baseURL, setBaseURL] = useState('')
+  const [api, setApi] = useState<'' | 'openai' | 'anthropic'>('')
   const [apiKey, setApiKey] = useState('')
   const [model, setModel] = useState('')
   const [mdRows, setMdRows] = useState<ModelDraftRow[]>(() =>
@@ -131,6 +138,7 @@ export function SettingsPanel({
     if (asNew || !p) {
       setName('')
       setBaseURL('')
+      setApi('')
       setApiKey('')
       setModel('')
       setMdRows([makeRow()])
@@ -138,6 +146,7 @@ export function SettingsPanel({
     }
     setName(p.name ?? '')
     setBaseURL(p.baseURL ?? '')
+    setApi(p.api === 'openai' || p.api === 'anthropic' ? p.api : '')
     setApiKey('')
     setModel(p.model ?? '')
     setMdRows(rowsFromProvider(p))
@@ -153,6 +162,7 @@ export function SettingsPanel({
     ? JSON.stringify({
         n: current.name,
         u: current.baseURL,
+        a: current.api ?? '',
         m: current.model,
         ms: current.models ?? [],
         cw: current.modelContextWindows ?? null,
@@ -243,7 +253,7 @@ export function SettingsPanel({
   const triggerFetch = () => {
     setFetching(true)
     setErr('')
-    onNeedModels({ providerId: isNew ? '' : selected, baseURL, apiKey })
+    onNeedModels({ providerId: isNew ? '' : selected, baseURL, api, apiKey })
   }
 
   const addModelFromUpstream = (m: string) => {
@@ -322,6 +332,7 @@ export function SettingsPanel({
       id: isNew ? '' : selected,
       name,
       baseURL,
+      api,
       apiKey,
       model: defaultModel,
       models: tableModels,
@@ -337,7 +348,7 @@ export function SettingsPanel({
       <div className="settings" onClick={(e) => e.stopPropagation()}>
         <div className="settings-title">模型设置</div>
         <div className="settings-sub">
-          填 OpenAI 兼容的端点地址和 Key（端点不校验鉴权时 Key 可留空），保存后立刻生效，并写进数据目录的 config.json。
+          支持 OpenAI 与 Anthropic 兼容端点（端点不校验鉴权时 Key 可留空），保存后立刻生效，并写进数据目录的 config.json。
         </div>
 
         <div className="settings-scroll">
@@ -374,12 +385,26 @@ export function SettingsPanel({
           <input
             className="settings-input mono"
             value={baseURL}
-            placeholder="https://api.deepseek.com/v1"
+            placeholder="https://api.deepseek.com/v1 或 https://.../apps/anthropic"
             onChange={(e) => {
               setDirty(true)
               setBaseURL(e.target.value)
             }}
           />
+
+          <div className="settings-label">接口协议</div>
+          <select
+            className="settings-input"
+            value={api}
+            onChange={(e) => {
+              setDirty(true)
+              setApi(e.target.value as '' | 'openai' | 'anthropic')
+            }}
+          >
+            <option value="">自动识别（地址含 /anthropic 自动走 Anthropic 协议）</option>
+            <option value="openai">OpenAI 兼容（/chat/completions）</option>
+            <option value="anthropic">Anthropic 兼容（/v1/messages）</option>
+          </select>
 
           <div className="settings-label">API Key</div>
           <input
@@ -647,6 +672,12 @@ export function SettingsPanel({
             <button className="ghost danger" onClick={() => onRemove(selected)}>
               删除这家的配置
             </button>
+          )}
+          {version && (
+            <span className="settings-ver mono" title={nodeVersion ? `运行环境：Node ${nodeVersion}` : undefined}>
+              PackLeader v{version}
+              {nodeVersion ? ` · Node ${nodeVersion}` : ''}
+            </span>
           )}
           <span className="grow" />
           <button className="ghost" onClick={onClose}>

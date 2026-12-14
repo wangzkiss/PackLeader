@@ -17,7 +17,21 @@ using Microsoft.Win32;
 static class Installer
 {
     public const string AppName = "PackLeader";
-    public const string Version = "0.1.0";
+    public static readonly string Version = ReadVersion();
+    static string ReadVersion()
+    {
+        try
+        {
+            object[] attrs = Assembly.GetExecutingAssembly().GetCustomAttributes(typeof(AssemblyInformationalVersionAttribute), false);
+            if (attrs != null && attrs.Length > 0)
+            {
+                string v = ((AssemblyInformationalVersionAttribute)attrs[0]).InformationalVersion;
+                if (!string.IsNullOrEmpty(v)) return v.Trim();
+            }
+        }
+        catch { }
+        return "0.1.0";
+    }
     public const string WebView2DownloadUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\PackLeader";
     /// <summary>开机自启：HKCU 的 Run 项，默认勾上（启动时只进托盘，不弹窗口）</summary>

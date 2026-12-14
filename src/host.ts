@@ -55,10 +55,11 @@ import type { AskRequest } from './core/tools.ts'
 import { MemoryStore } from './core/memory.ts'
 import { ReadModel } from './core/readmodel.ts'
 import type { Attachment, Decision, Mode, ToolCall } from './core/types.ts'
-import { LLM_DEFAULT_TIMEOUTS, OpenAiClient } from './llm/openai.ts'
+import { LLM_DEFAULT_TIMEOUTS, OpenAiClient, resolveApiStyle, type ApiStyle } from './llm/openai.ts'
 import { createDefaultTools } from './tools/index.ts'
 import type { Audit } from './core/audit.ts'
 import { PREVIEW_CHARS, TurnTimeline } from './core/timeline.ts'
+import { APP_VERSION } from './core/version.ts'
 
 // 事件序号：每个出站消息一个单调 seq，界面据此发现丢行（断档）并重新同步。
 // 和历史里的 session event seq 不是一个东西，但同样是「只增不减」。
@@ -391,6 +392,7 @@ async function main(): Promise<void> {
     baseURL: opts.baseURL,
     apiKey: opts.apiKey,
     model: opts.model,
+    api: curProvider?.api,
     extraBody: reasoningExtraBody(reasoning),
     ...opts.llmTimeouts,
   })
@@ -488,7 +490,7 @@ async function main(): Promise<void> {
     mode: policy.mode,
     model: llm.cfg.model,
     baseURL: opts.baseURL,
-    version: '0.1.0',
+    version: APP_VERSION,
   })
 
   if (opts.session) session = await Session.open(opts.dataDir, opts.session)
@@ -947,6 +949,7 @@ async function main(): Promise<void> {
       baseURL: eff.baseURL,
       apiKey: eff.apiKey,
       model: eff.model,
+      api: eff.provider?.api,
       extraBody: reasoningExtraBody(eff.reasoning),
       ...opts.llmTimeouts,
     })
@@ -1023,6 +1026,7 @@ async function main(): Promise<void> {
     llm.cfg.baseURL = p.baseURL
     llm.cfg.apiKey = p.apiKey
     llm.cfg.model = p.model
+    llm.cfg.api = p.api
     registerSecret(p.apiKey)
   }
 
@@ -1032,6 +1036,7 @@ async function main(): Promise<void> {
     name: p.name,
     baseURL: p.baseURL,
     model: p.model,
+    api: p.api ?? '',
     contextWindow: p.contextWindow ?? null,
     modelContextWindows: p.modelContextWindows ?? null,
     // 这家的模型列表：没拉取过时用当前 model 兜底，菜单总能有东西可列
@@ -1048,6 +1053,8 @@ async function main(): Promise<void> {
     const eff = sessionLlmConfig(session)
     return {
       type: 'ready',
+      version: APP_VERSION,
+      nodeVersion: process.version,
       session: session.id,
       title: session.title(),
       cwd: opts.root,
@@ -1384,6 +1391,43 @@ async function main(): Promise<void> {
         break
       }
       case 'list-models': {
+        const parseApi = (v: unknown): ApiStyle | undefined => (v === 'openai' || v === 'anthropic' ? v : undefined)
+        const fetchModelsFrom = async (
+          baseURL: string,
+          apiKey: string,
+          api: ApiStyle | undefined,
+          timeoutMs: number,
+        ): Promise<{ items: string[]; error?: string }> => {
+          const style = resolveApiStyle(baseURL, api)
+          const clean = baseURL.replace(/\/+$/, '')
+          const endpoint =
+            style === 'anthropic'
+              ? /\/v\d+$/i.test(clean)
+                ? `${clean}/models`
+                : `${clean}/v1/models`
+              : `${clean}/models`
+          const headers: Record<string, string> =
+            style === 'anthropic'
+              ? { 'anthropic-version': '2023-06-01', ...(apiKey ? { 'x-api-key': apiKey } : {}) }
+              : apiKey
+                ? { authorization: `Bearer ${apiKey}` }
+                : {}
+          const r = await fetch(endpoint, { headers, signal: AbortSignal.timeout(timeoutMs) })
+          const body = (await r.json().catch(() => ({}))) as {
+            data?: Array<{ id?: string }>
+            error?: { message?: string }
+            message?: string
+          }
+          if (!r.ok) {
+            if (style === 'anthropic' && (r.status === 404 || /not support/i.test(String(body.message ?? body.error?.message ?? '')))) {
+              return { items: [], error: '该 Anthropic 端点不支持自动拉取模型列表，请直接在下方手动添加模型名' }
+            }
+            const msg = body.error?.message ?? body.message ?? '端点没有返回模型列表'
+            return { items: [], error: `HTTP ${r.status}：${msg}` }
+          }
+          return { items: (body.data ?? []).map((m) => String(m.id ?? '')).filter(Boolean).sort() }
+        }
+
         /**
          * all=true：对话框底部的模型菜单要一次看到「所有供应商 × 各自的模型」，所以并发拉每一家的 /models。
          * 一家失败（没 Key / 404 / 超时）只记在那家名下，不影响别家——菜单该照常能用；
@@ -1401,22 +1445,12 @@ async function main(): Promise<void> {
                 items: [],
               }
               try {
-                const r = await fetch(`${p.baseURL.replace(/\/+$/, '')}/models`, {
-                  headers: p.apiKey ? { authorization: `Bearer ${p.apiKey}` } : {},
-                  signal: AbortSignal.timeout(8_000),
-                })
-                const body = (await r.json().catch(() => ({}))) as {
-                  data?: Array<{ id?: string }>
-                  error?: { message?: string }
-                }
-                if (!r.ok) {
-                  row.error = `HTTP ${r.status}${body.error?.message ? '：' + body.error.message : ''}`
-                } else {
-                  const items = (body.data ?? []).map((m) => String(m.id ?? '')).filter(Boolean).sort()
-                  if (items.length) {
-                    p.models = items
-                    row.items = modelsOf(p)
-                  }
+                const res = await fetchModelsFrom(p.baseURL, p.apiKey, p.api, 8_000)
+                if (res.error) {
+                  row.error = res.error
+                } else if (res.items.length) {
+                  p.models = res.items
+                  row.items = modelsOf(p)
                 }
               } catch (e) {
                 row.error = (e as Error).message
@@ -1427,9 +1461,6 @@ async function main(): Promise<void> {
           )
           // 按 providerList 的原顺序排（不能按并发完成的先后）：不然搜索框里的分组顺序每次打开都在跳
           rows.sort((a, b) => providerList.findIndex((p) => p.id === a.id) - providerList.findIndex((p) => p.id === b.id))
-          // 拉到的列表缓存进 config.json：下次打开菜单不再等这一轮网络。
-          // 等它写完再回包：界面收到 models 后可能立刻保存设置，两边并发写同一个
-          // config.json 会互相覆盖（测试也会读到写了一半的文件）
           if (rows.some((r) => !r.error && r.items.length)) {
             await saveSettings(opts.dataDir, { providers: providerList }).catch(() => {})
           }
@@ -1447,24 +1478,18 @@ async function main(): Promise<void> {
         const fromList = wantProvider ? providerList.find((p) => p.id === wantProvider) : undefined
         const baseURL = String(cmd.baseURL ?? '').trim() || fromList?.baseURL || opts.baseURL
         const apiKey = String(cmd.apiKey ?? '').trim() || fromList?.apiKey || opts.apiKey
+        const api = parseApi(cmd.api) ?? fromList?.api
         // 没 Key 也照拉：免鉴权的端点（本地推理服务/网关）不该被卡在这儿
         try {
-          const r = await fetch(`${baseURL.replace(/\/+$/, '')}/models`, {
-            headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {},
-            signal: AbortSignal.timeout(15_000),
-          })
-          const body = (await r.json().catch(() => ({}))) as { data?: Array<{ id?: string }>; error?: { message?: string } }
-          if (!r.ok) {
-            send({ type: 'error', message: `拉取失败（HTTP ${r.status}）：${body.error?.message ?? '端点没有返回模型列表'}` })
+          const res = await fetchModelsFrom(baseURL, apiKey, api, 15_000)
+          if (res.error) {
+            send({ type: 'error', message: `拉取失败：${res.error}` })
             break
           }
-          const items = (body.data ?? []).map((m) => String(m.id ?? '')).filter(Boolean).sort()
-          // 只当候选回给界面，不覆盖这家已勾选的模型列表：
-          // 设置面板里还要让人挑，点「保存」才落盘（拉一下就把整份列表存了，用户点「取消」也改不掉）。
           const owner = fromList ?? providerList.find((p) => p.baseURL === baseURL)
           send({
             type: 'models',
-            items,
+            items: res.items,
             providerId: owner?.id ?? null,
             providers: providerList.map(publicProvider),
             activeProvider: activeId,
@@ -1639,6 +1664,7 @@ async function main(): Promise<void> {
           baseURL: url,
           apiKey: String(cmd.apiKey ?? '').trim(),
           model: String(cmd.model ?? '').trim() || dedupModels[0] || 'deepseek-chat',
+          ...(cmd.api === 'openai' || cmd.api === 'anthropic' ? { api: cmd.api } : {}),
         }
         if (dedupModels.length) p.models = modelsOf({ ...p, models: dedupModels })
         const cw = Number(cmd.contextWindow)
@@ -1847,6 +1873,7 @@ async function main(): Promise<void> {
             baseURL: url,
             apiKey: key,
             model: model || 'deepseek-chat',
+            ...(cmd.api === 'openai' || cmd.api === 'anthropic' ? { api: cmd.api } : {}),
           }
           providerList = [...providerList, p]
         } else {
@@ -1854,6 +1881,10 @@ async function main(): Promise<void> {
           if (key) p.apiKey = key
           if (model) p.model = model
           if (typeof cmd.name === 'string') p.name = cmd.name.trim()
+          if (Object.prototype.hasOwnProperty.call(cmd, 'api')) {
+            if (cmd.api === 'openai' || cmd.api === 'anthropic') p.api = cmd.api
+            else delete p.api
+          }
         }
         if (Object.prototype.hasOwnProperty.call(cmd, 'contextWindow')) {
           const cw = Number(cmd.contextWindow)

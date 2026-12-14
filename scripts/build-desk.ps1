@@ -52,11 +52,27 @@ $refArgs = $refs | ForEach-Object { if ($_.Contains('\')) { "/r:`"$_`"" } else {
 $src = Join-Path $root 'build\desk.cs'
 $exe = Join-Path $out 'PackLeaderDesk.exe'
 $icon = Join-Path $root 'ui\packleader.ico'
+$appVer = (Get-Content (Join-Path $root 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
+if (-not $appVer) { $appVer = '0.1.0' }
+$verNum = ($appVer -replace '-.*$', '')
+if ($verNum -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { $verNum = '0.1.0.0' } elseif (($verNum -split '\.').Count -eq 3) { $verNum = "$verNum.0" }
+$asmInfo = Join-Path $out '_AssemblyInfo.cs'
+@"
+using System.Reflection;
+[assembly: AssemblyTitle("PackLeader Desktop")]
+[assembly: AssemblyProduct("PackLeader")]
+[assembly: AssemblyVersion("$verNum")]
+[assembly: AssemblyFileVersion("$verNum")]
+[assembly: AssemblyInformationalVersion("$appVer")]
+"@ | Set-Content -Path $asmInfo -Encoding UTF8
+
 $cscArgs = @('/nologo', '/target:winexe', '/codepage:65001', '/platform:x64', '/optimize+', "/out:$exe")
 if (Test-Path $icon) { $cscArgs += "/win32icon:$icon" }
 $cscArgs += $refArgs
 $cscArgs += $src
+$cscArgs += $asmInfo
 & $csc @cscArgs
+Remove-Item $asmInfo -Force -ErrorAction SilentlyContinue
 if ($LASTEXITCODE -ne 0) { throw "csc 失败（$LASTEXITCODE）" }
 
 Copy-Item (Join-Path $sdk 'lib\net462\Microsoft.Web.WebView2.Core.dll') $out -Force

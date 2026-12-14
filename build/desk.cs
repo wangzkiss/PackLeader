@@ -456,11 +456,31 @@ namespace PackLeader
             try { _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"open-settings\"}"); } catch { }
         }
 
+        private static string TrayTitle()
+        {
+            try
+            {
+                object[] attrs = System.Reflection.Assembly.GetExecutingAssembly()
+                    .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false);
+                if (attrs != null && attrs.Length > 0)
+                {
+                    string v = ((System.Reflection.AssemblyInformationalVersionAttribute)attrs[0]).InformationalVersion;
+                    if (!string.IsNullOrEmpty(v))
+                    {
+                        string t = "PackLeader v" + v.Trim();
+                        return t.Length <= 63 ? t : t.Substring(0, 63);
+                    }
+                }
+            }
+            catch { }
+            return "PackLeader";
+        }
+
         private void CreateTray()
         {
             _tray = new NotifyIcon();
             _tray.Icon = Icon ?? SystemIcons.Application;
-            _tray.Text = "PackLeader";
+            _tray.Text = TrayTitle();
             _tray.Visible = true;
             _tray.DoubleClick += delegate { Restore(); };
 

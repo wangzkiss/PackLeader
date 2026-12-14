@@ -11,6 +11,7 @@ export interface Provider {
   name: string
   baseURL: string
   model: string
+  api?: '' | 'openai' | 'anthropic'
   models?: string[]
   apiKeyMasked?: string
   hasKey?: boolean

@@ -4190,3 +4190,22 @@ pre,
 .mcp-json-input:focus {
   border-color: rgba(96, 165, 250, 0.55);
 }
+
+
+/* ---------- 标题栏与设置面板版本号展示 ---------- */
+.brand-ver {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--faint);
+  font-size: 10.5px;
+  line-height: 15px;
+  letter-spacing: 0.01em;
+}
+
+.settings-ver {
+  color: var(--faint);
+  font-size: 11px;
+  user-select: text;
+}

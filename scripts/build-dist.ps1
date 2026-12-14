@@ -158,12 +158,23 @@ try {
     }
 
   # ---------- 3. 启动器 + 轻量独立卸载器 ----------
-  & $csc /nologo /target:winexe /codepage:65001 /optimize+ /platform:anycpu "/win32icon:$icon" "/out:$stage\PackLeader.exe" (Join-Path $root 'build\launcher.cs')
+  $verNum = ($version -replace '-.*$', '')
+  if ($verNum -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { $verNum = '0.1.0.0' } elseif (($verNum -split '\.').Count -eq 3) { $verNum = "$verNum.0" }
+  $asmInfo = Join-Path $dist '_AssemblyInfo.cs'
+  @"
+using System.Reflection;
+[assembly: AssemblyProduct("PackLeader")]
+[assembly: AssemblyVersion("$verNum")]
+[assembly: AssemblyFileVersion("$verNum")]
+[assembly: AssemblyInformationalVersion("$version")]
+"@ | Set-Content -Path $asmInfo -Encoding UTF8
+
+  & $csc /nologo /target:winexe /codepage:65001 /optimize+ /platform:anycpu "/win32icon:$icon" "/out:$stage\PackLeader.exe" (Join-Path $root 'build\launcher.cs') $asmInfo
   if ($LASTEXITCODE -ne 0) { throw '启动器编译失败' }
 
   # 单独编一个不含 payload.bin 的 Uninstall.exe（约 30 KB），装完后不再把几十 MB 安装包自己复制一份当卸载程序
   & $csc /nologo /target:winexe /codepage:65001 /optimize+ "/win32icon:$icon" "/out:$stage\Uninstall.exe" `
-    (Join-Path $root 'build\installer.cs') (Join-Path $root 'build\installer-ui.cs')
+    (Join-Path $root 'build\installer.cs') (Join-Path $root 'build\installer-ui.cs') $asmInfo
   if ($LASTEXITCODE -ne 0) { throw '卸载程序编译失败' }
 
   # ---------- 4. 负载打包（PLGZ 流式 GZip 压缩容器） ----------
@@ -217,7 +228,8 @@ try {
   $suffix = if ($NoBundleNode) { '-lite' } else { '' }
   $setup = Join-Path $dist "PackLeader-Setup-$version$suffix.exe"
   & $csc /nologo /target:winexe /codepage:65001 /optimize+ "/win32icon:$icon" "/resource:$payload,payload.bin" "/out:$setup" `
-    (Join-Path $root 'build\installer.cs') (Join-Path $root 'build\installer-ui.cs')
+    (Join-Path $root 'build\installer.cs') (Join-Path $root 'build\installer-ui.cs') $asmInfo
+  Remove-Item $asmInfo -Force -ErrorAction SilentlyContinue
   if ($LASTEXITCODE -ne 0) { throw '安装包编译失败' }
 
   # ---------- 6. 便携 zip ----------

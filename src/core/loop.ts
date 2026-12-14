@@ -179,7 +179,6 @@ function headOfDup(s: string, max = 200): string {
 export class Agent {
   private opts: AgentOptions
   private insertQueue: PendingInsert[]
-  private pendingApproval: string | null = null
   /** 本会话内已授权「同类操作不再问」的 key（tool:目标） */
   private readonly sessionAllowed = new Set<string>()
   /** 可逐轮设置：GUI 点「停止」时中断当前轮，不需要重建 Agent */
@@ -587,7 +586,7 @@ export class Agent {
   }
 
   async runTurn(userText: string, files?: Attachment[]): Promise<TurnResult> {
-    const { session, llm, renderer, audit, policy, tools } = this.opts
+    const { session, llm, renderer, audit, tools } = this.opts
     const turn = session.nextTurn()
     const maxSteps = this.opts.maxSteps ?? DEFAULT_MAX_STEPS
     const warnAt = budgetWarnAt(maxSteps)

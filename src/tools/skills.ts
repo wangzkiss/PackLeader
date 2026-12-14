@@ -595,7 +595,6 @@ export function createSkillTools(opts: {
         // 拼 MCP 工具名与参数
         let mcpTool = ''
         const mcpArgs: Record<string, unknown> = {}
-        const conn = optString(args, 'connection')
         const db = optString(args, 'database')
         if (action === 'connections') mcpTool = 'dbx_list_connections'
         else if (action === 'tools') mcpTool = '--list-tools'

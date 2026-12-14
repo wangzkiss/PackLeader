@@ -53,6 +53,8 @@ export interface DialogState {
 
 export interface State {
   connected: boolean
+  version: string
+  nodeVersion: string
   sessionId: string
   title: string
   cwd: string
@@ -128,6 +130,8 @@ const emptyUsage: Usage = {
 
 export const initialState = (): State => ({
   connected: false,
+  version: '',
+  nodeVersion: '',
   sessionId: '',
   title: '新对话',
   cwd: '',
@@ -337,6 +341,8 @@ const applyEvent = (s: State, e: HostEvent): State => {
       return {
         ...next,
         connected: true,
+        version: typeof e.version === 'string' && e.version ? e.version : s.version,
+        nodeVersion: typeof e.nodeVersion === 'string' && e.nodeVersion ? e.nodeVersion : s.nodeVersion,
         sessionId,
         title: String(e.title ?? '新对话'),
         cwd: String(e.cwd ?? ''),

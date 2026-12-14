@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { registerSecret } from './redact.ts'
+import { APP_VERSION } from './version.ts'
 import type { Tool, ToolContext, ToolOutcome } from './tools.ts'
 import type { ImageRef } from './types.ts'
 
@@ -62,7 +63,7 @@ export interface McpServerStatus {
 }
 
 const PROTOCOL_VERSION = '2024-11-05'
-const CLIENT_INFO = { name: 'PackLeader', version: '0.1.0' }
+const CLIENT_INFO = { name: 'PackLeader', version: APP_VERSION }
 const DEFAULT_CONNECT_TIMEOUT_MS = 20_000
 const DEFAULT_CALL_TIMEOUT_MS = 120_000
 const SENSITIVE_KEY_RE = /(?:key|token|secret|pass|pwd|auth|cookie|cred)/i

@@ -9,12 +9,34 @@ const Gear = () => (
   </svg>
 )
 
-export function TitleBar({ title, connected, onSettings, onSkills }: { title: string; connected: boolean; onSettings: () => void; onSkills: () => void }) {
+export function TitleBar({
+  title,
+  version,
+  nodeVersion,
+  connected,
+  onSettings,
+  onSkills,
+}: {
+  title: string
+  version?: string
+  nodeVersion?: string
+  connected: boolean
+  onSettings: () => void
+  onSkills: () => void
+}) {
   return (
     <header className="titlebar">
       <div className="brand">
         <span className="brand-logo">P</span>
         <span className="brand-name">PackLeader</span>
+        {version && (
+          <span
+            className="brand-ver mono"
+            title={nodeVersion ? `PackLeader v${version} · Node ${nodeVersion}` : `PackLeader v${version}`}
+          >
+            v{version}
+          </span>
+        )}
       </div>
       <div className="title-pill" title={title}>
         <span className={`title-dot${connected ? ' on' : ''}`} />

@@ -10,7 +10,7 @@ import { copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 
 import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import type { Tool } from '../core/tools.ts'
 import { needString, optNumber, optString } from '../core/tools.ts'
-import { unifiedDiff, type DiffPreview } from '../core/diff.ts'
+import { unifiedDiff } from '../core/diff.ts'
 
 const SKIP_DIRS = new Set([
   'node_modules', '.git', 'dist', 'build', 'out', '.next', 'coverage',

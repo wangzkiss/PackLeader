@@ -11,10 +11,32 @@
 
 import type { LlmMessage, ToolCall, ToolSchema } from '../core/types.ts'
 
+export type ApiStyle = 'openai' | 'anthropic'
+
+/** 根据显式配置或端点地址推断接口协议（支持阿里云百炼 /apps/anthropic、api.anthropic.com 等） */
+export function resolveApiStyle(baseURL: string, explicit?: ApiStyle): ApiStyle {
+  if (explicit === 'anthropic' || explicit === 'openai') return explicit
+  const u = (baseURL ?? '').trim().replace(/\/+$/, '')
+  if (/\/anthropic(?:\/v\d+)?$/i.test(u) || /:\/\/[^/]*anthropic\.com(?:\/|$)/i.test(u) || /\/messages$/i.test(u)) {
+    return 'anthropic'
+  }
+  return 'openai'
+}
+
+/** 构造 Anthropic Messages API 的请求地址 */
+export function anthropicMessagesUrl(baseURL: string): string {
+  const clean = baseURL.trim().replace(/\/+$/, '')
+  if (/\/messages$/i.test(clean)) return clean
+  if (/\/v\d+$/i.test(clean)) return `${clean}/messages`
+  return `${clean}/v1/messages`
+}
+
 export interface OpenAiConfig {
   baseURL: string
   apiKey: string
   model: string
+  /** 接口协议：留空则按 baseURL 自动识别（OpenAI /chat/completions 或 Anthropic /v1/messages） */
+  api?: ApiStyle
   temperature?: number
   maxTokens?: number
   timeoutMs?: number
@@ -175,6 +197,87 @@ export class OpenAiClient {
     })
   }
 
+  /** 将内部 LlmMessage[] 转为 Anthropic Messages API 格式（提取 system，合并连续同 role） */
+  private toAnthropicWire(messages: LlmMessage[]): {
+    system?: string
+    messages: Array<{ role: 'user' | 'assistant'; content: string | Array<Record<string, unknown>> }>
+  } {
+    const sysParts: string[] = []
+    const raw: Array<{ role: 'user' | 'assistant'; blocks: Array<Record<string, unknown>> }> = []
+
+    for (const m of messages) {
+      if (m.role === 'system') {
+        if (m.content?.trim()) sysParts.push(m.content)
+        continue
+      }
+      if (m.role === 'assistant') {
+        const blocks: Array<Record<string, unknown>> = []
+        if (m.content) blocks.push({ type: 'text', text: m.content })
+        for (const c of m.toolCalls ?? []) {
+          let input: Record<string, unknown> = c.args ?? {}
+          if ((!input || !Object.keys(input).length) && c.rawArguments) {
+            try {
+              const parsed = JSON.parse(c.rawArguments)
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) input = parsed
+            } catch {
+              /* 保持 {} */
+            }
+          }
+          blocks.push({ type: 'tool_use', id: c.id, name: c.name, input })
+        }
+        if (blocks.length) raw.push({ role: 'assistant', blocks })
+        continue
+      }
+      if (m.role === 'tool') {
+        raw.push({
+          role: 'user',
+          blocks: [
+            {
+              type: 'tool_result',
+              tool_use_id: m.toolCallId ?? '',
+              content: m.content || '(空返回)',
+            },
+          ],
+        })
+        continue
+      }
+      // user 消息
+      const blocks: Array<Record<string, unknown>> = []
+      if (m.images?.length) {
+        for (const img of m.images) {
+          blocks.push({
+            type: 'image',
+            source: { type: 'base64', media_type: img.mime, data: img.dataBase64 },
+          })
+        }
+      }
+      if (m.content) blocks.push({ type: 'text', text: m.content })
+      if (!blocks.length) blocks.push({ type: 'text', text: ' ' })
+      raw.push({ role: 'user', blocks })
+    }
+
+    // Anthropic 要求 user / assistant 严格交替：相邻同 role 合并进同一条消息
+    const merged: Array<{ role: 'user' | 'assistant'; content: string | Array<Record<string, unknown>> }> = []
+    for (const item of raw) {
+      const prev = merged[merged.length - 1]
+      if (prev && prev.role === item.role) {
+        const prevBlocks = Array.isArray(prev.content)
+          ? prev.content
+          : [{ type: 'text', text: prev.content }]
+        prev.content = [...prevBlocks, ...item.blocks]
+      } else if (item.blocks.length === 1 && item.blocks[0]!.type === 'text') {
+        merged.push({ role: item.role, content: String(item.blocks[0]!.text ?? '') })
+      } else {
+        merged.push({ role: item.role, content: item.blocks })
+      }
+    }
+
+    return {
+      ...(sysParts.length ? { system: sysParts.join('\n\n') } : {}),
+      messages: merged,
+    }
+  }
+
   async chat(opts: ChatOptions): Promise<ChatResult> {
     const started = Date.now()
     const retries = Math.max(0, this.cfg.retries ?? 2)
@@ -216,22 +319,65 @@ export class OpenAiClient {
 
   /** 单次请求：首字节超时、块间空闲超时都在这一层看着 */
   private async once(opts: ChatOptions, started: number): Promise<ChatResult> {
-    const url = `${this.cfg.baseURL.replace(/\/+$/, '')}/chat/completions`
-    const body: Record<string, unknown> = {
-      model: this.cfg.model,
-      messages: this.toWire(opts.messages),
-      stream: true,
-      stream_options: { include_usage: true },
-      temperature: this.cfg.temperature,
-      ...(this.cfg.maxTokens ? { max_tokens: this.cfg.maxTokens } : {}),
-      ...(this.cfg.extraBody ?? {}),
-    }
-    if (opts.tools.length) {
-      body.tools = opts.tools.map((t) => ({
-        type: 'function',
-        function: { name: t.name, description: t.description, parameters: t.parameters },
-      }))
-      body.tool_choice = 'auto'
+    const apiStyle = resolveApiStyle(this.cfg.baseURL, this.cfg.api)
+    const isAnthropic = apiStyle === 'anthropic'
+    let url: string
+    let headers: Record<string, string>
+    let body: Record<string, unknown>
+
+    if (isAnthropic) {
+      url = anthropicMessagesUrl(this.cfg.baseURL)
+      const wire = this.toAnthropicWire(opts.messages)
+      const extra: Record<string, unknown> = { ...(this.cfg.extraBody ?? {}) }
+      // Anthropic Messages API 不认 OpenAI 的 reasoning_effort 字段，直接透传容易触发 400
+      delete extra.reasoning_effort
+      body = {
+        model: this.cfg.model,
+        max_tokens: this.cfg.maxTokens ?? 8192,
+        ...(wire.system ? { system: wire.system } : {}),
+        messages: wire.messages,
+        stream: true,
+        ...(extra.thinking ? {} : { temperature: this.cfg.temperature }),
+        ...extra,
+      }
+      if (opts.tools.length) {
+        body.tools = opts.tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          input_schema: t.parameters,
+        }))
+      }
+      headers = {
+        'content-type': 'application/json',
+        'anthropic-version': '2023-06-01',
+        ...(this.cfg.apiKey ? { 'x-api-key': this.cfg.apiKey } : {}),
+        accept: 'text/event-stream',
+      }
+    } else {
+      url = `${this.cfg.baseURL.replace(/\/+$/, '')}/chat/completions`
+      body = {
+        model: this.cfg.model,
+        messages: this.toWire(opts.messages),
+        stream: true,
+        stream_options: { include_usage: true },
+        temperature: this.cfg.temperature,
+        ...(this.cfg.maxTokens ? { max_tokens: this.cfg.maxTokens } : {}),
+        ...(this.cfg.extraBody ?? {}),
+      }
+      if (opts.tools.length) {
+        body.tools = opts.tools.map((t) => ({
+          type: 'function',
+          function: { name: t.name, description: t.description, parameters: t.parameters },
+        }))
+        body.tool_choice = 'auto'
+      }
+      headers = {
+        'content-type': 'application/json',
+        // 空 key ＝ 这家端点不校验鉴权（本地 llama.cpp / 中转网关常见），此时干脆不发这个头，
+        // 免得带上一个空的 `Bearer ` 反被某些网关当成错误凭证
+        ...(this.cfg.apiKey ? { authorization: `Bearer ${this.cfg.apiKey}` } : {}),
+        accept: 'text/event-stream',
+      }
     }
 
     const firstByteMs = this.cfg.firstByteMs ?? LLM_DEFAULT_TIMEOUTS.firstByteMs
@@ -289,13 +435,7 @@ export class OpenAiClient {
     try {
       res = await fetch(url, {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          // 空 key ＝ 这家端点不校验鉴权（本地 llama.cpp / 中转网关常见），此时干脆不发这个头，
-          // 免得带上一个空的 `Bearer ` 反被某些网关当成错误凭证
-          ...(this.cfg.apiKey ? { authorization: `Bearer ${this.cfg.apiKey}` } : {}),
-          accept: 'text/event-stream',
-        },
+        headers,
         body: JSON.stringify(body),
         signal: ctrl.signal,
       })
@@ -327,9 +467,85 @@ export class OpenAiClient {
 
     const decoder = new TextDecoder()
     let buffer = ''
+    let streamErr: LlmError | null = null
+    const consumeAnthropic = (raw: string): boolean => {
+      const lines = raw.replace(/\r\n/g, '\n').split('\n')
+      let eventName = ''
+      const dataLines: string[] = []
+      for (const l of lines) {
+        if (l.startsWith('event:')) eventName = l.slice(6).trim()
+        else if (l.startsWith('data:')) dataLines.push(l.slice(5).trim())
+      }
+      const data = dataLines.join('')
+      if (!data) return true
+      let chunk: any
+      try {
+        chunk = JSON.parse(data)
+      } catch {
+        return true
+      }
+      const evType = chunk.type || eventName
+      if (evType === 'error') {
+        const msg = chunk.error?.message ?? chunk.message ?? data
+        const detail = typeof msg === 'string' ? msg : JSON.stringify(msg)
+        const code = isContextOverflowError(400, detail) ? 'context-overflow' : undefined
+        streamErr = new LlmError(`LLM 错误：${detail.slice(0, 500)}`, false, { code })
+        return false
+      }
+      if (evType === 'message_start' && chunk.message?.usage) {
+        const u = chunk.message.usage
+        usage.prompt = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
+        usage.cacheRead = u.cache_read_input_tokens ?? usage.cacheRead
+        usage.cacheWrite = u.cache_creation_input_tokens ?? usage.cacheWrite
+        if (typeof u.output_tokens === 'number' && u.output_tokens > 0) usage.completion = u.output_tokens
+        return true
+      }
+      if (evType === 'content_block_start') {
+        const idx = typeof chunk.index === 'number' ? chunk.index : 0
+        const blk = chunk.content_block
+        if (blk?.type === 'tool_use') {
+          const initialArgs =
+            blk.input && typeof blk.input === 'object' && Object.keys(blk.input).length > 0
+              ? JSON.stringify(blk.input)
+              : ''
+          pending.set(idx, { id: String(blk.id ?? ''), name: String(blk.name ?? ''), args: initialArgs })
+        }
+        return true
+      }
+      if (evType === 'content_block_delta') {
+        const idx = typeof chunk.index === 'number' ? chunk.index : 0
+        const delta = chunk.delta ?? {}
+        if (delta.type === 'text_delta' && typeof delta.text === 'string' && delta.text) {
+          text += delta.text
+          opts.onText?.(delta.text)
+        } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking) {
+          reasoning += delta.thinking
+          opts.onReasoning?.(delta.thinking)
+        } else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
+          const cur = pending.get(idx) ?? { id: '', name: '', args: '' }
+          cur.args += delta.partial_json
+          pending.set(idx, cur)
+        }
+        return true
+      }
+      if (evType === 'message_delta') {
+        const stop = chunk.delta?.stop_reason
+        if (stop) finish = stop === 'tool_use' ? 'tool_calls' : stop === 'end_turn' ? 'stop' : String(stop)
+        if (chunk.usage) {
+          if (typeof chunk.usage.output_tokens === 'number') usage.completion = chunk.usage.output_tokens
+          if (typeof chunk.usage.input_tokens === 'number' && usage.prompt <= 0) usage.prompt = chunk.usage.input_tokens
+        }
+        return true
+      }
+      if (evType === 'message_stop') return false
+      return true
+    }
+
     const consume = (raw: string): boolean => {
+      if (isAnthropic) return consumeAnthropic(raw)
       // 一个 SSE 事件可能有多行 data:
       const data = raw
+        .replace(/\r\n/g, '\n')
         .split('\n')
         .filter((l) => l.startsWith('data:'))
         .map((l) => l.slice(5).trim())
@@ -385,7 +601,7 @@ export class OpenAiClient {
         const { value, done: eof } = await reader.read()
         if (eof) break
         resetIdle()
-        buffer += decoder.decode(value, { stream: true })
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
         let sep = buffer.indexOf('\n\n')
         while (sep !== -1) {
           const raw = buffer.slice(0, sep)
@@ -403,6 +619,7 @@ export class OpenAiClient {
       cleanup()
     }
     if (!done && buffer.trim()) consume(buffer)
+    if (streamErr) throw streamErr
 
     // 有的网关（vLLM / LM Studio / 部分代理）不认 stream_options，流里一条 usage 都不带。
     // 这时别报 0：0 会被界面算成「上下文利用率 0%」，看着像这一轮什么都没发出去。

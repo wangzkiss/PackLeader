@@ -31,7 +31,7 @@ import { llmTimeoutsOf, loadSettingsSync, providersOf, reasoningFrom, reasoningE
 import { registerSkillSecrets } from './core/skills.ts'
 import { PERF_MODES } from './core/settings.ts'
 import type { PerfMode } from './core/settings.ts'
-import { PerfLog, newRunId, logsDir, resolveLogsDir, perfDir } from './core/perf.ts'
+import { PerfLog, newRunId, resolveLogsDir, perfDir } from './core/perf.ts'
 import { analyze, loadPerfRecords, renderPerfReport } from './core/perfreport.ts'
 import type { Mode } from './core/types.ts'
 import { OpenAiClient } from './llm/openai.ts'
@@ -41,7 +41,8 @@ import { TerminalApprover } from './tui/approval.ts'
 import { decideInterrupt } from './core/interrupt.ts'
 import { CliRenderer, bold, cyan, dim, gray, green, red, yellow } from './tui/render.ts'
 
-const VERSION = '0.1.0'
+import { APP_VERSION } from './core/version.ts'
+const VERSION = APP_VERSION
 const BOOL_FLAGS = new Set([
   'yes', 'deny', 'json', 'continue', 'no-color', 'force', 'cost', 'help', 'version', 'show-reasoning', 'repl', 'tray', 'ps', 'dev',
 ])

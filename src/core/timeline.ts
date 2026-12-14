@@ -276,7 +276,7 @@ export class TurnTimeline {
     return { label: `执行 ${oldest.name}`, since: oldest.startedAt, running: true }
   }
 
-  stats(at: number = Date.now()): TurnStats {
+  stats(_at: number = Date.now()): TurnStats {
     let ms = 0
     let failed = 0
     let running = 0

@@ -254,3 +254,83 @@ export interface HostEvent {
   session?: string
   [k: string]: unknown
 }
+
+export type UsageRange = 'today' | '24h' | '7d' | '30d' | 'month' | 'all'
+
+export interface UsageMonthOption {
+  month: string
+  totalTokens: number
+  costRmb: number
+  requests: number
+}
+
+export interface UsageBucket {
+  key: string
+  label: string
+  tokens: number
+  inputUncached: number
+  cacheRead: number
+  cacheWrite: number
+  completion: number
+  requests: number
+  costRmb: number
+}
+
+export interface UsageModelRow {
+  model: string
+  requests: number
+  inputUncached: number
+  cacheRead: number
+  cacheWrite: number
+  completion: number
+  totalTokens: number
+  costRmb: number
+  sharePct: number
+  avgMs: number
+  priced: boolean
+}
+
+export interface UsageRecentRow {
+  id: number
+  at: number
+  sessionId: string
+  sessionTitle: string
+  model: string
+  finish: string
+  error: string | null
+  inputUncached: number
+  cacheRead: number
+  cacheWrite: number
+  completion: number
+  totalTokens: number
+  costRmb: number
+  ms: number
+}
+
+export interface UsageSummary {
+  totalTokens: number
+  inputUncached: number
+  cacheRead: number
+  cacheWrite: number
+  completion: number
+  costRmb: number
+  pricedRequests: number
+  requests: number
+  unreportedUsage: number
+  avgTokensPerRequest: number
+  avgMs: number
+}
+
+export interface UsageReport {
+  range: UsageRange
+  month: string
+  rangeLabel: string
+  bucketKind: 'hour' | 'day' | 'month'
+  bucketRangeLabel: string
+  months: UsageMonthOption[]
+  summary: UsageSummary
+  buckets: UsageBucket[]
+  byModel: UsageModelRow[]
+  recent: UsageRecentRow[]
+  generatedAt: number
+}

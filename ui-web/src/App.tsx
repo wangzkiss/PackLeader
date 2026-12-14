@@ -19,7 +19,7 @@ import {
   type ResizeEdge,
 } from './bridge'
 import { initialState, reducer, type QueuedMessage } from './store'
-import type { HostEvent, Mode, ReasoningEffort, SessionItem } from './types'
+import type { HostEvent, Mode, ReasoningEffort, SessionItem, UsageRange, UsageReport } from './types'
 import { TitleBar } from './components/TitleBar'
 import { Sidebar } from './components/Sidebar'
 import { IndexRail } from './components/IndexRail'
@@ -29,6 +29,7 @@ import { Composer } from './components/Composer'
 import { ApprovalCard, QuestionCard } from './components/Cards'
 import { SettingsPanel } from './components/SettingsPanel'
 import { SkillsPanel } from './components/SkillsPanel'
+import { UsagePanel } from './components/UsagePanel'
 import type { SettingsSave } from './components/SettingsPanel'
 import { SessionDialog } from './components/SessionDialog'
 import { FolderPickerDialog, type DirListing } from './components/FolderPickerDialog'
@@ -74,6 +75,11 @@ export default function App() {
   const readySent = useRef(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
+  const [usageOpen, setUsageOpen] = useState(false)
+  const [usageReport, setUsageReport] = useState<UsageReport | null>(null)
+  const [usageLoading, setUsageLoading] = useState(false)
+  const [usageRange, setUsageRange] = useState<UsageRange>('month')
+  const [usageMonth, setUsageMonth] = useState('')
   const [folderOpen, setFolderOpen] = useState(false)
   const [dirListing, setDirListing] = useState<DirListing | null>(null)
   const [dirLoading, setDirLoading] = useState(false)
@@ -123,6 +129,16 @@ export default function App() {
           dirs: Array.isArray(e.dirs) ? (e.dirs as Array<{ name: string; path: string }>) : [],
           ...(typeof e.error === 'string' && e.error ? { error: e.error } : {}),
         })
+        return
+      }
+      if (e.type === 'usage-report') {
+        setUsageLoading(false)
+        if (e.report && typeof e.report === 'object') {
+          const rep = e.report as UsageReport
+          setUsageReport(rep)
+          setUsageRange(rep.range)
+          setUsageMonth(rep.month)
+        }
         return
       }
       dispatch({ type: 'event', e })
@@ -824,6 +840,15 @@ export default function App() {
         connected={state.connected}
         onSettings={openSettings}
         onSkills={() => setSkillsOpen(true)}
+        onUsage={() => {
+          setUsageOpen(true)
+          setUsageLoading(true)
+          void sendCmd({
+            cmd: 'query-usage',
+            range: usageRange,
+            ...(usageRange === 'month' && usageMonth ? { month: usageMonth } : {}),
+          })
+        }}
       />
       <div className="body">
         <Sidebar
@@ -1046,6 +1071,26 @@ export default function App() {
           onSaveMcp={(configJson) => void sendCmd({ cmd: 'mcp-save', configJson })}
           onReconnectMcp={(name) => void sendCmd({ cmd: 'mcp-reconnect', ...(name ? { name } : {}) })}
           onClose={() => setSkillsOpen(false)}
+        />
+      )}
+      {usageOpen && (
+        <UsagePanel
+          report={usageReport}
+          loading={usageLoading}
+          range={usageRange}
+          month={usageMonth}
+          onQuery={(range, month) => {
+            setUsageRange(range)
+            if (month) setUsageMonth(month)
+            setUsageLoading(true)
+            void sendCmd({
+              cmd: 'query-usage',
+              range,
+              ...(month ? { month } : {}),
+            })
+          }}
+          onOpenSession={pickSession}
+          onClose={() => setUsageOpen(false)}
         />
       )}
       {folderOpen && (

@@ -10,6 +10,7 @@ import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { redact } from './redact.ts'
+import { buildUsageReport, type RawLlmCallRecord, type UsageRange, type UsageReport } from './usage.ts'
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -28,10 +29,11 @@ CREATE INDEX IF NOT EXISTS idx_tool_calls_tool ON tool_calls(tool);
 CREATE TABLE IF NOT EXISTS llm_calls (
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, turn INTEGER, step INTEGER,
   model TEXT NOT NULL, msgs INTEGER, tools_n INTEGER,
-  prompt INTEGER, completion INTEGER, cache_read INTEGER,
+  prompt INTEGER, completion INTEGER, cache_read INTEGER, cache_write INTEGER DEFAULT 0,
   ms INTEGER, finish TEXT, error TEXT, at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_llm_calls_session ON llm_calls(session_id, id);
+CREATE INDEX IF NOT EXISTS idx_llm_calls_at ON llm_calls(at);
 CREATE TABLE IF NOT EXISTS approvals (
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, req_id TEXT NOT NULL,
   tool TEXT NOT NULL, reason TEXT, decision TEXT NOT NULL, at INTEGER NOT NULL
@@ -72,6 +74,7 @@ export interface LlmCallRow {
   prompt: number
   completion: number
   cacheRead: number
+  cacheWrite?: number
   ms: number
   finish: string | null
   error?: string
@@ -118,6 +121,11 @@ export class Audit {
       // 老库补列（审计是投影，迁移失败也不影响主链路）
       try {
         db.exec('ALTER TABLE tool_calls ADD COLUMN auto INTEGER DEFAULT 0')
+      } catch {
+        /* 列已存在 */
+      }
+      try {
+        db.exec('ALTER TABLE llm_calls ADD COLUMN cache_write INTEGER DEFAULT 0')
       } catch {
         /* 列已存在 */
       }
@@ -304,7 +312,7 @@ export class Audit {
   recordLlmCall(r: LlmCallRow): void {
     this.exec(
       `INSERT INTO llm_calls (session_id,turn,step,model,msgs,tools_n,prompt,completion,
-         cache_read,ms,finish,error,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         cache_read,cache_write,ms,finish,error,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         r.sessionId,
         r.turn,
@@ -315,12 +323,41 @@ export class Audit {
         r.prompt,
         r.completion,
         r.cacheRead,
+        r.cacheWrite ?? 0,
         r.ms,
         r.finish,
         r.error ? redact(r.error) : null,
         r.at,
       ],
     )
+  }
+
+  /** 用量记录查询看板：聚合 llm_calls，按区间/自然月/时段/模型输出报表 */
+  queryUsageReport(opts: { range?: UsageRange; month?: string; recentLimit?: number; nowMs?: number } = {}): UsageReport {
+    const rawRows = this.all(
+      `SELECT l.id, l.session_id, COALESCE(s.title, '') AS session_title,
+              l.model, l.prompt, l.completion, l.cache_read, COALESCE(l.cache_write, 0) AS cache_write,
+              l.ms, l.finish, l.error, l.at
+       FROM llm_calls l
+       LEFT JOIN sessions s ON s.id = l.session_id
+       ORDER BY l.at ASC, l.id ASC`,
+      [],
+    )
+    const records: RawLlmCallRecord[] = rawRows.map((r) => ({
+      id: Number(r.id ?? 0),
+      sessionId: String(r.session_id ?? ''),
+      sessionTitle: String(r.session_title ?? ''),
+      model: String(r.model ?? ''),
+      prompt: Number(r.prompt ?? 0),
+      completion: Number(r.completion ?? 0),
+      cacheRead: Number(r.cache_read ?? 0),
+      cacheWrite: Number(r.cache_write ?? 0),
+      ms: Number(r.ms ?? 0),
+      finish: r.finish == null ? null : String(r.finish),
+      error: r.error == null ? null : String(r.error),
+      at: Number(r.at ?? 0),
+    }))
+    return buildUsageReport(records, opts)
   }
 
   recordApproval(r: { sessionId: string; reqId: string; tool: string; reason: string; decision: string; at: number }): void {
@@ -487,7 +524,24 @@ export class Audit {
           )
           pendingCall = undefined
         }
-        if (e.kind === 'llm/usage') out.llmCalls++
+        if (e.kind === 'llm/usage') {
+          out.llmCalls++
+          this.recordLlmCall({
+            sessionId: id,
+            turn: Number(e.turn ?? cur.turn),
+            step: Number(e.step ?? cur.step),
+            model: String(e.model ?? start.model ?? ''),
+            msgs: 0,
+            toolsN: 0,
+            prompt: Number(e.prompt ?? 0),
+            completion: Number(e.completion ?? 0),
+            cacheRead: Number(e.cacheRead ?? 0),
+            cacheWrite: Number(e.cacheWrite ?? 0),
+            ms: Number(e.ms ?? 0),
+            finish: 'stop',
+            at: Number(e.at ?? 0),
+          })
+        }
       }
       const last = events[events.length - 1] as { at: number }
       this.upsertSession({

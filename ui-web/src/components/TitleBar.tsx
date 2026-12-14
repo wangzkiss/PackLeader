@@ -16,6 +16,7 @@ export function TitleBar({
   connected,
   onSettings,
   onSkills,
+  onUsage,
 }: {
   title: string
   version?: string
@@ -23,6 +24,7 @@ export function TitleBar({
   connected: boolean
   onSettings: () => void
   onSkills: () => void
+  onUsage: () => void
 }) {
   return (
     <header className="titlebar">
@@ -45,6 +47,16 @@ export function TitleBar({
       <div className="win-actions">
         <button className="win-btn gear-btn" title="设置（模型端点 / API Key）" onClick={onSettings}>
           <Gear />
+        </button>
+        <button className="win-btn gear-btn" title="用量记录查询看板" onClick={onUsage}>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+            <path
+              d="M2.5 13.5h11M4.2 11.2V7.8M8 11.2V3.5M11.8 11.2V5.8"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
+          </svg>
         </button>
         <button className="win-btn gear-btn" title="插件与 MCP 服务" onClick={onSkills}>
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>

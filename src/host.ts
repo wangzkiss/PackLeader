@@ -2162,6 +2162,23 @@ async function main(): Promise<void> {
         }
         break
       }
+      case 'query-usage': {
+        const reqId = cmd.requestId ?? null
+        const rawRange = String(cmd.range ?? 'month')
+        const range =
+          rawRange === 'today' ||
+          rawRange === '24h' ||
+          rawRange === '7d' ||
+          rawRange === '30d' ||
+          rawRange === 'month' ||
+          rawRange === 'all'
+            ? rawRange
+            : 'month'
+        const month = typeof cmd.month === 'string' && /^\d{4}-\d{2}$/.test(cmd.month) ? cmd.month : undefined
+        const report = audit.queryUsageReport({ range, month, recentLimit: 80 })
+        send({ type: 'usage-report', requestId: reqId, report })
+        break
+      }
       case 'cwd': {
         // 切 workspace：策略与工具都要重建（GUI 里换项目）。
         // 只在「当前会话自己这一轮在跑」时停：换了工具根，这一轮继续跑在旧根上会让人意外。

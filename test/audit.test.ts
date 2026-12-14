@@ -99,3 +99,142 @@ test('audit: rebuild 不会往 tool-calls 日志里追加副本', async () => {
     audit.close()
   }
 })
+
+test('audit: queryUsageReport 按自然月/模型/时段聚合 token 与费用，并关联会话标题', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-usage-'))
+  const audit = await Audit.open(join(dataDir, 'audit.sqlite'))
+  try {
+    const now = new Date(2026, 11, 14, 15, 30, 0).getTime()
+    const prevMonth = new Date(2026, 10, 20, 10, 0, 0).getTime()
+
+    audit.upsertSession({
+      id: 'sess-a',
+      title: '需求排查会话',
+      cwd: dataDir,
+      model: 'deepseek-chat',
+      mode: 'guarded',
+      createdAt: now - 10_000,
+      updatedAt: now,
+      turns: 2,
+      events: 8,
+    })
+
+    // 本月 DeepSeek 调用：prompt=10000 含 cacheRead=6000，所以未缓存输入=4000，输出=1000，合计=11000
+    audit.recordLlmCall({
+      sessionId: 'sess-a',
+      turn: 1,
+      step: 1,
+      model: 'deepseek-chat',
+      msgs: 4,
+      toolsN: 6,
+      prompt: 10_000,
+      completion: 1_000,
+      cacheRead: 6_000,
+      cacheWrite: 0,
+      ms: 820,
+      finish: 'stop',
+      at: now - 3600_000,
+    })
+    // 本月一次未上报 usage 的失败请求
+    audit.recordLlmCall({
+      sessionId: 'sess-a',
+      turn: 1,
+      step: 2,
+      model: 'deepseek-flash',
+      msgs: 5,
+      toolsN: 6,
+      prompt: 0,
+      completion: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      ms: 120,
+      finish: null,
+      error: '401 unauthorized',
+      at: now - 1000,
+    })
+    // 上月 Claude 调用（含 cacheWrite）
+    audit.recordLlmCall({
+      sessionId: 'sess-a',
+      turn: 1,
+      step: 1,
+      model: 'claude-sonnet-4',
+      msgs: 3,
+      toolsN: 4,
+      prompt: 5_000,
+      completion: 500,
+      cacheRead: 1_000,
+      cacheWrite: 1_000,
+      ms: 600,
+      finish: 'stop',
+      at: prevMonth,
+    })
+
+    const dec = audit.queryUsageReport({ range: 'month', month: '2026-12', nowMs: now })
+    assert.equal(dec.month, '2026-12')
+    assert.equal(dec.summary.requests, 2)
+    assert.equal(dec.summary.unreportedUsage, 1)
+    assert.equal(dec.summary.inputUncached, 4_000)
+    assert.equal(dec.summary.cacheRead, 6_000)
+    assert.equal(dec.summary.cacheWrite, 0)
+    assert.equal(dec.summary.completion, 1_000)
+    assert.equal(dec.summary.totalTokens, 11_000)
+    assert.ok(dec.summary.costRmb > 0)
+    assert.equal(dec.byModel.length, 2)
+    assert.equal(dec.byModel[0]!.model, 'deepseek-chat')
+    assert.equal(Math.round(dec.byModel[0]!.sharePct), 100)
+    assert.equal(dec.recent[0]!.sessionTitle, '需求排查会话')
+    assert.equal(dec.recent[0]!.finish, 'error')
+    assert.equal(dec.months.length, 2)
+    assert.equal(dec.months[0]!.month, '2026-12')
+    assert.equal(dec.months[1]!.month, '2026-11')
+
+    const nov = audit.queryUsageReport({ range: 'month', month: '2026-11', nowMs: now })
+    assert.equal(nov.summary.requests, 1)
+    assert.equal(nov.summary.inputUncached, 3_000)
+    assert.equal(nov.summary.cacheRead, 1_000)
+    assert.equal(nov.summary.cacheWrite, 1_000)
+    assert.equal(nov.summary.totalTokens, 5_500)
+
+    const today = audit.queryUsageReport({ range: 'today', nowMs: now })
+    assert.equal(today.bucketKind, 'hour')
+    assert.equal(today.buckets.length, 24)
+    assert.equal(today.summary.requests, 2)
+  } finally {
+    audit.close()
+  }
+})
+
+test('audit: rebuild 会把 session.jsonl 的 llm/usage 投影回 llm_calls', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-usage-rebuild-'))
+  const s = await Session.create(dataDir, { cwd: dataDir, model: 'deepseek-chat', baseURL: 'u', mode: 'guarded', version: '0' })
+  await s.append({ kind: 'turn/start', turn: 1 })
+  await s.append({ kind: 'user/message', text: '测试用量重建' })
+  await s.append({
+    kind: 'llm/usage',
+    turn: 1,
+    step: 1,
+    prompt: 2000,
+    completion: 300,
+    cacheRead: 500,
+    cacheWrite: 100,
+    ms: 450,
+    model: 'deepseek-chat',
+  })
+  await s.append({ kind: 'turn/end', turn: 1, reason: 'done' })
+
+  const audit = await Audit.open(join(dataDir, 'audit.sqlite'))
+  try {
+    const r = await audit.rebuild(join(dataDir, 'sessions'))
+    assert.equal(r.llmCalls, 1)
+    const rep = audit.queryUsageReport({ range: 'all' })
+    assert.equal(rep.summary.requests, 1)
+    assert.equal(rep.summary.inputUncached, 1400)
+    assert.equal(rep.summary.cacheRead, 500)
+    assert.equal(rep.summary.cacheWrite, 100)
+    assert.equal(rep.summary.completion, 300)
+    assert.equal(rep.summary.totalTokens, 2300)
+    assert.equal(rep.recent[0]!.sessionTitle, '测试用量重建')
+  } finally {
+    audit.close()
+  }
+})

@@ -169,6 +169,7 @@ namespace PackLeader
             // 无需等到 OnShown 再做一次不可见的 WM_PAINT，直接在此处并行启动 WebView2 与 host，省下 ~95ms！
             Perf.Point("init-start");
             SetupWeb();
+            Perf.Begin("host-spawn");
             StartHost();
             Perf.Span("host-spawn");
         }
@@ -182,6 +183,7 @@ namespace PackLeader
         /** 建 WebView2 控件并挂事件（从 OnShown 延后调用，避免拖慢首次绘制） */
         private void SetupWeb()
         {
+            Perf.Begin("web-ctor");
             _web = new WebView2();
             _web.Dock = DockStyle.Fill;
             _web.DefaultBackgroundColor = Color.FromArgb(0x07, 0x07, 0x08);
@@ -208,6 +210,7 @@ namespace PackLeader
 
             try
             {
+                Perf.Begin("webview-init");
                 string userData = !string.IsNullOrWhiteSpace(_opt.DataDir)
                     ? Path.Combine(_opt.DataDir, "webview2")
                     : Path.Combine(
@@ -269,6 +272,7 @@ namespace PackLeader
                 if (_opt.Dev) core.OpenDevToolsWindow();
             };
 
+            Perf.Begin("navigate-done");
             core.Navigate("https://packleader.example/index.html");
 
             // 托盘/采样/父进程看护都不影响首帧：非 tray 模式等窗口显出来再做（见 RevealWindow），
@@ -1268,6 +1272,7 @@ namespace PackLeader
     {
         private static readonly Stopwatch Clock = Stopwatch.StartNew();
         private static readonly object Gate = new object();
+        private static readonly Dictionary<string, long> Starts = new Dictionary<string, long>();
         private static readonly bool Enabled = !string.Equals(
             Environment.GetEnvironmentVariable("PL_PERF"), "off", StringComparison.OrdinalIgnoreCase);
         private static readonly string Run = Environment.GetEnvironmentVariable("PL_PERF_RUN")
@@ -1282,6 +1287,11 @@ namespace PackLeader
         }
 
         private static long NowMs() { return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); }
+
+        public static void Begin(string name)
+        {
+            lock (Gate) { Starts[name] = (long)Clock.Elapsed.TotalMilliseconds; }
+        }
 
         public static void Begin()
         {
@@ -1302,11 +1312,22 @@ namespace PackLeader
 
         public static void Span(string name)
         {
+            long nowElapsed = (long)Clock.Elapsed.TotalMilliseconds;
+            long duration = nowElapsed;
+            lock (Gate)
+            {
+                long started;
+                if (Starts.TryGetValue(name, out started))
+                {
+                    duration = Math.Max(0, nowElapsed - started);
+                    Starts.Remove(name);
+                }
+            }
             long now = NowMs();
             Write("{\"v\":1,\"src\":\"desk\",\"run\":" + SimpleJson.Quote(Run) + ",\"ts\":"
                 + now + ",\"mono\":" + Math.Max(0, now - T0)
                 + ",\"type\":\"span\",\"name\":" + SimpleJson.Quote(name)
-                + ",\"dur_ms\":" + (long)Clock.Elapsed.TotalMilliseconds + "}");
+                + ",\"dur_ms\":" + duration + "}");
         }
 
         public static void Point(string name)

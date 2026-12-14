@@ -89,6 +89,21 @@ test('5xx 也重试', async () => {
   }
 })
 
+test('SSE 只有 DONE 的空响应也会重试', async () => {
+  const srv = await serve((_req, res, n) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end(n === 1 ? 'data: [DONE]\n\n' : okStream('恢复了'))
+  })
+  const client = new OpenAiClient({ baseURL: srv.url, apiKey: 'sk-t', model: 'm', retries: 1, retryBaseMs: 10 })
+  try {
+    const r = await client.chat({ messages, tools: [] })
+    assert.equal(r.text, '恢复了')
+    assert.equal(srv.hits, 2)
+  } finally {
+    await srv.close()
+  }
+})
+
 test('401 不重试：配置错了重试多少次都没用', async () => {
   const srv = await serve((_req, res) => {
     res.writeHead(401, { 'content-type': 'application/json' })

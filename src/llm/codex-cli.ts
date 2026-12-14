@@ -240,6 +240,10 @@ function killTree(child: ChildProcess): void {
   }
 }
 
+function isTransientCodexFailure(message: string): boolean {
+  return /(?:HTTP|status)\s*5\d\d|service unavailable|temporarily unavailable|upstream.*(?:busy|unavailable)|try again later/i.test(message)
+}
+
 export function managedCodexDir(dataDir: string): string {
   return join(dataDir, 'tools', 'codex')
 }
@@ -928,6 +932,15 @@ export async function runCodexTurn(
   try {
     const existingThread = session.meta.codexThreadId
     let res = await execOnce(existingThread)
+
+    // A gateway can fail before Codex emits any event (for example a 503
+    // while pricing or routing a model). Retry once, but only before any
+    // output/tool event exists so a tool is never executed twice.
+    if (!res.cancelled && !res.emittedAny && res.failedMsg && isTransientCodexFailure(`${res.failedMsg}\n${res.stderrTail}`)) {
+      renderer?.onNotice?.('Codex 上游暂时不可用，1 秒后自动重试一次…')
+      await new Promise<void>((resolve) => setTimeout(resolve, 1000))
+      res = await execOnce(existingThread)
+    }
 
     // 如果旧的 Codex thread 失效/找不到且本轮尚未产生任何输出，自动清掉 threadId 并开新线程重试一次
     if (

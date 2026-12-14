@@ -215,4 +215,58 @@ if (!isResume) {
       await new Promise<void>((ok) => srv.close(() => ok()))
     }
   })
+
+  it('Codex 503 且没有输出时自动重试一次，不重复执行已有输出的任务', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'pl-codex-retry-'))
+    const mockScript = join(dir, 'fake-codex-retry.mjs')
+    const marker = join(dir, 'attempts')
+    await writeFile(
+      mockScript,
+      `
+import { existsSync, writeFileSync } from 'node:fs'
+const marker = ${JSON.stringify(marker)}
+const n = existsSync(marker) ? 2 : 1
+writeFileSync(marker, String(n))
+if (n === 1) {
+  process.stderr.write('unexpected status 503 Service Unavailable: temporarily unavailable\\n')
+  process.exit(1)
+}
+const emit = (o) => process.stdout.write(JSON.stringify(o) + '\\n')
+emit({ type: 'thread.started', thread_id: 'thr-retry-001' })
+emit({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: '重试成功' } })
+emit({ type: 'turn.completed', usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 2 } })
+`,
+      'utf8',
+    )
+    const session = await Session.create(dir, {
+      cwd: dir,
+      model: 'gpt-5.4',
+      baseURL: 'https://new.sharedchat.cc/codex',
+      mode: 'guarded',
+      version: '0.1.0',
+    })
+    const audit = await Audit.open(join(dir, 'audit.sqlite'), { logsDir: join(dir, 'logs') })
+    const notices: string[] = []
+    try {
+      const result = await runCodexTurn(
+        {
+          dataDir: dir,
+          cwd: dir,
+          session,
+          audit,
+          mode: 'guarded',
+          model: 'gpt-5.4',
+          baseURL: 'https://new.sharedchat.cc/codex',
+          apiKey: 'sk-test',
+          renderer: { onNotice: (text: string) => notices.push(text) },
+          commandOverride: { command: process.execPath, prefixArgs: [mockScript] },
+        },
+        'hi',
+      )
+      assert.equal(result.text, '重试成功')
+      assert.ok(notices.some((text) => text.includes('自动重试一次')))
+    } finally {
+      audit.close()
+    }
+  })
 })

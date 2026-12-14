@@ -692,7 +692,7 @@ export class OpenAiClient {
 
     if (finish === null && toolCalls.length) finish = 'tool_calls'
     if (!text && !toolCalls.length && !reasoning) {
-      throw new Error(`LLM 返回空响应（finish=${finish ?? 'null'}）`)
+      throw new LlmError(`LLM 返回空响应（finish=${finish ?? 'null'}）`, true)
     }
     return { text, reasoning, toolCalls, usage, finish, ms: Date.now() - started }
   }

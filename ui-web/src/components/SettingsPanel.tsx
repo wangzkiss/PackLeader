@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ModelsFetchResult } from '../store'
 import type { CodexCliStatus, Provider } from '../types'
+import { FontSettings } from './FontSettings'
 
 export type ProviderApi = '' | 'openai' | 'openai-responses' | 'anthropic' | 'codex-cli'
 
@@ -1130,6 +1131,8 @@ export function SettingsPanel({
             />
             <span>模型支持看图（图片会作为图片发过去，不是只给路径）</span>
           </label>
+
+          <FontSettings />
         </div>
 
         <div className="settings-foot">

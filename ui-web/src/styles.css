@@ -22,7 +22,10 @@
   --green: #4ade80;
   --red: #f87171;
   --amber: #f0b860;
-  font-family: 'Segoe UI Variable Text', 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif;
+  /* 字体栈可由设置面板的「界面字体」覆盖（ui-web/src/font.ts 写这两个变量），这里是内置默认 */
+  --font-sans: 'Segoe UI Variable Text', 'Microsoft YaHei UI', 'Segoe UI', system-ui, 'PingFang SC', 'Noto Sans SC', sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  font-family: var(--font-sans);
   font-size: 13px;
 }
 
@@ -54,7 +57,7 @@ button {
 code,
 pre,
 .mono {
-  font-family: 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  font-family: var(--font-mono);
 }
 
 .grow {
@@ -738,7 +741,7 @@ pre,
   margin-left: 9px;
   color: var(--fainter);
   font-size: 11px;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
 }
 
 .turn-sum-line {
@@ -767,7 +770,7 @@ pre,
   text-align: right;
   color: var(--faint);
   font-size: 10.5px;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -960,7 +963,7 @@ pre,
 .think-dur {
   color: #7c8595;
   font-size: 10.5px;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   white-space: nowrap;
 }
 
@@ -978,7 +981,7 @@ pre,
   min-width: 0;
   color: #7c8595;
   font-size: 10.5px;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1084,7 +1087,7 @@ pre,
   white-space: nowrap;
   color: var(--faint);
   font-size: 10.5px;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
 }
 
 .proc-preview {
@@ -1315,7 +1318,7 @@ pre,
   text-align: right;
   color: var(--faint);
   font-size: 10.5px;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1391,7 +1394,7 @@ pre,
 .tool-ms {
   color: var(--fainter);
   font-size: 10.5px;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   white-space: nowrap;
 }
 
@@ -1459,7 +1462,7 @@ pre,
 }
 
 .step-no {
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   color: #9aa1ac;
   white-space: nowrap;
 }
@@ -1692,7 +1695,7 @@ pre,
 .think-strip-text {
   color: #8fa6ff;
   font-size: 11.5px;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
 }
 
 .dock {
@@ -1980,7 +1983,7 @@ pre,
   min-width: 0;
   gap: 5px;
   color: #aeb6c4;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
@@ -2270,7 +2273,7 @@ pre,
 }
 
 .ctx-pill {
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 10.5px;
   color: #8a9099;
 }
@@ -2288,7 +2291,7 @@ pre,
 }
 
 .model-pill {
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   color: #b8c0ce;
 }
 
@@ -2320,7 +2323,7 @@ pre,
 
 /* 思考等级：紧贴模型名，视觉上从属于它（模型 + 想多深是一件事） */
 .reasoning-pill {
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   margin-left: -2px;
   padding-left: 7px;
   padding-right: 6px;
@@ -2419,7 +2422,7 @@ pre,
   border-radius: 6px;
   color: #e5e7eb;
   font-size: 11.5px;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   outline: none;
 }
 
@@ -2442,7 +2445,7 @@ pre,
   border-radius: 6px;
   color: #e5e7eb;
   font-size: 11.5px;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   text-align: left;
 }
 
@@ -2583,7 +2586,7 @@ pre,
 
 .ctx-line span:last-child {
   color: var(--text-2);
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 10.5px;
   text-align: right;
 }
@@ -2671,6 +2674,100 @@ pre,
   color: var(--fainter);
   font-size: 10.5px;
   line-height: 1.55;
+}
+
+/* ---------- 界面字体（设置面板） ---------- */
+.font-settings {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.font-settings-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.font-settings-head .settings-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.font-reset {
+  flex: none;
+  height: 26px;
+  padding: 0 11px;
+  border: 1px solid var(--border-2, rgba(255, 255, 255, 0.12));
+  border-radius: 6px;
+  color: var(--dim);
+  font-size: 11px;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.font-reset:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+}
+
+.font-reset:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.font-row {
+  margin-top: 12px;
+}
+
+.font-row-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.font-row-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.font-row-hint {
+  font-size: 10.5px;
+  color: var(--fainter);
+}
+
+.font-row-controls {
+  display: flex;
+  gap: 8px;
+}
+
+.font-select {
+  flex: 0 1 240px;
+  min-width: 0;
+  cursor: pointer;
+  color-scheme: dark;
+}
+
+.font-custom {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.font-preview {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ---------- 技能插件（设置面板） ---------- */
@@ -3009,7 +3106,7 @@ pre,
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
 }
 
 .skill-fields {
@@ -3083,7 +3180,7 @@ pre,
 .provider-endpoint {
   color: var(--fainter);
   font-size: 10.5px;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
 }
 
 .provider-editor {
@@ -3370,7 +3467,7 @@ pre,
   background: #16181d;
   color: var(--text-2);
   font-size: 11px;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
 }
 
 .model-chip:hover {
@@ -3534,7 +3631,7 @@ pre,
   background: #151820;
   color: #cfd3da;
   font-size: 11px;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
 }
 
 .upstream-chip:hover {
@@ -4097,7 +4194,7 @@ pre,
 }
 
 .code-lang {
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
 }
 
 .code-copy {
@@ -4211,7 +4308,7 @@ pre,
   background: rgba(255, 255, 255, 0.06);
   color: #e2e8f0;
   font-size: 11.5px;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
 }
 
 .ask-skip {
@@ -4249,7 +4346,7 @@ pre,
   border: 1px solid rgba(255, 255, 255, 0.06);
   color: #b7c0ce;
   font-size: 11.5px;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   line-height: 1.5;
   max-height: 140px;
   overflow: auto;
@@ -4295,7 +4392,7 @@ pre,
 
 .ap-diff-path {
   color: #e2e8f0;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 11.5px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4306,14 +4403,14 @@ pre,
 
 .ap-diff-add {
   color: #6ee7b7;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 11.5px;
   flex: none;
 }
 
 .ap-diff-del {
   color: #fca5a5;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 11.5px;
   flex: none;
 }
@@ -4328,7 +4425,7 @@ pre,
   max-height: 260px;
   overflow: auto;
   padding: 6px 0;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 11.5px;
   line-height: 1.55;
 }
@@ -4416,7 +4513,7 @@ pre,
   color: #9aa7bd;
   font-size: 11px;
   font-weight: 600;
-  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-family: var(--font-mono);
   display: inline-flex;
   align-items: center;
   justify-content: center;

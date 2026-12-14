@@ -21,6 +21,56 @@ export function SessionDialog({ d, onValue, onConfirm, onClose }: Props) {
     if (d.kind !== 'delete') inputRef.current?.focus()
   }, [d.kind])
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  if (d.kind === 'delete') {
+    return (
+      <div className="settings-mask" onClick={onClose}>
+        <div className="dialog dialog-delete" role="alertdialog" aria-modal="true" aria-labelledby="dlg-danger-title" onClick={(e) => e.stopPropagation()}>
+          <div className="danger-head">
+            <span className="danger-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 6h18" />
+                <path d="M8 6V4.5A1.5 1.5 0 0 1 9.5 3h5A1.5 1.5 0 0 1 16 4.5V6" />
+                <path d="M6 6l1 13.5A1.5 1.5 0 0 0 8.5 21h7a1.5 1.5 0 0 0 1.5-1.5L18 6" />
+                <path d="M10 10.5v6M14 10.5v6" />
+              </svg>
+            </span>
+            <div className="danger-heading">
+              <div className="danger-title" id="dlg-danger-title">
+                {TITLES[d.kind]}
+              </div>
+              <div className="danger-sub">此操作不可恢复</div>
+            </div>
+            <button className="x" onClick={onClose} aria-label="关闭">
+              ×
+            </button>
+          </div>
+          <div className="danger-body">
+            <p className="danger-desc">确定删除这个会话吗？会话记录会一起移除，删除后无法恢复。</p>
+            <div className="danger-target" title={d.session.title || '新对话'}>
+              {d.session.title || '新对话'}
+            </div>
+          </div>
+          <div className="settings-foot danger-foot">
+            <button className="ghost" onClick={onClose} autoFocus>
+              取消
+            </button>
+            <button className="save danger" onClick={onConfirm}>
+              删除会话
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="settings-mask" onClick={onClose}>
       <div className="dialog" onClick={(e) => e.stopPropagation()}>
@@ -30,31 +80,25 @@ export function SessionDialog({ d, onValue, onConfirm, onClose }: Props) {
             ×
           </button>
         </div>
-        {d.kind === 'delete' ? (
-          <div className="dialog-text">
-            删除「{d.session.title || '新对话'}」？会话记录会一起删掉，不能恢复。
-          </div>
-        ) : (
-          <label className="dialog-label">
-            {d.kind === 'rename' ? '新标题' : '分组名（留空 = 取消分组）'}
-            <input
-              ref={inputRef}
-              value={d.value}
-              onChange={(e) => onValue(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') onConfirm()
-                if (e.key === 'Escape') onClose()
-              }}
-              placeholder={d.kind === 'group' ? '例如：前端重构' : '给这个会话起个名字'}
-            />
-          </label>
-        )}
+        <label className="dialog-label">
+          {d.kind === 'rename' ? '新标题' : '分组名（留空 = 取消分组）'}
+          <input
+            ref={inputRef}
+            value={d.value}
+            onChange={(e) => onValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') onConfirm()
+              if (e.key === 'Escape') onClose()
+            }}
+            placeholder={d.kind === 'group' ? '例如：前端重构' : '给这个会话起个名字'}
+          />
+        </label>
         <div className="settings-foot">
           <button className="ghost" onClick={onClose}>
             取消
           </button>
-          <button className={`save${d.kind === 'delete' ? ' danger' : ''}`} onClick={onConfirm}>
-            {d.kind === 'delete' ? '删除' : '确定'}
+          <button className="save" onClick={onConfirm}>
+            确定
           </button>
         </div>
       </div>

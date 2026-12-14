@@ -430,7 +430,7 @@ export class OpenAiClient {
         isFiltered
           ? '模型因内容安全策略拒绝回答（finish=content_filter），建议换一个模型或重新措辞后再试'
           : `LLM 返回空响应（finish=${acc.finish ?? 'null'}）`,
-        false,
+        !isFiltered,
         { code: isFiltered ? 'content-filter' : undefined },
       )
     }

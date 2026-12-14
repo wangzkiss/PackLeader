@@ -31,38 +31,91 @@ try {
   Remove-Item $dist -Recurse -Force -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-  # ---------- 1. 图标：蓝色圆角块 + 白色 P ----------
+  # ---------- 1. 图标：蓝色圆角块 + 白色 P（多尺寸 ICO，Explorer 各视图才有图标） ----------
+  # 以前用 Bitmap.GetHicon() + Icon.Save()，只会写出一个 16x16 的帧，大/中图标视图下 EXE 就成了白纸。
+  # 这里按每个尺寸单独绘制（小尺寸重画而不是缩放大图，边缘更干净），再手工拼 ICO 容器（PNG 压缩帧，Vista+ 全支持）。
   $icon = Join-Path $root 'build\packleader.ico'
-  $n = 256
-  $bmp = New-Object System.Drawing.Bitmap $n, $n
-  $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-  $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
-  $g.Clear([System.Drawing.Color]::Transparent)
-  $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-  $r = 58
-  $d = $r * 2
-  $path.AddArc(8, 8, $d, $d, 180, 90)
-  $path.AddArc($n - 8 - $d, 8, $d, $d, 270, 90)
-  $path.AddArc($n - 8 - $d, $n - 8 - $d, $d, $d, 0, 90)
-  $path.AddArc(8, $n - 8 - $d, $d, $d, 90, 90)
-  $path.CloseFigure()
-  $rect = New-Object System.Drawing.Rectangle 8, 8, ($n - 16), ($n - 16)
-  $grad = New-Object System.Drawing.Drawing2D.LinearGradientBrush $rect, ([System.Drawing.Color]::FromArgb(255, 43, 92, 255)), ([System.Drawing.Color]::FromArgb(255, 22, 48, 170)), 90
-  $g.FillPath($grad, $path)
-  $font = New-Object System.Drawing.Font 'Segoe UI', 150, ([System.Drawing.FontStyle]::Bold), ([System.Drawing.GraphicsUnit]::Pixel)
-  $fmt = New-Object System.Drawing.StringFormat
-  $fmt.Alignment = [System.Drawing.StringAlignment]::Center
-  $fmt.LineAlignment = [System.Drawing.StringAlignment]::Center
-  $g.DrawString('P', $font, [System.Drawing.Brushes]::White, (New-Object System.Drawing.RectangleF 0, 6, $n, $n), $fmt)
-  $g.Dispose()
-  $hicon = $bmp.GetHicon()
-  $iconObj = [System.Drawing.Icon]::FromHandle($hicon)
-  $fsIcon = [System.IO.File]::Create($icon)
-  $iconObj.Save($fsIcon)
-  $fsIcon.Close()
-  $iconObj.Dispose()
-  $bmp.Dispose()
+  function New-PackLeaderIconBitmap([int]$n) {
+    $bmp = New-Object System.Drawing.Bitmap $n, $n
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+    $g.Clear([System.Drawing.Color]::Transparent)
+    $pad = [Math]::Max(1, [Math]::Round($n * 8 / 256))
+    $r = [Math]::Max(1, [Math]::Round($n * 58 / 256))
+    $d = $r * 2
+    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $path.AddArc($pad, $pad, $d, $d, 180, 90)
+    $path.AddArc($n - $pad - $d, $pad, $d, $d, 270, 90)
+    $path.AddArc($n - $pad - $d, $n - $pad - $d, $d, $d, 0, 90)
+    $path.AddArc($pad, $n - $pad - $d, $d, $d, 90, 90)
+    $path.CloseFigure()
+    $rect = New-Object System.Drawing.Rectangle $pad, $pad, ($n - 2 * $pad), ($n - 2 * $pad)
+    $grad = New-Object System.Drawing.Drawing2D.LinearGradientBrush $rect, ([System.Drawing.Color]::FromArgb(255, 43, 92, 255)), ([System.Drawing.Color]::FromArgb(255, 22, 48, 170)), 90
+    $g.FillPath($grad, $path)
+    $fontSize = [Math]::Max(6, [Math]::Round($n * 150 / 256))
+    $font = New-Object System.Drawing.Font 'Segoe UI', ([single]$fontSize), ([System.Drawing.FontStyle]::Bold), ([System.Drawing.GraphicsUnit]::Pixel)
+    $fmt = New-Object System.Drawing.StringFormat
+    $fmt.Alignment = [System.Drawing.StringAlignment]::Center
+    $fmt.LineAlignment = [System.Drawing.StringAlignment]::Center
+    $g.DrawString('P', $font, [System.Drawing.Brushes]::White, (New-Object System.Drawing.RectangleF 0, ([single]($n * 6 / 256)), $n, $n), $fmt)
+    $grad.Dispose(); $font.Dispose(); $fmt.Dispose(); $path.Dispose(); $g.Dispose()
+    return $bmp
+  }
+  # 每个尺寸都写成经典的 32bpp BMP 帧（含 AND 掩码），不用 PNG 压缩帧：
+  # GDI+ 的 Icon 类（csc /win32icon、Icon.ToBitmap 等）不认 PNG 帧，会导致编译或加载失败。
+  function New-PackLeaderIconFrame([int]$n) {
+    $bmp = New-PackLeaderIconBitmap $n
+    $ms = New-Object System.IO.MemoryStream
+    $rect = New-Object System.Drawing.Rectangle 0, 0, $n, $n
+    $lock = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $pixels = New-Object byte[] ($lock.Stride * $n)
+    [System.Runtime.InteropServices.Marshal]::Copy($lock.Scan0, $pixels, 0, $pixels.Length)
+    $stride = $lock.Stride
+    $bmp.UnlockBits($lock)
+    $bmp.Dispose()
+    # AND 掩码：每行按 4 字节对齐，透明像素（alpha=0）对应位为 1，兼容不读 alpha 的老环境
+    $maskRow = [int]([Math]::Floor(($n + 31) / 32) * 4)
+    $mask = New-Object byte[] ($maskRow * $n)
+    for ($y = 0; $y -lt $n; $y++) {
+      $srcRow = $y * $stride
+      $dstRow = ($n - 1 - $y) * $maskRow
+      for ($x = 0; $x -lt $n; $x++) {
+        if ($pixels[$srcRow + $x * 4 + 3] -eq 0) { $mask[$dstRow + [int][Math]::Floor($x / 8)] = $mask[$dstRow + [int][Math]::Floor($x / 8)] -bor (1 -shl (7 - ($x % 8))) }
+      }
+    }
+    $bw = New-Object System.IO.BinaryWriter $ms
+    $bw.Write([uint32]40); $bw.Write([int32]$n); $bw.Write([int32]($n * 2))
+    $bw.Write([uint16]1); $bw.Write([uint16]32); $bw.Write([uint32]0)
+    $bw.Write([uint32]($pixels.Length + $mask.Length))
+    $bw.Write([int32]0); $bw.Write([int32]0); $bw.Write([uint32]0); $bw.Write([uint32]0)
+    for ($y = $n - 1; $y -ge 0; $y--) { $bw.Write($pixels, $y * $stride, $n * 4) }
+    $bw.Write($mask)
+    $bw.Flush(); $bw.Dispose()
+    $bytes = $ms.ToArray()
+    $ms.Dispose()
+    return ,$bytes
+  }
+  $iconSizes = 16, 20, 24, 32, 40, 48, 64, 128, 256
+  $iconBlobs = @()
+  foreach ($s in $iconSizes) { $iconBlobs += ,(New-PackLeaderIconFrame $s) }
+  $icoOffset = 6 + 16 * $iconSizes.Count
+  $icoStream = New-Object System.IO.MemoryStream
+  $bw = New-Object System.IO.BinaryWriter $icoStream
+  $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]$iconSizes.Count)
+  for ($i = 0; $i -lt $iconSizes.Count; $i++) {
+    $s = $iconSizes[$i]
+    $blob = [byte[]]$iconBlobs[$i]
+    $wb = if ($s -ge 256) { 0 } else { $s }
+    $bw.Write([byte]$wb); $bw.Write([byte]$wb); $bw.Write([byte]0); $bw.Write([byte]0)
+    $bw.Write([uint16]1); $bw.Write([uint16]32)
+    $bw.Write([uint32]$blob.Length); $bw.Write([uint32]$icoOffset)
+    $icoOffset += $blob.Length
+  }
+  foreach ($blob in $iconBlobs) { $bw.Write([byte[]]$blob) }
+  $bw.Flush(); $bw.Dispose()
+  [System.IO.File]::WriteAllBytes($icon, $icoStream.ToArray())
+  $icoStream.Dispose()
 
   # ---------- 2. 负载：只带运行时需要的东西 ----------
   Copy-Item (Join-Path $root 'package.json') $stage

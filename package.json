@@ -24,7 +24,6 @@
   },
   "files": [
     "src",
-    "DESIGN.md",
     "README.md"
   ],
   "dependencies": {

@@ -58,7 +58,6 @@ import { LLM_DEFAULT_TIMEOUTS, OpenAiClient, resolveApiStyle } from './llm/opena
 import { detectCodexCli, installCodexCli } from './llm/codex-cli.ts'
 import { findTurnRunner } from './llm/runner.ts'
 import { createDefaultTools } from './tools/index.ts'
-import { createSubagentTool } from './tools/subagent.ts'
 import { JobManager } from './tools/jobs.ts'
 import type { Audit } from './core/audit.ts'
 import { PREVIEW_CHARS, TurnTimeline } from './core/timeline.ts'
@@ -145,7 +144,7 @@ async function main(): Promise<void> {
   const mcpManager = new McpManager({
     onChange: () => {
       if (!hostReady) return
-      tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone })
+      tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent })
       void buildAgent().then((a) => {
         agent = a
       }).catch(() => {})
@@ -174,6 +173,49 @@ async function main(): Promise<void> {
     }
     send({ type: 'notice', text: line })
   }
+  /** subagent：只读临时子会话跑一轮，只回结论，跑完清理后台作业与临时会话目录 */
+  const runSubagent: import('./tools/subagent.ts').SubagentRunner = async ({ prompt, label, maxSteps, signal }) => {
+    const t0 = Date.now()
+    let sub: Session | null = null
+    try {
+      sub = await Session.create(opts.dataDir, meta())
+      const subRoot = rootOf(sub)
+      // 强制 read-only：subagent 本身权限为 read（不弹审批），绝不能借 noApproval 绕过 guarded 审批去写文件/跑 shell
+      const subAgent = await buildAgent(sub, {
+        signal,
+        noApproval: true,
+        policy: new Policy(subRoot, 'read-only'),
+        maxSteps: Math.max(1, Math.min(maxSteps ?? 12, opts.maxSteps)),
+      })
+      const task = label ? `[${label}]\n${prompt}` : prompt
+      const res = await subAgent.runTurn(task)
+      const ok = res.reason === 'done'
+      const error =
+        res.reason === 'cancelled'
+          ? '子代理已被取消'
+          : res.reason === 'max-steps'
+            ? `子代理达到最大步数上限（${res.steps} 步）`
+            : res.reason === 'error'
+              ? '子代理执行出错'
+              : undefined
+      return { ok, text: (res.text ?? '').trim(), steps: res.steps, ms: Date.now() - t0, ...(error ? { error } : {}) }
+    } catch (e) {
+      return { ok: false, text: '', error: (e as Error).message, ms: Date.now() - t0 }
+    } finally {
+      if (sub) {
+        try {
+          await jobManager.killSession(sub.id)
+        } catch {
+          /* 清理子会话作业失败不影响结果 */
+        }
+        try {
+          await Session.remove(opts.dataDir, sub.id)
+        } catch {
+          /* 清理失败不影响结果 */
+        }
+      }
+    }
+  }
   let tools = createDefaultTools({
     root: opts.root,
     dataDir: opts.dataDir,
@@ -182,37 +224,8 @@ async function main(): Promise<void> {
     mcp: mcpManager,
     jobs: jobManager,
     onJobDone: notifyJobDone,
+    subagent: runSubagent,
   })
-  /** subagent：开一个临时会话跑一轮，只把最终结论文本带回来，跑完删掉会话目录 */
-  tools.register(
-    createSubagentTool(async ({ prompt, label, maxSteps, signal }) => {
-      const t0 = Date.now()
-      let sub: Session | null = null
-      try {
-        sub = await Session.create(opts.dataDir, meta())
-        // 直接复用 buildAgent：同一套工具/模型/提示，只是换会话、不弹审批卡（approver 立刻放行）、不推界面事件
-        const subAgent = await buildAgent(sub, {
-          signal,
-          noApproval: true,
-          maxSteps: Math.max(1, Math.min(maxSteps ?? 12, opts.maxSteps)),
-        })
-        const task = label ? `[${label}]\n${prompt}` : prompt
-        const res = await subAgent.runTurn(task)
-        const text = (res.text ?? '').trim()
-        return { ok: true, text, steps: res.steps, ms: Date.now() - t0 }
-      } catch (e) {
-        return { ok: false, text: '', error: (e as Error).message, ms: Date.now() - t0 }
-      } finally {
-        if (sub) {
-          try {
-            await Session.remove(opts.dataDir, sub.id)
-          } catch {
-            /* 清理失败不影响结果 */
-          }
-        }
-      }
-    }),
-  )
   // 思考等级：auto 时不加额外字段（reasoningExtraBody 返回 undefined）
   let reasoning = reasoningFrom(saved)
   const llm = new OpenAiClient({
@@ -298,7 +311,7 @@ async function main(): Promise<void> {
     policyOf(session).setRoot(dir)
     // 记忆按目录分文件；工具都相对 root 定位（原来是 cwd 命令里内联写死的，抽出来复用）
     memory = new MemoryStore(opts.dataDir, dir)
-    tools = createDefaultTools({ root: dir, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone })
+    tools = createDefaultTools({ root: dir, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent })
   }
   /** 切会话时调到该会话的目录，并把目录定下来（老会话首次打开就写进 meta.json） */
   const adoptSessionRoot = async (s: Session): Promise<void> => {
@@ -763,6 +776,8 @@ async function main(): Promise<void> {
       insertQueue?: PendingInsert[]
       /** 子代理：审批一律自动放行，不弹界面审批卡 */
       noApproval?: boolean
+      /** 覆盖策略（子代理强制 read-only，防止绕过审批） */
+      policy?: Policy
       /** 覆盖单轮步数上限（子代理按自己的 max_steps 走，不继承 host 的 opts.maxSteps） */
       maxSteps?: number
     },
@@ -774,14 +789,14 @@ async function main(): Promise<void> {
       overrides?.tools ??
       (sessRoot === opts.root
         ? tools
-        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: curMemory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone }))
+        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: curMemory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent }))
     const sessBroker = overrides?.noApproval ? new ApprovalBroker('allow') : new ApprovalBroker('ask', approver.forSession(sid))
     const sessLlm = createSessionLlm(forSession)
     return new Agent({
       session: forSession,
       llm: sessLlm,
       tools: curTools,
-      policy: policyOf(forSession),
+      policy: overrides?.policy ?? policyOf(forSession),
       broker: sessBroker,
       checkpoints,
       audit,
@@ -1009,7 +1024,7 @@ async function main(): Promise<void> {
     const turnTools =
       sessRoot === opts.root
         ? tools
-        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: turnMemory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone })
+        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: turnMemory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent })
     const runController = new AbortController()
     const run: ActiveRun = {
       sessionId: sid,
@@ -1656,7 +1671,7 @@ async function main(): Promise<void> {
           mcpServers = merged.mcpServers
           registerMcpSecrets(mcpServers)
           await mcpManager.sync(mcpServers)
-          tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone })
+          tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent })
           agent = await buildAgent()
           send({
             type: 'mcp',
@@ -1673,7 +1688,7 @@ async function main(): Promise<void> {
         try {
           const name = typeof cmd.name === 'string' && cmd.name.trim() ? cmd.name.trim() : undefined
           await mcpManager.reconnect(name)
-          tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone })
+          tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent })
           agent = await buildAgent()
           send({
             type: 'mcp',

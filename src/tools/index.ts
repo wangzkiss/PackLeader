@@ -12,6 +12,7 @@ import { createShellTools } from './shell.ts'
 import { JobManager, type Job } from './jobs.ts'
 import { createJobTools } from './jobtools.ts'
 import { createWebTools } from './web.ts'
+import { createSubagentTool, type SubagentRunner } from './subagent.ts'
 import { createTodoTools } from './todo.ts'
 import { createAskTools } from './ask.ts'
 import { createSkillTools } from './skills.ts'
@@ -34,6 +35,8 @@ export function createDefaultTools(opts: {
   skills?: () => Record<string, SkillState> | undefined
   /** 外部 MCP 服务管理器（已连接的 MCP 工具会动态注册进 ToolRegistry） */
   mcp?: McpManager
+  /** 子代理执行器：注册进默认工具集，避免 host/CLI 重建工具集时静默丢失 subagent */
+  subagent?: SubagentRunner
 }): ToolRegistry {
   const registry = new ToolRegistry()
   for (const t of createFsTools(opts.root)) registry.register(t)
@@ -54,6 +57,9 @@ export function createDefaultTools(opts: {
   // 外部 MCP 工具：来自已连接的 MCP 服务
   if (opts.mcp) {
     for (const t of opts.mcp.tools()) registry.register(t)
+  }
+  if (opts.subagent) {
+    registry.register(createSubagentTool(opts.subagent))
   }
   return registry
 }

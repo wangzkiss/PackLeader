@@ -252,3 +252,21 @@ test('shell 前台命令超时转后台：进入作业条并在完成后触发 o
   await waitDone(jobs, jobId)
   assert.equal(doneJobId, jobId, '转后台的作业完成后应触发 onJobDone 提醒')
 })
+
+test('jobs: 主动 kill 终止的作业不再触发 onDone 提醒', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pl-jobs-kill-quiet-'))
+  const jobs = new JobManager(dir)
+  let doneCalled = 0
+  const cmd = process.platform === 'win32' ? 'ping -n 30 127.0.0.1' : 'sleep 30'
+  const job = jobs.start({
+    command: cmd,
+    cwd: dir,
+    onDone: () => {
+      doneCalled++
+    },
+  })
+  jobs.kill(job.id)
+  await waitDone(jobs, job.id)
+  assert.equal(jobs.get(job.id)!.status, 'killed')
+  assert.equal(doneCalled, 0, '主动 kill 的作业不应再发完成提醒')
+})

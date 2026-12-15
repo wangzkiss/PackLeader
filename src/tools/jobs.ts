@@ -41,6 +41,8 @@ export interface Job {
 }
 
 const MAX_TAIL = 4000
+/** 单会话最多保留的已结束作业数，超限时自动淘汰最早的已结束作业并删其日志 */
+const MAX_FINISHED_PER_SESSION = 30
 
 /**
  * 作业是否属于这个会话。没记会话的老作业算「公共」：只在没传 sessionId 时出现，
@@ -318,11 +320,29 @@ export class JobManager {
       })
     }
     try {
-      if (!job.foreground) job.onDone?.(job)
+      // 主动 kill 终止的作业不再发「后台作业完成」提醒，减少无效插话噪音
+      if (!job.foreground && status !== 'killed') job.onDone?.(job)
     } catch {
       /* 回调失败不影响作业本身 */
     }
-    if (!job.foreground) this.notify()
+    if (!job.foreground) {
+      this.evictOldFinished(job.sessionId)
+      this.notify()
+    }
+  }
+
+  /** 按会话淘汰超出上限的最早已完成作业并异步删其日志 */
+  private evictOldFinished(sessionId?: string): void {
+    const finished = [...this.jobs.values()]
+      .filter((j) => !j.foreground && j.status !== 'running' && j.sessionId === sessionId)
+      .sort((a, b) => (a.endedAt ?? a.startedAt) - (b.endedAt ?? b.startedAt))
+    const excess = finished.length - MAX_FINISHED_PER_SESSION
+    if (excess <= 0) return
+    for (let i = 0; i < excess; i++) {
+      const doomed = finished[i]!
+      this.jobs.delete(doomed.id)
+      void unlink(doomed.logPath).catch(() => {})
+    }
   }
 
   /** 从字节游标读增量输出（最多 maxBytes；尊重实际 bytesRead 并在 UTF-8 字符边界收尾） */

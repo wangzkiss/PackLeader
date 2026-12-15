@@ -584,10 +584,13 @@ async function main(): Promise<void> {
     }
     renderer.onNotice(line)
   }
+  const { JobManager } = await import('./tools/jobs.ts')
+  const jobManager = new JobManager(cfg.dataDir)
   const tools = createDefaultTools({
     root: cfg.root,
     dataDir: cfg.dataDir,
     skills: () => skillStates,
+    jobs: jobManager,
     onJobDone: notifyJobDone,
   })
   const llm = new OpenAiClient({
@@ -632,7 +635,7 @@ async function main(): Promise<void> {
   })
   cliAgent = agent
 
-  // subagent：与桌面端同一套语义——临时子会话跑一轮、只回结论、审批自动放行、跑完删会话目录
+  // subagent：只读调研隔离（强制 read-only，避免借子代理绕过 guarded 审批），跑完清子会话及可能残留的后台作业
   tools.register(
     createSubagentTool(async ({ prompt, label, maxSteps, signal }) => {
       const t0 = Date.now()
@@ -643,22 +646,36 @@ async function main(): Promise<void> {
           session: sub,
           llm,
           tools,
-          policy,
+          policy: new Policy(cfg.root, 'read-only'),
           broker: new ApprovalBroker('allow'),
           checkpoints,
           audit,
           dataDir: cfg.dataDir,
           maxSteps: Math.max(1, Math.min(maxSteps ?? 12, cfg.maxSteps)),
-          verify: verifyOpt,
+          verify: null,
           contextWindow: () => contextWindowOf(undefined, llm.cfg.model),
           signal,
         })
         const res = await subAgent.runTurn(label ? `[${label}]\n${prompt}` : prompt)
-        return { ok: true, text: (res.text ?? '').trim(), steps: res.steps, ms: Date.now() - t0 }
+        const ok = res.reason === 'done'
+        const error =
+          res.reason === 'cancelled'
+            ? '子代理已被取消'
+            : res.reason === 'max-steps'
+              ? `子代理达到最大步数上限（${res.steps} 步）`
+              : res.reason === 'error'
+                ? '子代理执行出错'
+                : undefined
+        return { ok, text: (res.text ?? '').trim(), steps: res.steps, ms: Date.now() - t0, ...(error ? { error } : {}) }
       } catch (e) {
         return { ok: false, text: '', error: (e as Error).message, ms: Date.now() - t0 }
       } finally {
         if (sub) {
+          try {
+            await jobManager.killSession(sub.id)
+          } catch {
+            /* 清理子会话作业失败不影响结果 */
+          }
           try {
             await Session.remove(cfg.dataDir, sub.id)
           } catch {

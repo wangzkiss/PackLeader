@@ -1,4 +1,4 @@
-import { memo, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import type { JobItem } from '../types'
 
 interface Props {
@@ -31,10 +31,16 @@ const fmtElapsed = (job: JobItem, now: number): string => {
 
 function JobsBarView({ jobs, onKill, onClear }: Props) {
   const [collapsed, setCollapsed] = useState(false)
-  if (!jobs.length) return null
+  const [now, setNow] = useState(() => Date.now())
   const running = jobs.filter((j) => j.status === 'running').length
+  useEffect(() => {
+    if (running <= 0) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [running])
+  if (!jobs.length) return null
   const done = jobs.length - running
-  const now = Date.now()
 
   return (
     <div className={`jobs-bar${collapsed ? ' collapsed' : ''}`}>

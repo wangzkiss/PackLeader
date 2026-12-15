@@ -19,7 +19,7 @@ export function createJobTools(jobs: JobManager): Tool[] {
         required: ['job'],
       },
       permission: 'read',
-      run: async (_ctx, args) => {
+      run: async (ctx, args) => {
         const id = String(args.job ?? '')
         const j = jobs.get(id)
         if (!j) return { content: `没有这个作业：${id}（job_list 看全部）`, exitCode: 2 }
@@ -28,9 +28,17 @@ export function createJobTools(jobs: JobManager): Tool[] {
         const untilExit = args.until_exit === true
         const deadline = Date.now() + (untilExit ? 240_000 : waitMs)
         let r = await jobs.read(j, cursor)
-        while (!r.done && !r.text && Date.now() < deadline) {
-          await new Promise((res) => setTimeout(res, 300))
+        if (untilExit) {
+          // until_exit=true：真正等到作业结束（或超时 / 用户中断），再从 cursor 读出本段输出
+          while (j.status === 'running' && Date.now() < deadline && !ctx?.signal?.aborted) {
+            await new Promise((res) => setTimeout(res, 250))
+          }
           r = await jobs.read(j, cursor)
+        } else {
+          while (!r.done && !r.text && Date.now() < deadline && !ctx?.signal?.aborted) {
+            await new Promise((res) => setTimeout(res, 250))
+            r = await jobs.read(j, cursor)
+          }
         }
         const head = `[${j.id}] ${j.status}${j.exitCode != null ? ` exit=${j.exitCode}` : ''} bytes=${j.bytes} next=${r.next}`
         return { content: r.text ? `${head}\n${r.text}` : `${head}\n（暂无新输出）`, exitCode: 0 }

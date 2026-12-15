@@ -303,23 +303,26 @@ export function createShellTools(opts: {
           meta: { jobId: job.id },
         }
       }
-      // 有作业管理器时，前台命令也落成作业跑：超时不再杀掉而是「转后台继续跑」，
-      // 长任务（构建/部署/测试套件）不会因为一次 timeout 白干。
+      // 有作业管理器时，前台命令也落成临时作业跑：
+      //  - 未超时前标记为 foreground（不进界面作业条、不触发 onJobDone 插话、跑完自动清日志）
+      //  - 一旦超时才 promoteToBackground 正式转为后台作业并挂上 onJobDone 提醒
       if (opts.jobs) {
         const job = opts.jobs.start({
           command,
           cwd: opts.cwd,
           sessionId: ctx.sessionId,
+          foreground: true,
           description: typeof args.description === 'string' ? args.description : undefined,
           shell,
-          onDone: opts.onJobDone,
         })
         const deadline = Date.now() + timeoutMs
         let cursor = 0
         let text = ''
+        let truncated = false
         for (;;) {
           if (ctx.signal?.aborted) {
             opts.jobs.kill(job.id)
+            void opts.jobs.remove(job.id)
             return {
               content:
                 (text ? text.trimEnd() + '\n' : '') +
@@ -328,11 +331,18 @@ export function createShellTools(opts: {
             }
           }
           const r = await opts.jobs.read(job, cursor, 60_000)
-          text += r.text
+          if (r.text && !truncated) {
+            text += r.text
+            if (text.length > 300_000) {
+              text = text.slice(0, 300_000) + '\n… [输出过长，已截断]'
+              truncated = true
+            }
+          }
           cursor = r.next
-          if (text.length > 300_000) text = text.slice(0, 300_000) + '\n… [输出过长，已截断]'
+          // r.done 仅在进程已结束且 cursor >= job.bytes（所有已刷盘字节都读完）时才为 true
           if (r.done) break
           if (Date.now() >= deadline) {
+            opts.jobs.promoteToBackground(job.id, opts.onJobDone)
             const head = text.trimEnd() ? text.trimEnd() + '\n' : ''
             return {
               content:
@@ -343,28 +353,35 @@ export function createShellTools(opts: {
               meta: { jobId: job.id },
             }
           }
+          // 还有未读字节时立即继续抽干，避免输出 >60KB 时白等 200ms
+          if (cursor < job.bytes) continue
           await new Promise((res) => setTimeout(res, 200))
         }
-        if (job.status === 'killed') {
-          return { content: (text ? text.trimEnd() + '\n' : '') + `[作业 ${job.id} 已被终止]\n[exit code: ${job.exitCode ?? -1}]`, exitCode: job.exitCode ?? -1, meta: { jobId: job.id } }
+        const status = job.status
+        const exitCode = job.exitCode
+        const stderr = job.stderr
+        const elapsedMs = Date.now() - job.startedAt
+        await opts.jobs.remove(job.id)
+        if (status === 'killed') {
+          return { content: (text ? text.trimEnd() + '\n' : '') + `[作业 ${job.id} 已被终止]\n[exit code: ${exitCode ?? -1}]`, exitCode: exitCode ?? -1, meta: { jobId: job.id } }
         }
         const out = text.trimEnd()
         const parts2: string[] = []
         if (out) parts2.push(out)
-        parts2.push(`[exit code: ${job.exitCode}]`)
+        parts2.push(`[exit code: ${exitCode}]`)
         // PowerShell 假失败提示（与原 runShell 分支同口径）
-        if (job.exitCode !== 0 && /NativeCommandError|RemoteException/.test(job.stderr)) {
+        if (exitCode !== 0 && /NativeCommandError|RemoteException/.test(stderr)) {
           parts2.push(
             '[提示] 这是 Windows PowerShell 把原生命令写到 stderr 的进度信息当成错误记录的常见现象，' +
               '命令很可能已经成功。先看实际效果（文件变没变、输出里的结果）再决定要不要重跑。',
           )
-        } else if (job.exitCode !== 0 && looksLikeProgressOnlyStderr(job.stderr)) {
+        } else if (exitCode !== 0 && looksLikeProgressOnlyStderr(stderr)) {
           parts2.push(
             '[提示] stderr 里只有外部工具的正常进度/提示输出（如 git 的 remote: / To ... / x..y branch -> branch），' +
               '说明命令实际已执行成功；非 0 退出码是 PowerShell 处理 stderr 的副作用。不要重跑。',
           )
         }
-        return { content: parts2.join('\n'), exitCode: job.exitCode ?? 0, meta: { ms: Date.now() - job.startedAt } }
+        return { content: parts2.join('\n'), exitCode: exitCode ?? 0, meta: { ms: elapsedMs } }
       }
       const r = await runShell(command, {
         cwd: opts.cwd,

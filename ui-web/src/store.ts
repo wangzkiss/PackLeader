@@ -230,6 +230,7 @@ export type Action =
   | { type: 'close-dialog' }
   | { type: 'set-search'; query: string }
   | { type: 'resync-sent' }
+  | { type: 'sync-seq'; seq: number }
 
 let toastId = 0
 const toast = (s: State, kind: Toast['kind'], text: string): State => ({
@@ -959,6 +960,8 @@ export function reducer(s: State, a: Action): State {
       }
     case 'resync-sent':
       return { ...s, resyncAt: 0 }
+    case 'sync-seq':
+      return a.seq > s.lastSeq ? { ...s, lastSeq: a.seq } : s
     default:
       return s
   }

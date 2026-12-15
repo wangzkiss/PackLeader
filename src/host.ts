@@ -16,7 +16,7 @@
 import { createInterface } from 'node:readline'
 import { join, resolve } from 'node:path'
 import { existsSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { ApprovalBroker } from './core/approval.ts'
 import { Checkpoints } from './core/checkpoint.ts'
 import { Agent, type PendingInsert, type Renderer } from './core/loop.ts'
@@ -1880,11 +1880,11 @@ async function main(): Promise<void> {
           send({ type: 'error', message: '这一轮没停下来（可能有工具不响应），稍后再切目录' })
           break
         }
+        // 先更新 session.meta.cwd 再重建 root/agent：buildAgent 内部通过 rootOf(session) 读取 session.meta.cwd
+        session.meta.cwd = dir
+        await Session.setMeta(opts.dataDir, session.id, { cwd: dir })
         applyRoot(dir)
         agent = await buildAgent()
-        // 这个会话从此认这个目录：切走再切回来还在这里
-        await Session.setMeta(opts.dataDir, session.id, { cwd: dir })
-        session.meta.cwd = dir
         // 非隔离实例同步记录上次工作目录，供下次双击启动时默认落入
         if (!opts.dataDirSet && process.env.LOCALAPPDATA) {
           const stateDir = join(process.env.LOCALAPPDATA, 'PackLeader')

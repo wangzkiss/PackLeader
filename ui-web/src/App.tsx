@@ -147,6 +147,7 @@ export default function App() {
         return
       }
       if (e.type === 'dirs-listed') {
+        if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
         setDirLoading(false)
         setDirListing({
           path: String(e.path ?? ''),
@@ -159,6 +160,7 @@ export default function App() {
         return
       }
       if (e.type === 'usage-report') {
+        if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
         setUsageLoading(false)
         if (e.report && typeof e.report === 'object') {
           const rep = e.report as UsageReport
@@ -168,7 +170,10 @@ export default function App() {
         }
         return
       }
-      if (e.type === 'git-branches') return
+      if (e.type === 'git-branches') {
+        if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
+        return
+      }
       dispatch({ type: 'event', e })
       if (e.type === 'turn-end') {
         const sid = String(e.session ?? sessionIdRef.current)

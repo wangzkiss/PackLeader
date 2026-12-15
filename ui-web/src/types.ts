@@ -181,6 +181,19 @@ export interface LiveTurn {
   startedAt: number
 }
 
+/** 后台作业快照（host 的 jobs 事件 / ready.jobs）：界面用它画作业条 */
+export interface JobItem {
+  id: string
+  command: string
+  description?: string
+  startedAt: number
+  endedAt?: number
+  exitCode?: number | null
+  status: 'running' | 'exited' | 'killed' | 'error'
+  bytes: number
+  last: string
+}
+
 /** 技能插件（设置面板「技能插件」区）：凭据只给掩码，明文永不回传 */
 export interface SkillField {
   key: string

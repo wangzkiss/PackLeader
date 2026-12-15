@@ -1796,6 +1796,181 @@ pre,
   padding: 0 24px 14px;
 }
 
+/* 后台作业条：和待发送消息条同款卡片，叠在输入框上方（作业条在上，队列条在下） */
+.jobs-bar {
+  position: relative;
+  z-index: 1;
+  margin: 0 18px -10px;
+  padding: 8px 13px 16px;
+  border-radius: 14px 14px 0 0;
+  background: #14161c;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  border-bottom: 0;
+  box-shadow: 0 -6px 22px rgba(0, 0, 0, 0.22);
+}
+
+.jobs-bar.collapsed {
+  padding-bottom: 14px;
+}
+
+/* 队列条也在时，作业条要在它上面留出间距，不能都用负 margin 叠在一起 */
+.jobs-bar:has(+ .queued-bar) {
+  margin-bottom: 6px;
+}
+
+.jobs-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 1px 0;
+  text-align: left;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.jobs-head:hover .jobs-chev {
+  color: var(--text);
+}
+
+.jobs-title {
+  color: #d6dbe4;
+  font-weight: 500;
+  font-size: 12px;
+}
+
+.jobs-count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.085);
+  color: #c2c8d4;
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.jobs-hint {
+  color: #6e7685;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jobs-chev {
+  margin-left: auto;
+  color: #7c8596;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.16s ease, color 0.15s ease;
+}
+
+.jobs-chev.closed {
+  transform: rotate(-90deg);
+}
+
+.jobs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 7px;
+  max-height: 148px;
+  overflow-y: auto;
+}
+
+.jobs-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 2px;
+  border-top: 1px solid rgba(255, 255, 255, 0.045);
+}
+
+.jobs-item:first-child {
+  border-top: 0;
+}
+
+.jobs-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #4b5262;
+}
+
+.jobs-dot.st-running {
+  background: var(--accent, #3b82f6);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
+}
+
+.jobs-dot.st-exited {
+  background: #3f9c6a;
+}
+
+.jobs-dot.st-killed {
+  background: #b4703a;
+}
+
+.jobs-dot.st-error {
+  background: #d2564f;
+}
+
+.jobs-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.jobs-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.jobs-name {
+  color: #e5e8ef;
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jobs-meta {
+  flex: 0 0 auto;
+  color: #737b8b;
+  font-size: 11px;
+}
+
+.jobs-cmd {
+  color: #6b7382;
+  font-size: 11px;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jobs-kill {
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(210, 86, 79, 0.35);
+  background: rgba(210, 86, 79, 0.1);
+  color: #e5857f;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.jobs-kill:hover {
+  background: rgba(210, 86, 79, 0.2);
+  color: #f0a7a2;
+}
+
 .queued-bar {
   position: relative;
   z-index: 1;

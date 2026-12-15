@@ -2,6 +2,7 @@ import type {
   Approval,
   CodexCliStatus,
   HostEvent,
+  JobItem,
   LiveStep,
   LiveTurn,
   McpServerStatus,
@@ -122,6 +123,8 @@ export interface State {
   /** 外部 MCP 服务状态与配置 JSON（mcp-list / mcp-save / 后台连接回传） */
   mcpServers: McpServerStatus[]
   mcpConfigJson: string
+  /** 后台作业快照（shell background / 超时转后台） */
+  jobs: JobItem[]
   /** 下一条消息要带的附件（路径由壳给，界面只显示文件名） */
   pendingFiles: PendingFile[]
   /** 每个会话的待发送消息队列（运行中按 Enter 入队，轮次结束后自动发送，也可点 → 立即插话） */
@@ -203,6 +206,7 @@ export const initialState = (): State => ({
   settingsOpen: false,
   settings: { baseURL: '', apiKey: '', model: '' },
   skills: [],
+  jobs: [],
   mcpServers: [],
   mcpConfigJson: '{\n  "mcpServers": {}\n}',
   pendingFiles: [],
@@ -372,6 +376,7 @@ const applyEvent = (s: State, e: HostEvent): State => {
       return {
         ...next,
         connected: true,
+        jobs: Array.isArray(e.jobs) ? (e.jobs as JobItem[]) : changed ? [] : s.jobs,
         version: typeof e.version === 'string' && e.version ? e.version : s.version,
         nodeVersion: typeof e.nodeVersion === 'string' && e.nodeVersion ? e.nodeVersion : s.nodeVersion,
         sessionId,
@@ -878,6 +883,10 @@ const applyEvent = (s: State, e: HostEvent): State => {
       const mcpConfigJson = typeof e.configJson === 'string' ? e.configJson : s.mcpConfigJson
       const updated = { ...next, mcpServers, mcpConfigJson }
       return e.saved ? toast(updated, 'info', 'MCP 配置已保存并重新连接') : updated
+    }
+    case 'jobs': {
+      const jobs = (Array.isArray(e.jobs) ? e.jobs : s.jobs) as JobItem[]
+      return { ...next, jobs }
     }
     case 'notice':
       return toast(next, 'info', String(e.text ?? ''))

@@ -122,6 +122,48 @@ async function startModelServer(ids: string[]): Promise<{ url: string; close: ()
   }
 }
 
+test('host: 后台作业在 ready 里带 jobs 快照，起停推 jobs 事件，job-kill 能终止', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pl-jobs-host-ws-'))
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-jobs-host-data-'))
+  // 假模型：先开一个后台长作业，再结束本轮
+  const longCmd = process.platform === 'win32' ? 'ping -n 60 127.0.0.1' : 'sleep 60'
+  const llm = await startFakeLlm([
+    { toolCalls: [{ id: 'c1', name: 'shell', args: { command: longCmd, background: true, description: '长作业' } }] },
+    { text: '已经在后台跑了' },
+  ])
+  const host = new HostProc([
+    '--cwd', root, '--data-dir', dataDir, '--mode', 'full',
+    '--base-url', llm.url, '--api-key', 'sk-x', '--model', 'demo-model',
+  ])
+  try {
+    const ready = await host.next('ready')
+    assert.deepEqual(ready.jobs, [], '刚启动时没有作业')
+
+    host.send({ cmd: 'task', text: '跑个长任务' })
+    const started = await host.next('jobs')
+    const list = started.jobs as Array<{ id: string; status: string; description?: string }>
+    assert.equal(list.length, 1)
+    assert.equal(list[0]!.status, 'running')
+    assert.equal(list[0]!.description, '长作业')
+    const jobId = list[0]!.id
+    await host.next('turn-end')
+
+    // ready 里也要带上当前作业（切会话/刷新界面时不丢）
+    host.send({ cmd: 'resync' })
+    const again = await host.next('ready')
+    assert.ok((again.jobs as Array<{ id: string }>).some((j) => j.id === jobId))
+
+    // 界面点「终止」→ job-kill → 状态变 killed 并推一次 jobs
+    host.send({ cmd: 'job-kill', job: jobId })
+    const afterKill = await host.next('jobs', 15_000)
+    const killed = (afterKill.jobs as Array<{ id: string; status: string }>).find((j) => j.id === jobId)
+    assert.equal(killed?.status, 'killed')
+  } finally {
+    await host.close()
+    await llm.close()
+  }
+})
+
 test('host: load-config reloads hand-edited settings and applies them to the running client', async () => {
   const s = await setup()
   try {

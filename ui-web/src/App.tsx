@@ -795,6 +795,7 @@ export default function App() {
 
   const onUndoMemory = useCallback((ids: string[]) => void sendCmd({ cmd: 'undo-memory', ids }), [])
   const onStop = useCallback(() => void sendCmd({ cmd: 'abort', session: state.sessionId }), [state.sessionId])
+  const onKillJob = useCallback((id: string) => void sendCmd({ cmd: 'job-kill', job: id }), [])
 
   const startSplit = (e: React.MouseEvent) => {
     e.preventDefault()
@@ -1039,6 +1040,8 @@ export default function App() {
               onSendQueuedNow={sendQueuedNow}
               onEditQueued={editQueued}
               onDeleteQueued={deleteQueued}
+              jobs={state.jobs}
+              onKillJob={onKillJob}
               draft={composerDraft}
             />
           </div>

@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env node
+#!/usr/bin/env node
 /**
  * PackLeader 主机：给 GUI 用的 NDJSON 双向通道。
  *
@@ -59,6 +59,7 @@ import { detectCodexCli, installCodexCli } from './llm/codex-cli.ts'
 import { findTurnRunner } from './llm/runner.ts'
 import { createDefaultTools } from './tools/index.ts'
 import { createSubagentTool } from './tools/subagent.ts'
+import { JobManager } from './tools/jobs.ts'
 import type { Audit } from './core/audit.ts'
 import { PREVIEW_CHARS, TurnTimeline } from './core/timeline.ts'
 import { APP_VERSION } from './core/version.ts'
@@ -144,7 +145,7 @@ async function main(): Promise<void> {
   const mcpManager = new McpManager({
     onChange: () => {
       if (!hostReady) return
-      tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager })
+      tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone })
       void buildAgent().then((a) => {
         agent = a
       }).catch(() => {})
@@ -154,6 +155,10 @@ async function main(): Promise<void> {
         configJson: formatMcpConfigJson(mcpServers),
       })
     },
+  })
+  // 共享作业管理器：工具层（shell/job_*）与界面共用同一份状态，作业起停/结束时推 jobs 事件给界面
+  const jobManager = new JobManager(opts.dataDir, (jobs) => {
+    if (hostReady) send({ type: 'jobs', jobs })
   })
   /** 作业完成提醒：有在跑的会话就作为插话塞进它队列，否则提示界面（用户下轮可看到作业结束） */
   const notifyJobDone = (job: import('./tools/jobs.ts').Job): void => {
@@ -171,6 +176,7 @@ async function main(): Promise<void> {
     memory,
     skills: () => skillStates,
     mcp: mcpManager,
+    jobs: jobManager,
     onJobDone: notifyJobDone,
   })
   /** subagent：开一个临时会话跑一轮，只把最终结论文本带回来，跑完删掉会话目录 */
@@ -284,7 +290,7 @@ async function main(): Promise<void> {
     policyOf(session).setRoot(dir)
     // 记忆按目录分文件；工具都相对 root 定位（原来是 cwd 命令里内联写死的，抽出来复用）
     memory = new MemoryStore(opts.dataDir, dir)
-    tools = createDefaultTools({ root: dir, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager })
+    tools = createDefaultTools({ root: dir, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone })
   }
   /** 切会话时调到该会话的目录，并把目录定下来（老会话首次打开就写进 meta.json） */
   const adoptSessionRoot = async (s: Session): Promise<void> => {
@@ -758,7 +764,7 @@ async function main(): Promise<void> {
       overrides?.tools ??
       (sessRoot === opts.root
         ? tools
-        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: curMemory, skills: () => skillStates, mcp: mcpManager }))
+        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: curMemory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone }))
     const sessBroker = overrides?.noApproval ? new ApprovalBroker('allow') : new ApprovalBroker('ask', approver.forSession(sid))
     const sessLlm = createSessionLlm(forSession)
     return new Agent({
@@ -877,6 +883,8 @@ async function main(): Promise<void> {
       // 切回正在跑的会话时，挂着的审批/提问要重新画出来，否则看着在跑却没法继续
       pendingApproval: approver.lastFor(session.id) ?? null,
       pendingQuestion: asker.lastFor(session.id) ?? null,
+      // 后台作业快照：界面上一条作业条，能看状态/终止
+      jobs: jobManager.summaries(),
     }
   }
 
@@ -991,7 +999,7 @@ async function main(): Promise<void> {
     const turnTools =
       sessRoot === opts.root
         ? tools
-        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: turnMemory, skills: () => skillStates, mcp: mcpManager })
+        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: turnMemory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone })
     const runController = new AbortController()
     const run: ActiveRun = {
       sessionId: sid,
@@ -1275,6 +1283,14 @@ async function main(): Promise<void> {
           send({ type: 'turn-end', session: sid, reason: 'cancelled', ms: 0, text: '', stats: active.timeline.stats() })
         }, 20_000)
         active.stopWatchdog.unref?.()
+        break
+      }
+      case 'job-kill': {
+        // 界面作业条上的「终止」：与 job_kill 工具同一套（杀整棵进程树），结果推一次快照
+        const id = String(cmd.job ?? cmd.id ?? '').trim()
+        const r = jobManager.kill(id)
+        send({ type: 'notice', text: r.message })
+        send({ type: 'jobs', jobs: jobManager.summaries() })
         break
       }
       case 'answer': {
@@ -1620,7 +1636,7 @@ async function main(): Promise<void> {
           mcpServers = merged.mcpServers
           registerMcpSecrets(mcpServers)
           await mcpManager.sync(mcpServers)
-          tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager })
+          tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone })
           agent = await buildAgent()
           send({
             type: 'mcp',
@@ -1637,7 +1653,7 @@ async function main(): Promise<void> {
         try {
           const name = typeof cmd.name === 'string' && cmd.name.trim() ? cmd.name.trim() : undefined
           await mcpManager.reconnect(name)
-          tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager })
+          tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone })
           agent = await buildAgent()
           send({
             type: 'mcp',

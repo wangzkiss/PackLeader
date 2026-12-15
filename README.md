@@ -4,7 +4,7 @@
 
 - **零构建后端**：Node.js ≥ 22.18 原生运行 TypeScript，无需打包器即可直接跑 CLI 与 Host；唯一的第三方运行时依赖 `ssh2` 已随 `server-ops` 技能内嵌。
 - **双前端**：命令行（单次执行 / 交互 REPL / 审计 / 撤销 / 性能报告）+ 原生桌面窗口（C# .NET Framework 4.8 + Edge WebView2 + React，无边框黑曜石主题，冷启动约 0.5s，不监听本地端口）。
-- **工具与扩展**：23 个内置工具 + 6 个零 Python 依赖的内置技能插件 + **通用 MCP（Model Context Protocol）多服务支持**（兼容标准 `mcpServers` JSON）。
+- **工具与扩展**：33 个内置工具 + 6 个零 Python 依赖的内置技能插件 + **通用 MCP（Model Context Protocol）多服务支持**（兼容标准 `mcpServers` JSON）。
 - **多会话并发与隔离**：支持多个对话同时运行，每个对话独立记住工作目录、模型与思考等级，互不干扰。
 - **自包含分发**：`npm run dist` 默认内置 Node.js 运行时，产出自解压安装包（~33.8 MB）与便携版 zip，目标机免装 Node / Python 开箱即用。
 
@@ -154,19 +154,22 @@ dist\PackLeader-Setup-0.1.0.exe --uninstall /S   # 静默卸载（默认保留 ~
 
 ## 四、核心功能
 
-### 1. 工具体系（23 内置 + 6 内置技能 + 无限外部 MCP）
+### 1. 工具体系（33 内置 + 6 内置技能 + 无限外部 MCP）
 
 | 类别 | 工具 |
 |---|---|
 | 文件（12） | `read`（支持 `offset`/`limit`、`ranges` 多段读与读缓存）、`write`、`edit`（唯一命中校验与行/列级报错提示）、`glob`、`grep`（带时间预算）、`list`、`find`、`outline`、`stat`、`hash`、`move`、`remove` |
 | 运行时（6） | `shell`、`logtail`（自动识别 UTF-8 / UTF-16 / GBK）、`processlist`、`netprobe`、`sysstat`、`waitfor` |
+| 后台作业（3） | `job_output`（按字节游标增量读，支持 `wait_ms` / `until_exit`）、`job_list`（列出本进程的作业）、`job_kill`（杀整棵进程树）。`shell` 传 `background: true` 立刻返回作业号；前台命令超时也不杀进程，自动转后台继续跑 |
+| 网络（1） | `web_fetch`（抓取 http(s) 页面并转纯文本，带标题与截断） |
 | 视觉（2） | `screenshot`（窗口/整屏截图，支持先点击再截）、`view_image`（将图片交回多模态模型） |
-| 协作与记忆（3） | `todo_write`（执行方案进度卡）、`ask`（向用户发起列表选项提问）、`remember`（按工作目录持久化长期记忆，支持撤销） |
+| 协作与记忆（4） | `todo_write`（执行方案进度卡）、`ask`（向用户发起列表选项提问）、`remember`（按工作目录持久化长期记忆，支持撤销）、`subagent`（把独立调研任务委派给子会话，只回结论，不占父会话上下文） |
 | 内置技能（6） | `archery`（生产库只读查询）、`jumpserver`（堡垒机命令执行）、`eo`（Jenkins + GitLab 发版部署）、`devops`（Redmine 问题查询流转）、`server-ops`（开发/测试服务器 SSH）、`dbx`（开发/测试库访问） |
 | 外部 MCP（动态） | 已连接的外部 MCP 服务工具自动注册为 `mcp__<服务名>__<工具名>` |
 
 - 只读工具同批并发执行，写类工具串行独占执行，结果按模型调用顺序落盘。
 - 超长工具输出按字节预算保留头尾（不切碎多字节字符），完整内容落盘至 `spill/` 并附路径。
+- 后台作业的完整输出落盘到 `<dataDir>/jobs/<作业号>.log`；作业结束时桌面端会插一条提醒进正在跑的会话，命令行直接打一行提示。
 
 ### 2. 通用 MCP（Model Context Protocol）支持
 

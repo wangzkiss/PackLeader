@@ -47,6 +47,30 @@ test('jobs: 后台启动 → 完成回调 → 游标增量读完整输出', asyn
   assert.equal(r2.done, true)
 })
 
+test('jobs: summaries 与变更通知（起停各推一次，可直接 JSON 序列化给界面）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pl-jobs-'))
+  const snaps: number[] = []
+  let last: ReturnType<JobManager['summaries']> = []
+  const jobs = new JobManager(dir, (list) => {
+    snaps.push(list.length)
+    last = list
+  })
+  const job = jobs.start({ command: 'echo summary-ok', cwd: dir, description: '摘要测试' })
+  assert.equal(snaps.length, 1, '启动时推一次')
+  await waitDone(jobs, job.id)
+  assert.equal(snaps.length, 2, '结束时再推一次')
+  const s = last.find((x) => x.id === job.id)!
+  assert.equal(s.status, 'exited')
+  assert.equal(s.exitCode, 0)
+  assert.equal(s.description, '摘要测试')
+  assert.equal(s.last, 'summary-ok')
+  assert.ok(s.bytes > 0)
+  // 快照里不能带 child/stream 这类句柄，否则 JSON 序列化会把界面通道撑爆
+  const json = JSON.stringify(last)
+  assert.ok(!json.includes('stdout'))
+  assert.ok(json.length < 4000)
+})
+
 test('jobs: job_list / job_output / job_kill 工具可用，kill 后状态为 killed', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'pl-jobs-'))
   const jobs = new JobManager(dir)

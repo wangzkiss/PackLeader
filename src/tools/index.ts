@@ -25,6 +25,8 @@ export function createDefaultTools(opts: {
   dataDir?: string
   /** 后台作业完成时的回调（host 用它向会话注入提醒） */
   onJobDone?: (job: Job) => void
+  /** 外部共享的作业管理器（host 用它把作业状态推给界面）；不传就按 dataDir 新建 */
+  jobs?: JobManager
   /** 外部共享的 store（host 用它注入提示、做撤销）；不传就按 dataDir 新建 */
   memory?: MemoryStore
   shellTimeoutMs?: number
@@ -35,7 +37,7 @@ export function createDefaultTools(opts: {
 }): ToolRegistry {
   const registry = new ToolRegistry()
   for (const t of createFsTools(opts.root)) registry.register(t)
-  const jobManager = opts.dataDir ? new JobManager(opts.dataDir) : undefined
+  const jobManager = opts.jobs ?? (opts.dataDir ? new JobManager(opts.dataDir) : undefined)
   for (const t of createShellTools({ cwd: opts.root, timeoutMs: opts.shellTimeoutMs, jobs: jobManager, onJobDone: opts.onJobDone })) registry.register(t)
   if (jobManager) for (const t of createJobTools(jobManager)) registry.register(t)
   for (const t of createRuntimeTools({ root: opts.root })) registry.register(t)

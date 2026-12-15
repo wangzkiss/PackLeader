@@ -3,6 +3,7 @@
  * 好处：子会话大量翻文件/搜索的过程不占用父会话上下文。
  * 由 host 注入 run 实现（子会话用同一套工具与提示、独立的临时事件流）。
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Tool } from '../core/tools.ts'
 
 export interface SubagentRequest {
@@ -25,8 +26,11 @@ export interface SubagentResult {
 
 export type SubagentRunner = (req: SubagentRequest) => Promise<SubagentResult>
 
-/** 当前嵌套深度（防止子会话再无限套子会话） */
-const depth = { n: 0 }
+/**
+ * 当前嵌套深度（防止子会话再无限套子会话）。
+ * 用 AsyncLocalStorage 按调用链记：多个会话/子代理并发时不会互相抬高计数而误拒。
+ */
+const depthStore = new AsyncLocalStorage<number>()
 export const SUBAGENT_MAX_DEPTH = 2
 
 export function createSubagentTool(run: SubagentRunner): Tool {
@@ -50,22 +54,22 @@ export function createSubagentTool(run: SubagentRunner): Tool {
     run: async (ctx, args) => {
       const prompt = String(args.prompt ?? '').trim()
       if (!prompt) return { content: 'prompt 不能为空', exitCode: 2 }
-      if (depth.n >= SUBAGENT_MAX_DEPTH) {
+      const curDepth = depthStore.getStore() ?? 0
+      if (curDepth >= SUBAGENT_MAX_DEPTH) {
         return { content: `子代理嵌套已达上限（${SUBAGENT_MAX_DEPTH} 层），请自己完成这一步。`, exitCode: 2 }
       }
       const label = typeof args.label === 'string' && args.label.trim() ? args.label.trim() : '子任务'
       const maxSteps = Math.max(1, Math.min(40, Number(args.max_steps) || 12))
-      depth.n++
-      try {
-        const r = await run({ prompt, label, maxSteps, signal: ctx.signal })
-        const head = `[subagent ${label}] ${r.ok ? '完成' : '失败'}${r.steps != null ? ` ${r.steps} 步` : ''}${r.ms != null ? ` ${(r.ms / 1000).toFixed(1)}s` : ''}`
-        const body = (r.text || '').trim() || (r.error ? `[错误] ${r.error}` : '（子代理没有给出结论）')
-        return { content: `${head}\n\n${body}`, exitCode: r.ok ? 0 : 1 }
-      } catch (e) {
-        return { content: `[subagent ${label}] 运行出错：${(e as Error).message}`, exitCode: 1 }
-      } finally {
-        depth.n--
-      }
+      return depthStore.run(curDepth + 1, async () => {
+        try {
+          const r = await run({ prompt, label, maxSteps, signal: ctx.signal })
+          const head = `[subagent ${label}] ${r.ok ? '完成' : '失败'}${r.steps != null ? ` ${r.steps} 步` : ''}${r.ms != null ? ` ${(r.ms / 1000).toFixed(1)}s` : ''}`
+          const body = (r.text || '').trim() || (r.error ? `[错误] ${r.error}` : '（子代理没有给出结论）')
+          return { content: `${head}\n\n${body}`, exitCode: r.ok ? 0 : 1 }
+        } catch (e) {
+          return { content: `[subagent ${label}] 运行出错：${(e as Error).message}`, exitCode: 1 }
+        }
+      })
     },
   }
 }

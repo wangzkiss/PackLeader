@@ -36,6 +36,7 @@ import { analyze, loadPerfRecords, renderPerfReport } from './core/perfreport.ts
 import type { Mode } from './core/types.ts'
 import { OpenAiClient } from './llm/openai.ts'
 import { createDefaultTools } from './tools/index.ts'
+import { createSubagentTool } from './tools/subagent.ts'
 import { resolveShell, runShell } from './tools/shell.ts'
 import { TerminalApprover } from './tui/approval.ts'
 import { decideInterrupt } from './core/interrupt.ts'
@@ -573,7 +574,22 @@ async function main(): Promise<void> {
   // 技能插件：启动时读一次配置（CLI 改配置要重启，与端点/Key 同一语义）
   const skillStates = loadSettingsSync(cfg.dataDir).skills
   registerSkillSecrets(skillStates)
-  const tools = createDefaultTools({ root: cfg.root, dataDir: cfg.dataDir, skills: () => skillStates })
+  // 后台作业完成提醒：正在跑就把提醒插进当前轮（步骤边界落盘），空闲时直接打一行提示
+  let cliAgent: Agent | undefined
+  const notifyJobDone = (job: import('./tools/jobs.ts').Job): void => {
+    const line = `[后台作业完成] ${job.id} ${job.status}${job.exitCode != null ? ` exit=${job.exitCode}` : ''}${job.description ? `（${job.description}）` : ''}，用 job_output(job="${job.id}") 取输出。`
+    if (busy && cliAgent) {
+      cliAgent.enqueueInsert({ text: line, at: Date.now() })
+      return
+    }
+    renderer.onNotice(line)
+  }
+  const tools = createDefaultTools({
+    root: cfg.root,
+    dataDir: cfg.dataDir,
+    skills: () => skillStates,
+    onJobDone: notifyJobDone,
+  })
   const llm = new OpenAiClient({
     baseURL: cfg.baseURL,
     apiKey: cfg.apiKey,
@@ -598,6 +614,7 @@ async function main(): Promise<void> {
       ? (await Session.latest(cfg.dataDir)) ?? (await Session.create(cfg.dataDir, metaFor(cfg)))
       : await Session.create(cfg.dataDir, metaFor(cfg))
 
+  const verifyOpt = flags['no-verify'] === true ? null : cfg.verify ? { label: cfg.verify } : undefined
   const agent = new Agent({
     session,
     llm,
@@ -610,9 +627,47 @@ async function main(): Promise<void> {
     renderer,
     maxSteps: cfg.maxSteps,
     // 验证闭环：--no-verify 关掉；--verify 指定命令；否则自动认项目 + 用 config.json 里的设置
-    verify: flags['no-verify'] === true ? null : cfg.verify ? { label: cfg.verify } : undefined,
+    verify: verifyOpt,
     contextWindow: () => contextWindowOf(undefined, llm.cfg.model),
   })
+  cliAgent = agent
+
+  // subagent：与桌面端同一套语义——临时子会话跑一轮、只回结论、审批自动放行、跑完删会话目录
+  tools.register(
+    createSubagentTool(async ({ prompt, label, maxSteps, signal }) => {
+      const t0 = Date.now()
+      let sub: Session | null = null
+      try {
+        sub = await Session.create(cfg.dataDir, metaFor(cfg))
+        const subAgent = new Agent({
+          session: sub,
+          llm,
+          tools,
+          policy,
+          broker: new ApprovalBroker('allow'),
+          checkpoints,
+          audit,
+          dataDir: cfg.dataDir,
+          maxSteps: Math.max(1, Math.min(maxSteps ?? 12, cfg.maxSteps)),
+          verify: verifyOpt,
+          contextWindow: () => contextWindowOf(undefined, llm.cfg.model),
+          signal,
+        })
+        const res = await subAgent.runTurn(label ? `[${label}]\n${prompt}` : prompt)
+        return { ok: true, text: (res.text ?? '').trim(), steps: res.steps, ms: Date.now() - t0 }
+      } catch (e) {
+        return { ok: false, text: '', error: (e as Error).message, ms: Date.now() - t0 }
+      } finally {
+        if (sub) {
+          try {
+            await Session.remove(cfg.dataDir, sub.id)
+          } catch {
+            /* 清理失败不影响结果 */
+          }
+        }
+      }
+    }),
+  )
 
   renderer.banner({ model: cfg.model, mode: cfg.mode, root: cfg.root, session: session.id, version: VERSION })
 

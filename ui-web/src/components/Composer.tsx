@@ -1,7 +1,8 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import type { Mode, ReasoningEffort } from '../types'
+import type { JobItem, Mode, ReasoningEffort } from '../types'
 import type { PendingFile, QueuedMessage } from '../store'
 import { BranchPicker } from './BranchPicker'
+import { JobsBar } from './JobsBar'
 import { QueuedMessagesBar } from './QueuedMessagesBar'
 
 interface Props {
@@ -32,6 +33,9 @@ interface Props {
   onSendQueuedNow: (id: string) => void
   onEditQueued: (id: string) => void
   onDeleteQueued: (id: string) => void
+  /** 后台作业快照（进行中/已结束），空数组时不显示作业条 */
+  jobs?: JobItem[]
+  onKillJob?: (id: string) => void
   draft?: { id: number; text: string } | null
 }
 
@@ -114,6 +118,8 @@ export function ComposerView({
   onSendQueuedNow,
   onEditQueued,
   onDeleteQueued,
+  jobs,
+  onKillJob,
   draft,
 }: Props) {
   const [text, setText] = useState('')
@@ -182,6 +188,7 @@ export function ComposerView({
           ))}
         </div>
       )}
+      <JobsBar jobs={jobs ?? []} onKill={(id) => onKillJob?.(id)} />
       <QueuedMessagesBar
         items={queuedMessages}
         running={running}

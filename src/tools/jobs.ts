@@ -36,13 +36,52 @@ export interface Job {
 
 const MAX_TAIL = 4000
 
+/** 给界面看的精简快照（不含 child / stream 这类句柄，可 JSON 序列化） */
+export interface JobSummary {
+  id: string
+  command: string
+  description?: string
+  startedAt: number
+  endedAt?: number
+  exitCode?: number | null
+  status: Job['status']
+  bytes: number
+  /** 最近一行输出（预览用） */
+  last: string
+}
+
 export class JobManager {
   private jobs = new Map<string, Job>()
   private seq = 0
 
   private dataDir: string
-  constructor(dataDir: string) {
+  private onChange?: (jobs: JobSummary[]) => void
+  constructor(dataDir: string, onChange?: (jobs: JobSummary[]) => void) {
     this.dataDir = dataDir
+    this.onChange = onChange
+  }
+
+  /** 精简快照：界面/宿主用它画作业条（最近启动的在前） */
+  summaries(): JobSummary[] {
+    return this.list().map((j) => ({
+      id: j.id,
+      command: j.command,
+      description: j.description,
+      startedAt: j.startedAt,
+      endedAt: j.endedAt,
+      exitCode: j.exitCode,
+      status: j.status,
+      bytes: j.bytes,
+      last: (j.tail.trim().split('\n').pop() ?? '').slice(0, 160),
+    }))
+  }
+
+  private notify(): void {
+    try {
+      this.onChange?.(this.summaries())
+    } catch {
+      /* 通知失败不影响作业 */
+    }
   }
 
   list(): Job[] {
@@ -79,6 +118,7 @@ export class JobManager {
       onDone: opts.onDone,
     }
     this.jobs.set(id, job)
+    this.notify()
     // 异步建目录再 spawn；失败会把 job 标 error
     void this.spawnJob(job, shell, opts.env)
     return job
@@ -134,6 +174,7 @@ export class JobManager {
     } catch {
       /* 回调失败不影响作业本身 */
     }
+    this.notify()
   }
 
   /** 从字节游标读增量输出（最多 maxBytes） */
@@ -160,6 +201,7 @@ export class JobManager {
     if (!job) return { ok: false, message: `没有这个作业：${id}` }
     if (job.status !== 'running') return { ok: false, message: `作业 ${id} 已结束（${job.status}）` }
     job.status = 'killed'
+    this.notify()
     const pid = job.pid
     if (pid) {
       if (process.platform === 'win32') {

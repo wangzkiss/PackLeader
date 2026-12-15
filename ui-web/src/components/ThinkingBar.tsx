@@ -15,7 +15,7 @@ const tailPreview = (s: string, max = 120): string => {
   return oneLine(last || s, max)
 }
 
-/** 思考条：实时思考时展示最新滚动预览与计时，结束后收为紧凑单行，点击展开全文 */
+/** 思考条：始终保持单行实时刷新最新思考进度（避免高度展开收缩抖动），点击可展开全文 */
 export function ThinkingBar({
   text,
   running,
@@ -33,7 +33,6 @@ export function ThinkingBar({
 }) {
   const [open, setOpen] = useState(defaultOpen)
   const [now, setNow] = useState(() => Date.now())
-  const liveRef = useRef<HTMLPreElement>(null)
   const fullRef = useRef<HTMLPreElement>(null)
 
   useEffect(() => {
@@ -45,8 +44,8 @@ export function ThinkingBar({
   }, [running, startedAt])
 
   useEffect(() => {
-    if (!running) return
-    const el = open ? fullRef.current : liveRef.current
+    if (!running || !open) return
+    const el = fullRef.current
     if (el) el.scrollTop = el.scrollHeight
   }, [text, running, open])
 
@@ -55,7 +54,7 @@ export function ThinkingBar({
   const liveMs = running && startedAt ? Math.max(ms, now - startedAt) : ms
   const dur = formatDuration(liveMs)
   const label = running ? '思考中' : '思考'
-  const summary = running ? tailPreview(text, 100) : oneLine(text, 120)
+  const summary = running ? tailPreview(text, 140) : oneLine(text, 120)
 
   return (
     <div className={`think-bar${open ? ' open' : ''}${running ? ' live' : ''}`}>
@@ -73,11 +72,6 @@ export function ThinkingBar({
         <span className={`think-summary${running ? ' live' : ''}`}>{summary}</span>
         <span className="think-chev">{open ? '▾' : '▸'}</span>
       </button>
-      {running && !open && (
-        <pre ref={liveRef} className="think-live-preview" onClick={() => setOpen(true)} title="点击展开完整思考">
-          {text}
-        </pre>
-      )}
       {open && (
         <pre ref={fullRef} className="think-body">
           {text}

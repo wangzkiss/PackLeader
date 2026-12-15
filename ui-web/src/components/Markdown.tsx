@@ -34,6 +34,10 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   )
 }
 
+/** 识别代码文件+行号引用（如 Foo.java:194-209、src/host.ts:42、L222-225），给与蓝色 </> 佐证高亮 */
+const CODE_REF_RE =
+  /^(?:(?:[\w./\\-]+\.(?:java|ts|tsx|js|jsx|py|go|rs|cs|cpp|c|h|hpp|vue|sql|xml|yml|yaml|json|sh|ps1|css|html|md|kt|rb|php)):(?:L?\d+(?:[-–]L?\d+)?)|L\d+(?:[-–]L?\d+)?)$/
+
 /** 提到模块顶层常量，避免每次父组件重渲染时重建数组/对象引用导致整棵 Markdown AST 重解析 */
 const REMARK_PLUGINS = [remarkGfm]
 const MD_COMPONENTS: Components = {
@@ -42,6 +46,25 @@ const MD_COMPONENTS: Components = {
       {children}
     </a>
   ),
+  code: ({ className, children, ...rest }) => {
+    // 代码块内的 <code> 带 language-* class，或包含换行；只对行内代码检测文件行号引用
+    const raw = typeof children === 'string' ? children : Array.isArray(children) && children.every((c) => typeof c === 'string') ? children.join('') : ''
+    if (!className && raw && !raw.includes('\n') && CODE_REF_RE.test(raw.trim())) {
+      return (
+        <code className="md-code-ref" {...rest}>
+          <span className="md-code-ref-ico" aria-hidden>
+            &lt;/&gt;
+          </span>
+          {raw.trim()}
+        </code>
+      )
+    }
+    return (
+      <code className={className} {...rest}>
+        {children}
+      </code>
+    )
+  },
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
 }
 

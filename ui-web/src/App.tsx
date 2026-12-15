@@ -844,12 +844,16 @@ export default function App() {
   const contextPct = state.contextWindow
     ? `${Math.min(100, Math.round((state.usage.latestPrompt / state.contextWindow) * 100))}%`
     : '—'
-  // 缓存命中率 = 最近一次调用的 cacheRead / prompt（和旧版底栏口径一致）；prompt 为 0 时不显示
-  // 优先用最近一次调用的 cacheRead/latestPrompt；latest 字段缺失（旧 host / 恢复的会话）时回落到全会话累计口径
-  const hitRead = state.usage.latestPrompt > 0 && state.usage.latestCacheRead > 0 ? state.usage.latestCacheRead : state.usage.cacheRead
-  const hitBase = state.usage.latestPrompt > 0 ? state.usage.latestPrompt : state.usage.prompt
+  // 缓存命中率 = 最近一次调用的 cacheRead / prompt，分子分母必须取同一次调用；
+  // 不能用「会话累计 cacheRead ÷ 本次 prompt」（累计值会远大于本次 prompt，必然顶满 100%）。
+  // 有些中转把 prompt_tokens 报成不含缓存的输入（cacheRead > prompt），分母补上缓存部分。
+  // 保留 1 位小数，避免 99.6% 被四舍五入显示成 100%。
+  const hitRead = state.usage.latestCacheRead
+  const hitPrompt = state.usage.latestPrompt
   const cacheHitPct =
-    hitBase > 0 && hitRead > 0 ? Math.min(100, Math.round((hitRead / hitBase) * 100)) : null
+    hitRead > 0 && hitPrompt > 0
+      ? Math.min(100, Math.round((hitRead / (hitRead > hitPrompt ? hitRead + hitPrompt : hitPrompt)) * 1000) / 10)
+      : null
   const usageText = state.usage.calls
     ? `↑${fmt(state.usage.latestPrompt)} ↓${fmt(state.usage.completion)}${cacheHitPct !== null ? ` · 缓存命中 ${cacheHitPct}%` : ''}`
     : ''

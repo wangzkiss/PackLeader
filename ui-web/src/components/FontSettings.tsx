@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { applyFonts, DEFAULT_FONTS, fontStacks, loadFonts, saveFonts, type FontConfig } from '../font'
 
-const EN_PRESETS = ['Segoe UI Variable Text', 'Segoe UI', 'Roboto', 'Inter', 'Arial']
+const EN_PRESETS = ['Segoe UI Variable Text', 'Segoe UI', 'Roboto', 'Inter', 'Arial', 'Times New Roman', 'Georgia', 'Calibri']
 const ZH_PRESETS = ['Microsoft YaHei UI', 'HarmonyOS Sans SC', 'Noto Sans SC', '等线', 'SimSun']
 const MONO_PRESETS = ['Cascadia Mono', 'Cascadia Code', 'Consolas', 'JetBrains Mono', 'Sarasa Mono SC']
 

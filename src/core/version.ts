@@ -18,7 +18,7 @@ function readAppVersion(): string {
   } catch {
     /* 兜底 */
   }
-  return '0.1.0'
+  return '0.1.1'
 }
 
 export const APP_VERSION = readAppVersion()

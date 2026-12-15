@@ -844,7 +844,14 @@ export default function App() {
   const contextPct = state.contextWindow
     ? `${Math.min(100, Math.round((state.usage.latestPrompt / state.contextWindow) * 100))}%`
     : '—'
-  const usageText = state.usage.calls ? `↑${fmt(state.usage.latestPrompt)} ↓${fmt(state.usage.completion)}` : ''
+  // 缓存命中率 = 最近一次调用的 cacheRead / prompt（和旧版底栏口径一致）；prompt 为 0 时不显示
+  const cacheHitPct =
+    state.usage.latestPrompt > 0 && state.usage.latestCacheRead > 0
+      ? Math.min(100, Math.round((state.usage.latestCacheRead / state.usage.latestPrompt) * 100))
+      : null
+  const usageText = state.usage.calls
+    ? `↑${fmt(state.usage.latestPrompt)} ↓${fmt(state.usage.completion)}${cacheHitPct !== null ? ` · 缓存命中 ${cacheHitPct}%` : ''}`
+    : ''
 
   if (!hasBridge()) {
     return (

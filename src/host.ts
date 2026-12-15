@@ -191,7 +191,11 @@ async function main(): Promise<void> {
       try {
         sub = await Session.create(opts.dataDir, meta())
         // 直接复用 buildAgent：同一套工具/模型/提示，只是换会话、不弹审批卡（approver 立刻放行）、不推界面事件
-        const subAgent = await buildAgent(sub, { signal, noApproval: true })
+        const subAgent = await buildAgent(sub, {
+          signal,
+          noApproval: true,
+          maxSteps: Math.max(1, Math.min(maxSteps ?? 12, opts.maxSteps)),
+        })
         const task = label ? `[${label}]\n${prompt}` : prompt
         const res = await subAgent.runTurn(task)
         const text = (res.text ?? '').trim()
@@ -759,6 +763,8 @@ async function main(): Promise<void> {
       insertQueue?: PendingInsert[]
       /** 子代理：审批一律自动放行，不弹界面审批卡 */
       noApproval?: boolean
+      /** 覆盖单轮步数上限（子代理按自己的 max_steps 走，不继承 host 的 opts.maxSteps） */
+      maxSteps?: number
     },
   ): Promise<Agent> => {
     const sid = forSession.id
@@ -781,7 +787,7 @@ async function main(): Promise<void> {
       audit,
       dataDir: opts.dataDir,
       renderer: overrides?.renderer,
-      maxSteps: opts.maxSteps,
+      maxSteps: overrides?.maxSteps ?? opts.maxSteps,
       verify: opts.noVerify ? null : opts.verify === '' ? undefined : { label: opts.verify },
       systemPrompt: MEMORY_RULE_PROMPT,
       runtimeContext: async () =>

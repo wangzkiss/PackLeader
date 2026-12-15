@@ -274,7 +274,8 @@ export function TurnTimelineFlow({
     <div className="timeline-flow">
       {blocks.map((block) => {
         if (block.kind === 'process') {
-          const isOpen = openMap[block.id] ?? Boolean(block.active)
+          // 过程/思考卡默认收缩（含正在跑的那张），用户点击卡头才展开
+          const isOpen = openMap[block.id] === true
           return (
             <ProcessGroupCard
               key={block.id}

@@ -252,7 +252,12 @@ export function runShell(
   })
 }
 
-export function createShellTools(opts: { cwd: string; timeoutMs?: number }): Tool[] {
+export function createShellTools(opts: {
+  cwd: string
+  timeoutMs?: number
+  jobs?: import('./jobs.ts').JobManager
+  onJobDone?: (job: import('./jobs.ts').Job) => void
+}): Tool[] {
   const shell: ShellSpec = resolveShell()
   const legacyHint = shell.legacy ? '注意这是 Windows PowerShell 5.1：不支持 && 和 ||，请用 ; 分隔语句。' : ''
   // 输出编码由 runShell 在每条命令前自动设好，但描述里不写明的话模型会照旧自己拼
@@ -273,6 +278,8 @@ export function createShellTools(opts: { cwd: string; timeoutMs?: number }): Too
       properties: {
         command: { type: 'string', description: '要执行的完整命令' },
         timeout_ms: { type: 'integer', description: '超时毫秒，默认 300000' },
+        background: { type: 'boolean', description: '后台运行：立即返回作业号不阻塞，用 job_output 取输出、job_kill 终止。构建/部署/长扫描用它' },
+        description: { type: 'string', description: '一句话说明这条命令干什么（进作业列表，方便回看）' },
       },
       required: ['command'],
     },
@@ -280,6 +287,83 @@ export function createShellTools(opts: { cwd: string; timeoutMs?: number }): Too
     async run(ctx, args) {
       const command = needString(args, 'command')
       const timeoutMs = optNumber(args, 'timeout_ms') ?? opts.timeoutMs ?? 300_000
+      if (args.background === true) {
+        if (!opts.jobs) return { content: '后台作业未启用（缺少作业管理器）', exitCode: 2 }
+        const job = opts.jobs.start({
+          command,
+          cwd: opts.cwd,
+          description: typeof args.description === 'string' ? args.description : undefined,
+          shell,
+          onDone: opts.onJobDone,
+        })
+        return {
+          content: `已转后台运行：${job.id}（pid ${job.pid ?? '?'}）。用 job_output(job="${job.id}") 取输出（支持 wait_ms 等增量），job_list 看全部，job_kill 终止。完成后会自动收到提醒。`,
+          exitCode: 0,
+          meta: { jobId: job.id },
+        }
+      }
+      // 有作业管理器时，前台命令也落成作业跑：超时不再杀掉而是「转后台继续跑」，
+      // 长任务（构建/部署/测试套件）不会因为一次 timeout 白干。
+      if (opts.jobs) {
+        const job = opts.jobs.start({
+          command,
+          cwd: opts.cwd,
+          description: typeof args.description === 'string' ? args.description : undefined,
+          shell,
+          onDone: opts.onJobDone,
+        })
+        const deadline = Date.now() + timeoutMs
+        let cursor = 0
+        let text = ''
+        for (;;) {
+          if (ctx.signal?.aborted) {
+            opts.jobs.kill(job.id)
+            return {
+              content:
+                (text ? text.trimEnd() + '\n' : '') +
+                '[命令被取消：不是命令本身出错——用户点了停止或切走了会话。同一命令可以直接重发，不用加长 timeout]\n[exit code: -1]',
+              exitCode: -1,
+            }
+          }
+          const r = await opts.jobs.read(job, cursor, 60_000)
+          text += r.text
+          cursor = r.next
+          if (text.length > 300_000) text = text.slice(0, 300_000) + '\n… [输出过长，已截断]'
+          if (r.done) break
+          if (Date.now() >= deadline) {
+            const head = text.trimEnd() ? text.trimEnd() + '\n' : ''
+            return {
+              content:
+                head +
+                `[命令超过 ${timeoutMs}ms 仍未结束，已转后台继续运行：${job.id}。` +
+                `用 job_output(job="${job.id}", cursor=${cursor}) 取后续输出（可加 wait_ms / until_exit），job_kill 可终止。完成后会自动收到提醒。]`,
+              exitCode: 0,
+              meta: { jobId: job.id },
+            }
+          }
+          await new Promise((res) => setTimeout(res, 200))
+        }
+        if (job.status === 'killed') {
+          return { content: (text ? text.trimEnd() + '\n' : '') + `[作业 ${job.id} 已被终止]\n[exit code: ${job.exitCode ?? -1}]`, exitCode: job.exitCode ?? -1, meta: { jobId: job.id } }
+        }
+        const out = text.trimEnd()
+        const parts2: string[] = []
+        if (out) parts2.push(out)
+        parts2.push(`[exit code: ${job.exitCode}]`)
+        // PowerShell 假失败提示（与原 runShell 分支同口径）
+        if (job.exitCode !== 0 && /NativeCommandError|RemoteException/.test(job.stderr)) {
+          parts2.push(
+            '[提示] 这是 Windows PowerShell 把原生命令写到 stderr 的进度信息当成错误记录的常见现象，' +
+              '命令很可能已经成功。先看实际效果（文件变没变、输出里的结果）再决定要不要重跑。',
+          )
+        } else if (job.exitCode !== 0 && looksLikeProgressOnlyStderr(job.stderr)) {
+          parts2.push(
+            '[提示] stderr 里只有外部工具的正常进度/提示输出（如 git 的 remote: / To ... / x..y branch -> branch），' +
+              '说明命令实际已执行成功；非 0 退出码是 PowerShell 处理 stderr 的副作用。不要重跑。',
+          )
+        }
+        return { content: parts2.join('\n'), exitCode: job.exitCode ?? 0, meta: { ms: Date.now() - job.startedAt } }
+      }
       const r = await runShell(command, {
         cwd: opts.cwd,
         timeoutMs,

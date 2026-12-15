@@ -57,6 +57,7 @@ import { LLM_DEFAULT_TIMEOUTS, OpenAiClient, resolveApiStyle } from './llm/opena
 import { detectCodexCli, installCodexCli } from './llm/codex-cli.ts'
 import { findTurnRunner } from './llm/runner.ts'
 import { createDefaultTools } from './tools/index.ts'
+import { createSubagentTool } from './tools/subagent.ts'
 import type { Audit } from './core/audit.ts'
 import { PREVIEW_CHARS, TurnTimeline } from './core/timeline.ts'
 import { APP_VERSION } from './core/version.ts'
@@ -153,7 +154,50 @@ async function main(): Promise<void> {
       })
     },
   })
-  let tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager })
+  /** 作业完成提醒：有在跑的会话就作为插话塞进它队列，否则提示界面（用户下轮可看到作业结束） */
+  const notifyJobDone = (job: import('./tools/jobs.ts').Job): void => {
+    const target = activeRuns.values().next().value as ActiveRun | undefined
+    const line = `[后台作业完成] ${job.id} ${job.status}${job.exitCode != null ? ` exit=${job.exitCode}` : ''}${job.description ? `（${job.description}）` : ''}，用 job_output(job="${job.id}") 取输出。`
+    if (target) {
+      target.insertQueue.push({ text: line, at: Date.now() })
+      return
+    }
+    send({ type: 'notice', text: line })
+  }
+  let tools = createDefaultTools({
+    root: opts.root,
+    dataDir: opts.dataDir,
+    memory,
+    skills: () => skillStates,
+    mcp: mcpManager,
+    onJobDone: notifyJobDone,
+  })
+  /** subagent：开一个临时会话跑一轮，只把最终结论文本带回来，跑完删掉会话目录 */
+  tools.register(
+    createSubagentTool(async ({ prompt, label, maxSteps, signal }) => {
+      const t0 = Date.now()
+      let sub: Session | null = null
+      try {
+        sub = await Session.create(opts.dataDir, meta())
+        // 直接复用 buildAgent：同一套工具/模型/提示，只是换会话、不弹审批卡（approver 立刻放行）、不推界面事件
+        const subAgent = await buildAgent(sub, { signal, noApproval: true })
+        const task = label ? `[${label}]\n${prompt}` : prompt
+        const res = await subAgent.runTurn(task)
+        const text = (res.text ?? '').trim()
+        return { ok: true, text, steps: res.steps, ms: Date.now() - t0 }
+      } catch (e) {
+        return { ok: false, text: '', error: (e as Error).message, ms: Date.now() - t0 }
+      } finally {
+        if (sub) {
+          try {
+            await Session.remove(opts.dataDir, sub.id)
+          } catch {
+            /* 清理失败不影响结果 */
+          }
+        }
+      }
+    }),
+  )
   // 思考等级：auto 时不加额外字段（reasoningExtraBody 返回 undefined）
   let reasoning = reasoningFrom(saved)
   const llm = new OpenAiClient({
@@ -702,6 +746,8 @@ async function main(): Promise<void> {
       renderer?: Renderer
       signal?: AbortSignal
       insertQueue?: PendingInsert[]
+      /** 子代理：审批一律自动放行，不弹界面审批卡 */
+      noApproval?: boolean
     },
   ): Promise<Agent> => {
     const sid = forSession.id
@@ -712,7 +758,7 @@ async function main(): Promise<void> {
       (sessRoot === opts.root
         ? tools
         : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: curMemory, skills: () => skillStates, mcp: mcpManager }))
-    const sessBroker = new ApprovalBroker('ask', approver.forSession(sid))
+    const sessBroker = overrides?.noApproval ? new ApprovalBroker('allow') : new ApprovalBroker('ask', approver.forSession(sid))
     const sessLlm = createSessionLlm(forSession)
     return new Agent({
       session: forSession,

@@ -9,6 +9,9 @@ import { createMemoryTools } from './memory.ts'
 import { createRuntimeTools } from './runtime.ts'
 import { createScreenshotTools } from './screenshot.ts'
 import { createShellTools } from './shell.ts'
+import { JobManager, type Job } from './jobs.ts'
+import { createJobTools } from './jobtools.ts'
+import { createWebTools } from './web.ts'
 import { createTodoTools } from './todo.ts'
 import { createAskTools } from './ask.ts'
 import { createSkillTools } from './skills.ts'
@@ -20,6 +23,8 @@ export function createDefaultTools(opts: {
   root: string
   /** 数据目录：截图与记忆落盘位置；不给时截图落临时目录且不注册 remember */
   dataDir?: string
+  /** 后台作业完成时的回调（host 用它向会话注入提醒） */
+  onJobDone?: (job: Job) => void
   /** 外部共享的 store（host 用它注入提示、做撤销）；不传就按 dataDir 新建 */
   memory?: MemoryStore
   shellTimeoutMs?: number
@@ -30,8 +35,11 @@ export function createDefaultTools(opts: {
 }): ToolRegistry {
   const registry = new ToolRegistry()
   for (const t of createFsTools(opts.root)) registry.register(t)
-  for (const t of createShellTools({ cwd: opts.root, timeoutMs: opts.shellTimeoutMs })) registry.register(t)
+  const jobManager = opts.dataDir ? new JobManager(opts.dataDir) : undefined
+  for (const t of createShellTools({ cwd: opts.root, timeoutMs: opts.shellTimeoutMs, jobs: jobManager, onJobDone: opts.onJobDone })) registry.register(t)
+  if (jobManager) for (const t of createJobTools(jobManager)) registry.register(t)
   for (const t of createRuntimeTools({ root: opts.root })) registry.register(t)
+  for (const t of createWebTools()) registry.register(t)
   for (const t of createScreenshotTools({ dataDir: opts.dataDir })) registry.register(t)
   for (const t of createTodoTools()) registry.register(t)
   for (const t of createAskTools()) registry.register(t)

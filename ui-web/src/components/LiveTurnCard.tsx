@@ -80,9 +80,10 @@ function LiveTurnCardView({
       : { text: '本轮结束·全部完成', color: '#4ADE80' }
     : undefined
 
+  // 过程/思考卡默认一律收缩，用户点击卡头才展开（不再随 active 自动展开）
   const allProcessOpen =
     processBlocks.length > 0 &&
-    processBlocks.every((b) => openMap[b.id] ?? Boolean(b.kind === 'process' && b.active))
+    processBlocks.every((b) => openMap[b.id] === true)
 
   const toggleAll = () => {
     if (!processBlocks.length) return
@@ -93,8 +94,7 @@ function LiveTurnCardView({
   }
 
   const toggleBlock = (id: string) => {
-    const blk = processBlocks.find((b) => b.id === id)
-    const cur = openMap[id] ?? Boolean(blk?.kind === 'process' && blk.active)
+    const cur = openMap[id] === true
     setOpenMap((prev) => ({ ...prev, [id]: !cur }))
   }
 

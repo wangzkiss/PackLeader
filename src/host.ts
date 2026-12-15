@@ -780,6 +780,7 @@ async function main(): Promise<void> {
       // 关掉看图时，截图只给路径、不读 base64
       vision: opts.vision,
       insertQueue: overrides?.insertQueue,
+      contextWindow: () => contextWindowFor(sessLlm.cfg.model),
     })
   }
 
@@ -2081,19 +2082,21 @@ async function main(): Promise<void> {
             // 此时若上下文占用已高，说明内容集中在最近一轮，如实说明，别再说「还很短」。
             const u = sessionUsage(session)
             const win = contextWindowFor(u.latestModel)
-            const pct = win && u.latestPromptTokens ? Math.round((u.latestPromptTokens / win) * 100) : null
+            const pct = win && u.latestPrompt ? Math.round((u.latestPrompt / win) * 100) : null
             send({
               type: 'notice',
               text:
                 pct !== null && pct >= 80
-                  ? `没有可压缩的早期历史（内容集中在最近一轮，需保留）。当前上下文占用约 ${pct}%，建议开新会话或精简最近一轮的输入。`
-                  : '没有可压缩的早期历史（保留最近一轮后已无更早的完整轮次），无需压缩。',
+                  ? `当前仅剩不可拆分的最近一步（上下文占用约 ${pct}%），无法继续压缩，建议开新会话。`
+                  : '没有可压缩的早期历史（当前会话内容已很精简），无需压缩。',
             })
           } else {
             const pct = r.beforeChars > 0 ? Math.max(0, Math.round((1 - r.afterChars / r.beforeChars) * 100)) : 0
             send({
               type: 'notice',
-              text: `已压缩早期上下文（覆盖 ${r.coveredTurns} 轮，约缩减 ${pct}%：${r.beforeChars} → ${r.afterChars} 字符）`,
+              text: r.summary
+                ? `已压缩早期上下文（${r.coveredTurns > 0 ? `覆盖 ${r.coveredTurns} 轮` : '覆盖早期步骤'}${r.prunedTools > 0 ? `，同时精简 ${r.prunedTools} 条大工具输出` : ''}，约缩减 ${pct}%：${r.beforeChars} → ${r.afterChars} 字符）`
+                : `已精简 ${r.prunedTools} 条大工具输出（约缩减 ${pct}%：${r.beforeChars} → ${r.afterChars} 字符）`,
             })
             const usage = sessionUsage(session)
             send({ type: 'usage', ...usage, contextWindow: contextWindowFor(usage.latestModel) })

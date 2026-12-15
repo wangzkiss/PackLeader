@@ -27,7 +27,7 @@ import { Checkpoints } from './core/checkpoint.ts'
 import { Agent } from './core/loop.ts'
 import { Policy } from './core/policy.ts'
 import { Session } from './core/session.ts'
-import { llmTimeoutsOf, loadSettingsSync, providersOf, reasoningFrom, reasoningExtraBody } from './core/settings.ts'
+import { contextWindowOf, llmTimeoutsOf, loadSettingsSync, providersOf, reasoningFrom, reasoningExtraBody } from './core/settings.ts'
 import { registerSkillSecrets } from './core/skills.ts'
 import { PERF_MODES } from './core/settings.ts'
 import type { PerfMode } from './core/settings.ts'
@@ -611,6 +611,7 @@ async function main(): Promise<void> {
     maxSteps: cfg.maxSteps,
     // 验证闭环：--no-verify 关掉；--verify 指定命令；否则自动认项目 + 用 config.json 里的设置
     verify: flags['no-verify'] === true ? null : cfg.verify ? { label: cfg.verify } : undefined,
+    contextWindow: () => contextWindowOf(undefined, llm.cfg.model),
   })
 
   renderer.banner({ model: cfg.model, mode: cfg.mode, root: cfg.root, session: session.id, version: VERSION })
@@ -679,7 +680,12 @@ async function main(): Promise<void> {
         try {
           const r = await agent.compactNow('manual')
           if (!r) process.stdout.write(dim('当前对话还很短，不需要压缩\n'))
-          else process.stdout.write(`${green('已压缩')} 覆盖 ${r.coveredTurns} 轮（${r.beforeChars} → ${r.afterChars} 字符）\n`)
+          else if (r.summary) {
+            const scope = r.coveredTurns > 0 ? `覆盖 ${r.coveredTurns} 轮` : '覆盖早期步骤'
+            process.stdout.write(`${green('已压缩')} ${scope}（${r.beforeChars} → ${r.afterChars} 字符）\n`)
+          } else {
+            process.stdout.write(`${green('已精简')} ${r.prunedTools} 条大工具输出（${r.beforeChars} → ${r.afterChars} 字符）\n`)
+          }
         } catch (e) {
           process.stderr.write(`${red('压缩失败')} ${(e as Error).message}\n`)
         }

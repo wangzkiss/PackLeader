@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { EventInput, SessionEvent } from './events.ts'
 import type { ImagePart, LlmMessage } from './types.ts'
+import { collectPrunedToolMap, frameCompactedSummary } from './compact.ts'
 
 /**
  * 缺结果的工具调用补这句：会话里只要有一条 assistant(tool_calls) 没有对应 tool 消息，
@@ -626,8 +627,9 @@ export class Session {
    * 所以先攒着，等下一批 tool/result 结束才 flush。
    * vision === false 时只给路径、不读 base64（给不支持看图的模型时不能硬塞图片）。
    */
-  deriveMessages(opts: { vision?: boolean } = {}): LlmMessage[] {
+  deriveMessages(opts: { vision?: boolean; throughSeq?: number } = {}): LlmMessage[] {
     const out: LlmMessage[] = []
+    const maxSeq = opts.throughSeq
     // 查找最新的持久化压缩检查点：覆盖 seq <= throughSeq 的早期事件
     let lastSummary: Extract<SessionEvent, { kind: 'compaction/summary' }> | undefined
     let lastSnapshotBeforeSummary: Extract<SessionEvent, { kind: 'context/snapshot' }> | undefined
@@ -639,15 +641,15 @@ export class Session {
       for (const e of this.events) {
         if (e.kind !== 'context/snapshot') continue
         if (e.seq <= lastSummary.throughSeq) lastSnapshotBeforeSummary = e
-        else hasSnapshotAfterSummary = true
+        else if (maxSeq === undefined || e.seq <= maxSeq) hasSnapshotAfterSummary = true
       }
       if (lastSnapshotBeforeSummary && !hasSnapshotAfterSummary) {
         out.push({ role: 'user', content: lastSnapshotBeforeSummary.text })
       }
-      const turnsLabel = lastSummary.coveredTurns > 0 ? `（覆盖前 ${lastSummary.coveredTurns} 轮）` : ''
-      out.push({ role: 'user', content: `[早期对话摘要${turnsLabel}]\n${lastSummary.summary}` })
+      out.push({ role: 'user', content: frameCompactedSummary(lastSummary.summary, lastSummary.coveredTurns) })
     }
     const minSeq = lastSummary ? lastSummary.throughSeq : 0
+    const prunedToolMap = collectPrunedToolMap(this.events, minSeq)
     const pendingPaths: string[] = []
     const pendingImages: ImagePart[] = []
     const stepInterjections: LlmMessage[] = []
@@ -669,7 +671,8 @@ export class Session {
     }
     for (const e of this.events) {
       if (e.seq <= minSeq) continue
-      if (e.kind === 'compaction/summary') continue
+      if (maxSeq !== undefined && e.seq > maxSeq) break
+      if (e.kind === 'compaction/summary' || e.kind === 'compaction/prune') continue
       if (e.kind === 'step/start') {
         if (inStep) flushStepInterjections()
         inStep = true
@@ -681,10 +684,16 @@ export class Session {
         continue
       }
       if (e.kind === 'tool/result') {
+        const pruned = prunedToolMap.get(e.seq)
+        const baseText = pruned ?? e.content
+        const spillSuffix =
+          e.truncated && !baseText.includes('完整内容见')
+            ? `\n[输出已截断，完整内容见 ${e.spill ?? 'spill 文件'}]`
+            : ''
         out.push({
           role: 'tool',
           toolCallId: e.callId,
-          content: e.truncated ? `${e.content}\n[输出已截断，完整内容见 ${e.spill ?? 'spill 文件'}]` : e.content,
+          content: `${baseText}${spillSuffix}`,
         })
         for (const img of e.images ?? []) {
           pendingPaths.push(img.path)

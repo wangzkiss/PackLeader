@@ -18,7 +18,18 @@ import { dangerOf } from './policy.ts'
 import type { Session } from './session.ts'
 import type { ToolRegistry } from './tools.ts'
 import type { Tool } from './tools.ts'
-import { buildFallbackSummary, compactMessages, renderTranscriptForSummary, selectCompactionBoundary } from './compact.ts'
+import {
+  COMPACTION_INSTRUCTION,
+  buildFallbackSummary,
+  collectPrunedToolMap,
+  compactMessages,
+  estimateEventTokens,
+  estimateMessagesTokens,
+  estimateTextTokens,
+  findPrunableToolResults,
+  renderTranscriptForSummary,
+  selectCompactionBoundary,
+} from './compact.ts'
 import { RepeatToolGuard, callSignature } from './guard.ts'
 import type { Attachment, Decision, LlmMessage, ToolCall, ToolResult } from './types.ts'
 import type { DiffPreview } from './diff.ts'
@@ -77,12 +88,24 @@ export interface AgentOptions {
   verifyTimeoutMs?: number
   /** 上下文压缩阈值（估算字符数，默认 240k ≈ 60k token） */
   maxContextChars?: number
+  /** 当前模型上下文窗口大小（token 数，或动态读取函数）；提供后启用基于真实 token 的 pre-step 自动压力压缩 */
+  contextWindow?: number | (() => number | null | undefined)
   /** 提问通道（GUI 注入；没有时 ask 工具会如实说没通道） */
   ask?: Asker
   /** 模型能不能看图（关掉时截图只给路径、不读 base64），默认开 */
   vision?: boolean
   /** 轮内待注入的插话队列（由宿主推入，循环在步骤边界统一落盘，避免与在途 LLM/工具调用因果倒置） */
   insertQueue?: PendingInsert[]
+}
+
+export interface CompactionOutcome {
+  coveredTurns: number
+  throughSeq: number
+  beforeChars: number
+  afterChars: number
+  summary: string
+  prunedTools: number
+  prunedChars: number
 }
 
 export interface TurnResult {
@@ -281,47 +304,220 @@ export class Agent {
     await session.append({ kind: 'context/snapshot', text, hash })
   }
 
-  private messages(maxCharsOverride?: number): LlmMessage[] {
-    const history = this.opts.session.deriveMessages({ vision: this.opts.vision })
-    // 长会话别把窗口撑爆：旧图片卸载 + 早期工具结果剪枝，最近几条原样留着
-    const { messages } = compactMessages(history, maxCharsOverride ?? this.opts.maxContextChars ?? DEFAULT_MAX_CONTEXT)
-    return [{ role: 'system', content: this.systemPrompt() }, ...messages]
+  private resolveContextWindow(): number | null {
+    const raw = typeof this.opts.contextWindow === 'function' ? this.opts.contextWindow() : this.opts.contextWindow
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : null
+  }
+
+  private pressureSpec(contextWindow: number): { thresholdTokens: number; retainTokens: number } {
+    const headroom = contextWindow > 32_000 ? 16_000 : Math.floor(contextWindow * 0.15)
+    const thresholdTokens = Math.max(1_000, Math.floor(Math.min(contextWindow * 0.8, contextWindow - headroom)))
+    const retainTokens = Math.max(500, Math.floor(contextWindow * 0.16))
+    return { thresholdTokens, retainTokens }
   }
 
   /**
-   * 持久化摘要压缩：把早期平衡历史前缀总结成一条 `compaction/summary` 落进 session.jsonl。
-   * 可由手动 `/compact`、上下文压力或服务端 400 溢出恢复触发。
+   * 估算当前模型可见上下文的 token 占用：
+   *  - 若最新 `llm/usage` 之后未发生过压缩/剪枝，以真实 `usage.prompt` 为锚点累加增量事件（最贴近服务端计费）
+   *  - 否则直接按当前投影消息 + 工具 schema 估算
    */
-  async compactNow(
-    mode: 'auto' | 'overflow' | 'manual' = 'manual',
-  ): Promise<{ coveredTurns: number; throughSeq: number; beforeChars: number; afterChars: number; summary: string } | null> {
-    const { session, llm } = this.opts
-    const sel = selectCompactionBoundary(session.events, {
-      keepRecentTurns: mode === 'auto' ? 2 : 1,
-      keepRecentSteps: mode === 'overflow' ? 1 : 2,
-    })
-    if (!sel) return null
-    const transcript = renderTranscriptForSummary(sel.slice)
+  estimateCurrentContextTokens(): number {
+    const { session, tools } = this.opts
+    const events = session.events
+    let lastUsageIdx = -1
+    let lastMutationIdx = -1
+    let prevSummarySeq = 0
+    for (let i = 0; i < events.length; i++) {
+      const e = events[i]!
+      if (e.kind === 'llm/usage') lastUsageIdx = i
+      else if (e.kind === 'compaction/summary') {
+        lastMutationIdx = i
+        prevSummarySeq = Math.max(prevSummarySeq, e.throughSeq)
+      } else if (e.kind === 'compaction/prune') {
+        lastMutationIdx = i
+      }
+    }
+    if (lastUsageIdx >= 0 && lastUsageIdx > lastMutationIdx) {
+      const usageEv = events[lastUsageIdx]! as Extract<(typeof events)[number], { kind: 'llm/usage' }>
+      const prunedMap = collectPrunedToolMap(events, prevSummarySeq)
+      let delta = 0
+      for (let i = lastUsageIdx + 1; i < events.length; i++) {
+        delta += estimateEventTokens(events[i]!, prunedMap)
+      }
+      return usageEv.prompt + delta
+    }
+    const msgs: LlmMessage[] = [
+      { role: 'system', content: this.systemPrompt() },
+      ...session.deriveMessages({ vision: this.opts.vision }),
+    ]
+    const toolsTokens = estimateTextTokens(JSON.stringify(tools.schemas()))
+    return estimateMessagesTokens(msgs) + toolsTokens
+  }
+
+  private messages(maxCharsOverride?: number): LlmMessage[] {
+    const history = this.opts.session.deriveMessages({ vision: this.opts.vision })
+    // 有 contextWindow 时优先由 pre-step 持久化检查点控水位，把内存滑动裁剪抬高到应急兜底线，避免每步改动前缀击穿 Prompt Cache
+    const win = this.resolveContextWindow()
+    const defaultBudget = win
+      ? Math.max(this.opts.maxContextChars ?? DEFAULT_MAX_CONTEXT, Math.floor(win * 3.8))
+      : (this.opts.maxContextChars ?? DEFAULT_MAX_CONTEXT)
+    const { messages } = compactMessages(history, maxCharsOverride ?? defaultBudget)
+    return [{ role: 'system', content: this.systemPrompt() }, ...messages]
+  }
+
+  /** pre-step 自动压力检查：达到 80% 水位线时触发两阶段压缩（先无模型剪枝，不够再生成摘要） */
+  async compactIfNeeded(): Promise<CompactionOutcome | null> {
+    if (this.signal?.aborted) return null
+    const win = this.resolveContextWindow()
+    if (!win) return null
+    const spec = this.pressureSpec(win)
+    const curTokens = this.estimateCurrentContextTokens()
+    if (curTokens < spec.thresholdTokens) return null
+    const r = await this.compactNow('auto')
+    if (r) {
+      if (r.summary) {
+        const pct = r.beforeChars > 0 ? Math.max(0, Math.round((1 - r.afterChars / r.beforeChars) * 100)) : 0
+        this.opts.renderer?.onNotice?.(`上下文接近窗口上限，已自动压缩早期历史（约缩减 ${pct}%）`)
+      } else if (r.prunedTools > 0) {
+        this.opts.renderer?.onNotice?.(
+          `上下文接近窗口上限，已自动精简 ${r.prunedTools} 条大工具输出（释放约 ${r.prunedChars} 字符）`,
+        )
+      }
+    }
+    return r
+  }
+
+  /**
+   * 两阶段持久化上下文压缩（参考 deepseek-harness）：
+   *  1) 先对超长 tool/result 做无模型头尾剪枝（compaction/prune），自动模式下若水位已降至阈值以下则直接跳过摘要模型调用
+   *  2) 按 token 尾部保留预算选择工具配对平衡切点，复用原对话前缀（system + tools + prefix）发起摘要请求以命中 Prompt Cache
+   *  3) 若复用前缀失败（如极端溢出）再降级为纯文本转写或本地确定性摘要，并校验摘要确实小于原文
+   */
+  async compactNow(mode: 'auto' | 'overflow' | 'manual' = 'manual'): Promise<CompactionOutcome | null> {
+    const { session, llm, tools } = this.opts
+    const win = this.resolveContextWindow()
+    const spec = win ? this.pressureSpec(win) : null
+
+    // 阶段 1：无模型持久化工具结果剪枝（不改原日志，deriveMessages 投影生效）
+    const prunables = findPrunableToolResults(session.events)
+    let prunedTools = 0
+    let prunedChars = 0
+    let prunedBefore = 0
+    let prunedAfter = 0
+    for (const item of prunables) {
+      await session.append({
+        kind: 'compaction/prune',
+        targetSeq: item.targetSeq,
+        callId: item.callId,
+        content: item.content,
+        charsBefore: item.charsBefore,
+        charsAfter: item.charsAfter,
+      })
+      prunedTools++
+      prunedBefore += item.charsBefore
+      prunedAfter += item.charsAfter
+      prunedChars += item.charsBefore - item.charsAfter
+    }
+
+    // 自动压力模式：剪枝后重新计量，若压力已解除直接返回，省去一次 LLM 摘要调用
+    if (mode === 'auto' && prunedTools > 0 && spec && this.estimateCurrentContextTokens() < spec.thresholdTokens) {
+      return {
+        coveredTurns: 0,
+        throughSeq: 0,
+        beforeChars: prunedBefore,
+        afterChars: prunedAfter,
+        summary: '',
+        prunedTools,
+        prunedChars,
+      }
+    }
+
+    // 阶段 2：按 token 预算选择尾部保留边界（单轮多步同样可安全压缩）
+    const retainTokens =
+      mode === 'overflow'
+        ? 0
+        : mode === 'manual'
+          ? (win ? Math.max(500, Math.floor(win * 0.1)) : 4_000)
+          : (spec?.retainTokens ?? 12_000)
+
+    let sel = selectCompactionBoundary(session.events, { retainTokens })
+    // 手动压缩在会话较短但确实有可压前缀时，允许退化到 retainTokens=0（只保留最后不可分割单元）
+    if (!sel && mode === 'manual' && retainTokens > 0) {
+      sel = selectCompactionBoundary(session.events, { retainTokens: 0 })
+    }
+    if (!sel) {
+      if (prunedTools > 0) {
+        return {
+          coveredTurns: 0,
+          throughSeq: 0,
+          beforeChars: prunedBefore,
+          afterChars: prunedAfter,
+          summary: '',
+          prunedTools,
+          prunedChars,
+        }
+      }
+      return null
+    }
+
+    // 优先复用原对话前缀（system + tools + 待压缩消息）+ 尾插指令，吃满上游 Prompt Cache
     let summary = ''
     try {
+      const prefix = session.deriveMessages({ vision: false, throughSeq: sel.throughSeq })
       const res = await llm.chat({
         messages: [
-          {
-            role: 'system',
-            content:
-              '你是对话压缩器。请把下面的历史对话压缩成一段精炼的中文工作备忘（≤500 字），保留：1) 用户目标与约束；2) 已修改或确认的关键文件路径与符号；3) 关键排查结论与验证结果；4) 尚未完成的待办。不要编造未出现的事实。',
-          },
-          { role: 'user', content: transcript },
+          { role: 'system', content: this.systemPrompt() },
+          ...prefix,
+          { role: 'user', content: COMPACTION_INSTRUCTION },
         ],
-        tools: [],
+        tools: tools.schemas(),
         signal: this.signal,
       })
       summary = res.text.trim()
     } catch {
-      // 摘要调用失败（例如溢出场景下连压缩请求也异常）时退回本地确定性摘要，保证能自救
       summary = ''
     }
+
+    // 前缀复用失败（例如严重溢出连前缀调用都超窗）时，退化到紧凑纯文本转写
+    if (!summary) {
+      try {
+        const transcript = renderTranscriptForSummary(sel.slice)
+        const res = await llm.chat({
+          messages: [
+            { role: 'system', content: COMPACTION_INSTRUCTION },
+            { role: 'user', content: transcript },
+          ],
+          tools: [],
+          signal: this.signal,
+        })
+        summary = res.text.trim()
+      } catch {
+        summary = ''
+      }
+    }
+
     if (!summary) summary = buildFallbackSummary(sel.slice)
+
+    // 非缩小拒绝保护：摘要不能比被替换的原文还大
+    if (sel.beforeTokens > 0 && estimateTextTokens(summary) >= sel.beforeTokens) {
+      const fallback = buildFallbackSummary(sel.slice)
+      if (estimateTextTokens(fallback) < sel.beforeTokens) {
+        summary = fallback
+      } else if (prunedTools > 0) {
+        return {
+          coveredTurns: 0,
+          throughSeq: 0,
+          beforeChars: prunedBefore,
+          afterChars: prunedAfter,
+          summary: '',
+          prunedTools,
+          prunedChars,
+        }
+      } else {
+        return null
+      }
+    }
+
     await session.append({
       kind: 'compaction/summary',
       summary,
@@ -337,6 +533,8 @@ export class Agent {
       beforeChars: sel.beforeChars,
       afterChars: summary.length,
       summary,
+      prunedTools,
+      prunedChars,
     }
   }
 
@@ -639,6 +837,8 @@ export class Agent {
         // 仅在每轮第 1 步同步运行时上下文：不改动 system 前缀（保 Prompt Cache），
         // 也不在轮内调完 remember 等工具后突然追加上下文快照导致模型误判为用户新提问
         if (i === 1 && verifyRound === 0) await this.syncRuntimeContext()
+        // pre-step 自动压力检查：达到 80% 窗口水位时主动压缩，避免拖到服务端 400 溢出
+        await this.compactIfNeeded()
 
         const buildStepMessages = (maxCharsOverride?: number): LlmMessage[] => {
           const msgs = this.messages(maxCharsOverride)

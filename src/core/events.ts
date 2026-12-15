@@ -49,6 +49,15 @@ export type EventPayload =
   | { kind: 'memory/undone'; ids: string[] }
   /** 缓存安全的运行时上下文快照：仅在工作目录/权限档/记忆变化时追加，不破坏 system 提示词前缀缓存 */
   | { kind: 'context/snapshot'; text: string; hash: string }
+  /** 持久化工具结果剪枝：把超大 tool/result 压成「头 + 尾 + spill 指针」，不改动原始日志，供 deriveMessages 投影替换 */
+  | {
+      kind: 'compaction/prune'
+      targetSeq: number
+      callId: string
+      content: string
+      charsBefore: number
+      charsAfter: number
+    }
   /** 持久化上下文压缩检查点：用结构化摘要覆盖 seq <= throughSeq 的早期历史，保证工具调用/结果配对完整 */
   | {
       kind: 'compaction/summary'

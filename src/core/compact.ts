@@ -343,18 +343,27 @@ export function compactMessages(history: LlmMessage[], maxChars: number, keepRec
   return { messages: out, compacted, imagesOffloaded, before, after: total }
 }
 
-/** 判断 events[0..endIndex] 之间是否所有 assistant(toolCalls) 都已配齐 tool/result，且不出现孤立 tool/result */
+/**
+ * 判断在 endIndex 处切分是否会拆散「调用在前半段、结果在后半段」的 tool_call / tool_result 配对。
+ * 历史上因进程中断/崩溃留下的孤立 tool_call（后续根本不存在对应 tool/result）不应阻断切分：
+ * 它们在 deriveMessages 里本就会补占位符，被纳入摘要反而能一并清理，绝不能让整个会话从此永久无法压缩。
+ */
 function isToolBalancedUpTo(events: readonly SessionEvent[], endIndex: number): boolean {
-  const pending = new Set<string>()
+  const afterResultIds = new Set<string>()
+  for (let i = endIndex + 1; i < events.length; i++) {
+    const e = events[i]!
+    if (e.kind === 'tool/result') afterResultIds.add(e.callId)
+  }
+  if (afterResultIds.size === 0) return true
   for (let i = 0; i <= endIndex; i++) {
     const e = events[i]!
     if (e.kind === 'assistant/message') {
-      for (const tc of e.toolCalls ?? []) pending.add(tc.id)
-    } else if (e.kind === 'tool/result') {
-      pending.delete(e.callId)
+      for (const tc of e.toolCalls ?? []) {
+        if (afterResultIds.has(tc.id)) return false
+      }
     }
   }
-  return pending.size === 0
+  return true
 }
 
 function isMessageEvent(e: SessionEvent): boolean {

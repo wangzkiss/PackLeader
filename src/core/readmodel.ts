@@ -179,6 +179,10 @@ const summaryOf = (events: SessionEvent[], span: TurnSpan): TurnSummary => {
   let stepNo = 1
   const tools: TurnSummary['tools'] = []
   let todo: TodoItem[] = []
+  let compactionSummary: Extract<SessionEvent, { kind: 'compaction/summary' }> | null = null
+  let pruneCount = 0
+  let pruneBefore = 0
+  let pruneAfter = 0
 
   // 先索引本轮 tool/result，避免工具调用与结果分离导致计数/状态不对齐
   const resultsById = new Map<string, { name: string; ok: boolean; ms: number }>()
@@ -330,12 +334,44 @@ const summaryOf = (events: SessionEvent[], span: TurnSpan): TurnSummary => {
     } else if (e.kind === 'verify/end') {
       const p = ensureProc()
       p.verifies.push({ round: e.round, label: e.label, ok: e.ok, ms: e.ms })
+    } else if (e.kind === 'compaction/summary') {
+      compactionSummary = e
+    } else if (e.kind === 'compaction/prune') {
+      pruneCount++
+      pruneBefore += e.charsBefore
+      pruneAfter += e.charsAfter
     } else if (e.kind === 'turn/end') {
       status = e.reason
       endedAt = e.at
     }
   }
   flushProc()
+
+  // 手动 /compact 任务轮（没有 user/message 与 assistant/message，仅含 compaction/* 事件）：
+  // 投影成可见的对话记录，既让用户感知过程与结果，又不把 /compact 文本混进发给模型的历史
+  if (!seenInitialUser && !finalText && (compactionSummary || pruneCount > 0)) {
+    userText = '/compact（手动压缩上下文）'
+    if (compactionSummary) {
+      const pct =
+        compactionSummary.beforeChars > 0
+          ? Math.max(0, Math.round((1 - compactionSummary.afterChars / compactionSummary.beforeChars) * 100))
+          : 0
+      const scope = compactionSummary.coveredTurns > 0 ? `覆盖 ${compactionSummary.coveredTurns} 轮` : '覆盖早期步骤'
+      const pruneNote = pruneCount > 0 ? `，同时精简 ${pruneCount} 条大工具输出` : ''
+      finalText = clip(
+        `**已完成上下文压缩**\n\n- 压缩范围：${scope}${pruneNote}\n- 体积变化：${compactionSummary.beforeChars.toLocaleString()} → ${compactionSummary.afterChars.toLocaleString()} 字符（约缩减 ${pct}%）\n\n---\n\n${compactionSummary.summary}`,
+        20000,
+      )
+    } else {
+      const pct = pruneBefore > 0 ? Math.max(0, Math.round((1 - pruneAfter / pruneBefore) * 100)) : 0
+      finalText = `**已精简工具输出**\n\n- 精简条目：${pruneCount} 条大工具输出\n- 体积变化：${pruneBefore.toLocaleString()} → ${pruneAfter.toLocaleString()} 字符（约缩减 ${pct}%）`
+    }
+    segments.push({ kind: 'text', id: `t-${segSeq++}`, step: 1, text: finalText, isFinal: true })
+  } else if (!seenInitialUser && !finalText && tools.length === 0 && segments.length === 0) {
+    userText = '/compact（手动压缩上下文）'
+    finalText = status === 'error' ? '压缩失败，请重试。' : '没有可压缩的早期历史，无需压缩。'
+    segments.push({ kind: 'text', id: `t-${segSeq++}`, step: 1, text: finalText, isFinal: true })
+  }
 
   // 标记最终结论：最后一条没有附带 toolCalls 的正文即本轮最终收尾结论
   for (let i = segments.length - 1; i >= 0; i--) {

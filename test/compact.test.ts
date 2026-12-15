@@ -17,6 +17,7 @@ import { Policy } from '../src/core/policy.ts'
 import { ApprovalBroker } from '../src/core/approval.ts'
 import { Checkpoints } from '../src/core/checkpoint.ts'
 import { Audit } from '../src/core/audit.ts'
+import { ReadModel } from '../src/core/readmodel.ts'
 import { ToolRegistry } from '../src/core/tools.ts'
 import { Session } from '../src/core/session.ts'
 import type { SessionEvent } from '../src/core/events.ts'
@@ -370,5 +371,79 @@ test('Agent.compactIfNeeded：自动压力模式下若剪枝工具输出已解�
     assert.ok(toolMsg.content.length < 6000)
   } finally {
     audit.close()
+  }
+})
+
+test('历史上因中断/崩溃残留孤立 tool_call（永远没有 tool/result）时，不应永久锁死后续压缩', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-compact-orphan-tc-'))
+  const s = await Session.create(dataDir, { cwd: dataDir, model: 'm', baseURL: 'u', mode: 'guarded', version: '0' })
+  // 第 1 轮中途崩溃，留下一个永远不会有 tool/result 的孤立 toolCall
+  await s.append({ kind: 'turn/start', turn: 1 })
+  await s.append({ kind: 'user/message', text: '旧任务' })
+  await s.append({
+    kind: 'assistant/message',
+    text: '准备调工具',
+    reasoning: '',
+    toolCalls: [{ id: 'orphan_call_1', name: 'shell', args: { cmd: 'ls' } }],
+    ms: 5,
+    finish: 'tool_calls',
+  })
+  // 后续第 2~4 轮正常完成
+  for (let t = 2; t <= 4; t++) {
+    await s.append({ kind: 'turn/start', turn: t })
+    await s.append({ kind: 'user/message', text: `第 ${t} 轮提问 ` + 'x'.repeat(800) })
+    await s.append({
+      kind: 'assistant/message',
+      text: `第 ${t} 轮回答 ` + 'y'.repeat(800),
+      reasoning: '',
+      toolCalls: [],
+      ms: 5,
+      finish: 'stop',
+    })
+    await s.append({ kind: 'turn/end', turn: t, reason: 'done' })
+  }
+
+  const sel = selectCompactionBoundary(s.events, { retainTokens: 500 })
+  assert.ok(sel, '孤立 tool_call 不应导致 selectCompactionBoundary 返回 null')
+  assert.ok(sel.coveredTurns >= 1)
+})
+
+test('ReadModel：手动 /compact 轮在对话流中投影为可见任务卡，且不污染 deriveMessages()', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-compact-rm-'))
+  const s = await Session.create(dataDir, { cwd: dataDir, model: 'm', baseURL: 'u', mode: 'guarded', version: '0' })
+  await s.append({ kind: 'turn/start', turn: 1 })
+  await s.append({ kind: 'user/message', text: '旧问题' })
+  await s.append({ kind: 'assistant/message', text: '旧回答', reasoning: '', toolCalls: [], ms: 5, finish: 'stop' })
+  await s.append({ kind: 'turn/end', turn: 1, reason: 'done' })
+
+  await s.append({ kind: 'turn/start', turn: 2 })
+  await s.append({
+    kind: 'compaction/summary',
+    summary: '## 原始目标与约束\n- 已完成旧问题',
+    throughSeq: 4,
+    coveredTurns: 1,
+    beforeChars: 50000,
+    afterChars: 20,
+    mode: 'manual',
+  })
+  await s.append({ kind: 'turn/end', turn: 2, reason: 'done' })
+
+  const rm = ReadModel.open(dataDir)!
+  try {
+    rm.syncSession(s)
+    const turns = rm.turns(s.id)
+    assert.equal(turns.length, 2)
+    const compactTurn = turns[1]!
+    assert.equal(compactTurn.userText, '/compact（手动压缩上下文）')
+    assert.ok(compactTurn.finalText.includes('已完成上下文压缩'))
+    assert.ok(compactTurn.finalText.includes('已完成旧问题'))
+    assert.equal(compactTurn.status, 'done')
+
+    // deriveMessages 不应混入 /compact 提问，只包含摘要检查点
+    const msgs = s.deriveMessages()
+    assert.ok(!msgs.some((m) => m.content.includes('/compact（手动压缩上下文）')))
+    assert.ok(msgs.some((m) => m.content.includes('已完成旧问题')))
+  } finally {
+    rm.close()
   }
 })

@@ -20,6 +20,7 @@ import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { ApprovalBroker } from './core/approval.ts'
 import { Checkpoints } from './core/checkpoint.ts'
 import { Agent, type PendingInsert, type Renderer } from './core/loop.ts'
+import { estimateMessagesTokens, estimateTextTokens } from './core/compact.ts'
 import { Policy } from './core/policy.ts'
 import { Session } from './core/session.ts'
 import { ingestFiles } from './core/attach.ts'
@@ -892,7 +893,13 @@ async function main(): Promise<void> {
     let latestPrompt = 0
     let latestCacheRead = 0
     let latestModel = ''
+    let lastUsageSeq = 0
+    let lastCompactionSeq = 0
     for (const e of forSession.events) {
+      if (e.kind === 'compaction/summary' || e.kind === 'compaction/prune') {
+        lastCompactionSeq = Math.max(lastCompactionSeq, e.seq)
+        continue
+      }
       if (e.kind !== 'llm/usage') continue
       calls++
       prompt += e.prompt
@@ -902,6 +909,19 @@ async function main(): Promise<void> {
       latestPrompt = e.prompt
       latestCacheRead = e.cacheRead
       latestModel = e.model
+      lastUsageSeq = e.seq
+    }
+    // 压缩/剪枝发生在最新 llm/usage 之后时，用压缩后的投影上下文估算最新占用，让底栏进度条立刻刷新
+    if (lastCompactionSeq > lastUsageSeq) {
+      if (forSession === session && agent) {
+        latestPrompt = agent.estimateCurrentContextTokens()
+      } else {
+        latestPrompt =
+          estimateMessagesTokens(forSession.deriveMessages({ vision: opts.vision })) +
+          estimateTextTokens(JSON.stringify(tools.schemas())) +
+          600
+      }
+      latestCacheRead = 0
     }
     return { calls, prompt, completion, cacheRead, cacheWrite, latestPrompt, latestCacheRead, latestModel }
   }
@@ -2075,34 +2095,46 @@ async function main(): Promise<void> {
           send({ type: 'error', message: '当前会话正在运行，等这一轮结束后再执行 /compact' })
           break
         }
+        const t0 = Date.now()
+        const turn = session.nextTurn()
+        send({ type: 'turn-start', session: session.id, turn, text: '/compact（手动压缩上下文）' })
+        await session.append({ kind: 'turn/start', turn })
         try {
           const r = await agent.compactNow('manual')
+          const usage = sessionUsage(session)
+          const win = contextWindowFor(usage.latestModel)
+          const afterPct = win && usage.latestPrompt ? Math.round((usage.latestPrompt / win) * 100) : null
+          let resultText: string
+          let noticeText: string
           if (!r) {
-            // 没有可压缩前缀 ≠ 对话很短：保留最近 1 轮 + 2 步后若没有更早的完整轮次，也会返回 null。
-            // 此时若上下文占用已高，说明内容集中在最近一轮，如实说明，别再说「还很短」。
-            const u = sessionUsage(session)
-            const win = contextWindowFor(u.latestModel)
-            const pct = win && u.latestPrompt ? Math.round((u.latestPrompt / win) * 100) : null
-            send({
-              type: 'notice',
-              text:
-                pct !== null && pct >= 80
-                  ? `当前仅剩不可拆分的最近一步（上下文占用约 ${pct}%），无法继续压缩，建议开新会话。`
-                  : '没有可压缩的早期历史（当前会话内容已很精简），无需压缩。',
-            })
+            noticeText =
+              afterPct !== null && afterPct >= 80
+                ? `当前仅剩不可拆分的最近一步（上下文占用约 ${afterPct}%），无法继续压缩，建议开新会话。`
+                : '没有可压缩的早期历史（当前会话内容已很精简），无需压缩。'
+            resultText = noticeText
           } else {
             const pct = r.beforeChars > 0 ? Math.max(0, Math.round((1 - r.afterChars / r.beforeChars) * 100)) : 0
-            send({
-              type: 'notice',
-              text: r.summary
-                ? `已压缩早期上下文（${r.coveredTurns > 0 ? `覆盖 ${r.coveredTurns} 轮` : '覆盖早期步骤'}${r.prunedTools > 0 ? `，同时精简 ${r.prunedTools} 条大工具输出` : ''}，约缩减 ${pct}%：${r.beforeChars} → ${r.afterChars} 字符）`
-                : `已精简 ${r.prunedTools} 条大工具输出（约缩减 ${pct}%：${r.beforeChars} → ${r.afterChars} 字符）`,
-            })
-            const usage = sessionUsage(session)
-            send({ type: 'usage', ...usage, contextWindow: contextWindowFor(usage.latestModel) })
+            const scope = r.coveredTurns > 0 ? `覆盖 ${r.coveredTurns} 轮` : '覆盖早期步骤'
+            const pruneNote = r.prunedTools > 0 ? `，同时精简 ${r.prunedTools} 条大工具输出` : ''
+            const ctxLine = afterPct !== null ? `\n- 压缩后上下文：约 ${afterPct}%（${usage.latestPrompt.toLocaleString()} / ${win!.toLocaleString()} tokens）` : ''
+            noticeText = r.summary
+              ? `已压缩早期上下文（${scope}${pruneNote}，约缩减 ${pct}%：${r.beforeChars} → ${r.afterChars} 字符）`
+              : `已精简 ${r.prunedTools} 条大工具输出（约缩减 ${pct}%：${r.beforeChars} → ${r.afterChars} 字符）`
+            resultText = r.summary
+              ? `**已完成上下文压缩**\n\n- 压缩范围：${scope}${pruneNote}\n- 体积变化：${r.beforeChars.toLocaleString()} → ${r.afterChars.toLocaleString()} 字符（约缩减 ${pct}%）${ctxLine}\n\n---\n\n${r.summary}`
+              : `**已精简工具输出**\n\n- 精简条目：${r.prunedTools} 条大工具输出\n- 体积变化：${r.beforeChars.toLocaleString()} → ${r.afterChars.toLocaleString()} 字符（约缩减 ${pct}%）${ctxLine}`
           }
+          await session.append({ kind: 'turn/end', turn, reason: 'done' })
+          send({ type: 'assistant-end', session: session.id, text: resultText })
+          send({ type: 'turn-end', session: session.id, turn, reason: 'done', ms: Date.now() - t0, text: resultText })
+          send({ type: 'usage', session: session.id, ...usage, contextWindow: win })
+          send({ type: 'notice', text: noticeText })
         } catch (e) {
-          send({ type: 'error', message: `压缩失败：${(e as Error).message}` })
+          const msg = `压缩失败：${(e as Error).message}`
+          await session.append({ kind: 'turn/end', turn, reason: 'error', error: msg })
+          send({ type: 'assistant-end', session: session.id, text: msg })
+          send({ type: 'turn-end', session: session.id, turn, reason: 'error', ms: Date.now() - t0, text: msg })
+          send({ type: 'error', message: msg })
         }
         break
       }

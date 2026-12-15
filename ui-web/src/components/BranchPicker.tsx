@@ -6,16 +6,19 @@ interface BranchInfo {
   detached: string
   branches: string[]
   remoteBranches: string[]
+  branchesLoaded: boolean
   upstream: string
   ahead: number
   behind: number
   dirtyCount: number
 }
 
-type BusyKind = '' | 'refresh' | 'switch' | 'pull'
+type BusyKind = '' | 'list' | 'refresh' | 'switch' | 'pull'
 type Feedback = { kind: 'ok' | 'warn' | 'err'; text: string } | null
 
 let sequence = 0
+const FOCUS_COOLDOWN_MS = 10_000
+const RENDER_LIMIT = 60
 
 function GitBranchIcon({ size = 12 }: { size?: number }) {
   return (
@@ -50,6 +53,7 @@ export function BranchPicker({
   const activeActionRef = useRef<string>('')
   const safetyTimerRef = useRef<number | null>(null)
   const wasRunningRef = useRef(running)
+  const lastSummaryAtRef = useRef(0)
 
   const locked = running || readOnly
   const lockReason = running ? '对话运行中，暂不可切换或拉取分支' : readOnly ? '只读模式下仅支持查看与刷新' : ''
@@ -64,7 +68,7 @@ export function BranchPicker({
   const dispatchGit = useCallback(
     (
       cmd: 'git-branches' | 'git-refresh' | 'git-switch' | 'git-pull',
-      extra?: { branch?: string; remote?: boolean },
+      extra?: { branch?: string; remote?: boolean; summaryOnly?: boolean },
     ) => {
       if (!cwd || !hasBridge()) return
       clearSafetyTimer()
@@ -81,10 +85,13 @@ export function BranchPicker({
       } else if (cmd === 'git-pull') {
         setBusy('pull')
         setFeedback(null)
+      } else if (cmd === 'git-branches' && !extra?.summaryOnly) {
+        setBusy('list')
       }
+      if (extra?.summaryOnly) lastSummaryAtRef.current = Date.now()
       void sendCmd({ cmd, cwd, requestId: id, ...(extra ?? {}) })
 
-      const timeoutMs = cmd === 'git-pull' ? 35_000 : cmd === 'git-refresh' || cmd === 'git-switch' ? 20_000 : 8_000
+      const timeoutMs = cmd === 'git-pull' ? 35_000 : cmd === 'git-refresh' || cmd === 'git-switch' ? 20_000 : 10_000
       safetyTimerRef.current = window.setTimeout(() => {
         if (activeReqRef.current !== id) return
         activeReqRef.current = 0
@@ -119,25 +126,39 @@ export function BranchPicker({
 
       if (typeof m.error === 'string' && m.error) {
         if (action === 'git-branches') {
-          setInfo(null)
-          setOpen(false)
+          // 明确不是 Git 仓库时隐藏徽章；偶发超时等瞬态错误不抹掉已有状态
+          if (/不是\s*Git\s*仓库/i.test(m.error)) {
+            setInfo(null)
+            setOpen(false)
+          } else {
+            setInfo((prev) => {
+              if (!prev) return null
+              setFeedback({ kind: 'warn', text: m.error as string })
+              return prev
+            })
+          }
         } else {
           setFeedback({ kind: 'err', text: m.error })
         }
         return
       }
 
-      const nextInfo: BranchInfo = {
+      const isSummary = m.summaryOnly === true
+      setInfo((prev) => ({
         current: String(m.current ?? ''),
         detached: String(m.detached ?? ''),
-        branches: Array.isArray(m.branches) ? (m.branches as string[]) : [],
-        remoteBranches: Array.isArray(m.remoteBranches) ? (m.remoteBranches as string[]) : [],
+        branches: isSummary ? (prev?.branches ?? []) : Array.isArray(m.branches) ? (m.branches as string[]) : [],
+        remoteBranches: isSummary
+          ? (prev?.remoteBranches ?? [])
+          : Array.isArray(m.remoteBranches)
+            ? (m.remoteBranches as string[])
+            : [],
+        branchesLoaded: isSummary ? (prev?.branchesLoaded ?? false) : true,
         upstream: String(m.upstream ?? ''),
         ahead: Number(m.ahead ?? 0) || 0,
         behind: Number(m.behind ?? 0) || 0,
         dirtyCount: Number(m.dirtyCount ?? 0) || 0,
-      }
-      setInfo(nextInfo)
+      }))
 
       if (typeof m.warning === 'string' && m.warning) {
         setFeedback({ kind: 'warn', text: m.warning })
@@ -151,9 +172,12 @@ export function BranchPicker({
       }
     })
 
-    dispatchGit('git-branches')
+    // 首次挂载只拉轻量摘要（当前分支/上游/脏文件数），不枚举全部本地和远程分支
+    dispatchGit('git-branches', { summaryOnly: true })
     const onFocus = () => {
-      if (!activeReqRef.current) dispatchGit('git-branches')
+      if (activeReqRef.current) return
+      if (Date.now() - lastSummaryAtRef.current < FOCUS_COOLDOWN_MS) return
+      dispatchGit('git-branches', { summaryOnly: true })
     }
     window.addEventListener('focus', onFocus)
     return () => {
@@ -163,10 +187,10 @@ export function BranchPicker({
     }
   }, [cwd, dispatchGit])
 
-  // 一轮对话跑完后自动刷新一次本地分支与工作区改动数
+  // 一轮对话跑完后自动刷新一次轻量摘要
   useEffect(() => {
     if (wasRunningRef.current && !running && !activeReqRef.current) {
-      dispatchGit('git-branches')
+      dispatchGit('git-branches', { summaryOnly: true })
     }
     wasRunningRef.current = running
   }, [running, dispatchGit])
@@ -198,9 +222,11 @@ export function BranchPicker({
 
   if (!info) return null
 
-  const { current, detached, branches, remoteBranches, upstream, ahead, behind, dirtyCount } = info
+  const { current, detached, branches, remoteBranches, branchesLoaded, upstream, ahead, behind, dirtyCount } = info
   const label = current || (detached ? `HEAD @ ${detached}` : 'HEAD')
-  const showSearch = branches.length + remoteBranches.length >= 5
+  const showSearch = !branchesLoaded || branches.length + remoteBranches.length >= 5
+  const visibleLocal = filteredLocal.slice(0, RENDER_LIMIT)
+  const visibleRemote = filteredRemote.slice(0, RENDER_LIMIT)
 
   const toggleOpen = () => {
     if (open) {
@@ -212,7 +238,7 @@ export function BranchPicker({
     setQuery('')
     setFeedback(null)
     setOpen(true)
-    if (!busy) dispatchGit('git-branches')
+    if (!busy || busy === 'list') dispatchGit('git-branches', { summaryOnly: false })
   }
 
   const menuStyle: React.CSSProperties = rect
@@ -234,6 +260,8 @@ export function BranchPicker({
     .filter(Boolean)
     .join(' · ')
 
+  const isMutating = busy === 'refresh' || busy === 'switch' || busy === 'pull'
+
   return (
     <>
       <button
@@ -245,8 +273,8 @@ export function BranchPicker({
         title={pillTitle}
         onClick={toggleOpen}
       >
-        <span className={busy ? 'spin-inline branch-icon-wrap' : 'branch-icon-wrap'}>
-          {busy ? '⟳' : <GitBranchIcon size={12} />}
+        <span className={isMutating ? 'spin-inline branch-icon-wrap' : 'branch-icon-wrap'}>
+          {isMutating ? '⟳' : <GitBranchIcon size={12} />}
         </span>
         <span className="branch-pill-name">{label}</span>
         {dirtyCount > 0 && <span className="branch-dirty-dot" aria-label={`${dirtyCount} 处未提交改动`} />}
@@ -275,7 +303,7 @@ export function BranchPicker({
                 <button
                   type="button"
                   className={`branch-act-btn${behind > 0 && !locked ? ' accent' : ''}`}
-                  disabled={locked || Boolean(busy) || !current}
+                  disabled={locked || isMutating || !current}
                   title={
                     !current
                       ? '游离 HEAD 状态无法直接拉取'
@@ -289,7 +317,7 @@ export function BranchPicker({
                 <button
                   type="button"
                   className="branch-act-btn"
-                  disabled={Boolean(busy)}
+                  disabled={isMutating}
                   title="同步远端分支并刷新本地状态（git fetch --prune）"
                   onClick={() => dispatchGit('git-refresh')}
                 >
@@ -346,65 +374,83 @@ export function BranchPicker({
             )}
 
             <div className="menu-scroll branch-scroll">
-              <div className="menu-group">
-                <div className="menu-group-name">本地分支（{filteredLocal.length}）</div>
-                {filteredLocal.length === 0 ? (
-                  <div className="menu-empty">没有匹配的本地分支</div>
-                ) : (
-                  filteredLocal.map((b) => {
-                    const active = b === current
-                    const isSwitchingThis = busy === 'switch' && switchingTarget === b
-                    return (
-                      <button
-                        key={b}
-                        type="button"
-                        className={`menu-row branch-row${active ? ' active' : ''}`}
-                        disabled={Boolean(busy) || (!active && locked)}
-                        title={active ? `当前所在分支：${b}` : lockReason || `切换到分支 ${b}`}
-                        onClick={() => {
-                          if (active) {
-                            setOpen(false)
-                            return
-                          }
-                          dispatchGit('git-switch', { branch: b })
-                        }}
-                      >
-                        <span className="branch-row-icon">
-                          <GitBranchIcon size={11} />
-                        </span>
-                        <span className="menu-row-text">{b}</span>
-                        {isSwitchingThis ? (
-                          <span className="branch-row-tag">切换中…</span>
-                        ) : active ? (
-                          <span className="menu-check">✓</span>
-                        ) : null}
-                      </button>
-                    )
-                  })
-                )}
-              </div>
+              {!branchesLoaded && busy === 'list' ? (
+                <div className="menu-empty">正在加载分支列表…</div>
+              ) : (
+                <>
+                  <div className="menu-group">
+                    <div className="menu-group-name">本地分支（{filteredLocal.length}）</div>
+                    {visibleLocal.length === 0 ? (
+                      <div className="menu-empty">没有匹配的本地分支</div>
+                    ) : (
+                      <>
+                        {visibleLocal.map((b) => {
+                          const active = b === current
+                          const isSwitchingThis = busy === 'switch' && switchingTarget === b
+                          return (
+                            <button
+                              key={b}
+                              type="button"
+                              className={`menu-row branch-row${active ? ' active' : ''}`}
+                              disabled={isMutating || (!active && locked)}
+                              title={active ? `当前所在分支：${b}` : lockReason || `切换到分支 ${b}`}
+                              onClick={() => {
+                                if (active) {
+                                  setOpen(false)
+                                  return
+                                }
+                                dispatchGit('git-switch', { branch: b })
+                              }}
+                            >
+                              <span className="branch-row-icon">
+                                <GitBranchIcon size={11} />
+                              </span>
+                              <span className="menu-row-text">{b}</span>
+                              {isSwitchingThis ? (
+                                <span className="branch-row-tag">切换中…</span>
+                              ) : active ? (
+                                <span className="menu-check">✓</span>
+                              ) : null}
+                            </button>
+                          )
+                        })}
+                        {filteredLocal.length > visibleLocal.length && (
+                          <div className="menu-empty">
+                            仅展示前 {visibleLocal.length} / {filteredLocal.length} 个，输入关键词过滤
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
 
-              {filteredRemote.length > 0 && (
-                <div className="menu-group">
-                  <div className="menu-group-name">远程分支（点击检出到本地 · {filteredRemote.length}）</div>
-                  {filteredRemote.map((rb) => {
-                    const isSwitchingThis = busy === 'switch' && switchingTarget === rb
-                    return (
-                      <button
-                        key={rb}
-                        type="button"
-                        className="menu-row branch-row remote"
-                        disabled={Boolean(busy) || locked}
-                        title={lockReason || `检出远程分支 ${rb} 到本地`}
-                        onClick={() => dispatchGit('git-switch', { branch: rb, remote: true })}
-                      >
-                        <span className="branch-row-icon remote">☁</span>
-                        <span className="menu-row-text">{rb}</span>
-                        {isSwitchingThis && <span className="branch-row-tag">检出中…</span>}
-                      </button>
-                    )
-                  })}
-                </div>
+                  {visibleRemote.length > 0 && (
+                    <div className="menu-group">
+                      <div className="menu-group-name">远程分支（点击检出到本地 · {filteredRemote.length}）</div>
+                      {visibleRemote.map((rb) => {
+                        const isSwitchingThis = busy === 'switch' && switchingTarget === rb
+                        return (
+                          <button
+                            key={rb}
+                            type="button"
+                            className="menu-row branch-row remote"
+                            disabled={isMutating || locked}
+                            title={lockReason || `检出远程分支 ${rb} 到本地`}
+                            onClick={() => dispatchGit('git-switch', { branch: rb, remote: true })}
+                          >
+                            <span className="branch-row-icon remote">☁</span>
+                            <span className="menu-row-text">{rb}</span>
+                            {isSwitchingThis && <span className="branch-row-tag">检出中…</span>}
+                          </button>
+                        )
+                      })}
+                      {filteredRemote.length > visibleRemote.length && (
+                        <div className="menu-empty">
+                          仅展示前 {visibleRemote.length} / {filteredRemote.length} 个，输入关键词过滤
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>

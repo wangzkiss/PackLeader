@@ -168,6 +168,7 @@ export default function App() {
         }
         return
       }
+      if (e.type === 'git-branches') return
       dispatch({ type: 'event', e })
       if (e.type === 'turn-end') {
         const sid = String(e.session ?? sessionIdRef.current)

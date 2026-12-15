@@ -1,6 +1,6 @@
 /**
  * Host Git 分支处理器：支持查询分支、同步刷新（fetch --prune）、本地/远程分支切换与拉取（pull）。
- * 全部以非阻塞异步方式执行，避免网络操作卡住主 stdin 事件循环。
+ * 全部以非阻塞异步方式执行，避免网络或大仓库操作卡住主 stdin 事件循环。
  */
 
 import { execFile } from 'node:child_process'
@@ -11,11 +11,62 @@ import type { SendEvent } from './protocol.ts'
 
 const execFileAsync = promisify(execFile)
 
+const GIT_MAX_BUFFER = 8 * 1024 * 1024
+const MAX_LOCAL_BRANCHES = 200
+const MAX_REMOTE_BRANCHES = 100
+
+/** 只读 git-branches 查询的在途取消器：新查询到来时立刻中止旧的在途子进程，避免大仓库并发堆叠 */
+let activeReadController: AbortController | null = null
+
 export interface GitHandlerDeps {
   root: string
   mode: Mode
   hasActiveRuns: boolean
   send: SendEvent
+}
+
+export interface ParsedGitStatus {
+  current: string
+  detached: string
+  upstream: string
+  ahead: number
+  behind: number
+  dirtyCount: number
+}
+
+/** 解析 `git status --porcelain=v2 --branch` 输出：一次进程调用拿到当前分支、上游、领先/落后和脏文件数 */
+export function parsePorcelainV2Status(stdout: string): ParsedGitStatus {
+  let current = ''
+  let oid = ''
+  let upstream = ''
+  let ahead = 0
+  let behind = 0
+  let dirtyCount = 0
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    if (!rawLine) continue
+    if (rawLine.startsWith('# ')) {
+      if (rawLine.startsWith('# branch.oid ')) {
+        oid = rawLine.slice('# branch.oid '.length).trim()
+      } else if (rawLine.startsWith('# branch.head ')) {
+        const head = rawLine.slice('# branch.head '.length).trim()
+        current = head === '(detached)' ? '' : head
+      } else if (rawLine.startsWith('# branch.upstream ')) {
+        upstream = rawLine.slice('# branch.upstream '.length).trim()
+      } else if (rawLine.startsWith('# branch.ab ')) {
+        const m = rawLine.slice('# branch.ab '.length).trim().match(/^\+(\d+)\s+-(\d+)$/)
+        if (m) {
+          ahead = Number(m[1]) || 0
+          behind = Number(m[2]) || 0
+        }
+      }
+      continue
+    }
+    dirtyCount++
+  }
+
+  const detached = !current && oid && oid !== '(initial)' ? oid.slice(0, 7) : ''
+  return { current, detached, upstream, ahead, behind, dirtyCount }
 }
 
 export function formatGitErr(e: unknown): string {
@@ -58,10 +109,22 @@ export function formatGitErr(e: unknown): string {
   return cleaned.slice(0, 320) || 'Git 命令执行失败'
 }
 
+function isAbortErr(e: unknown): boolean {
+  const err = e as { name?: string; code?: string } | null
+  return err?.name === 'AbortError' || err?.code === 'ABORT_ERR'
+}
+
 export function handleGitCommand(cmd: Record<string, unknown>, deps: GitHandlerDeps): void {
   const action = String(cmd.cmd)
+  const summaryOnly = action === 'git-branches' && cmd.summaryOnly === true
   const targetRoot = deps.root
-  const replyBase = { type: 'git-branches', action, cwd: targetRoot, requestId: cmd.requestId ?? null }
+  const replyBase = {
+    type: 'git-branches',
+    action,
+    cwd: targetRoot,
+    requestId: cmd.requestId ?? null,
+    ...(summaryOnly ? { summaryOnly: true } : {}),
+  }
   const sameCwd = (a: string, b: string): boolean => {
     if (!a) return true
     const ra = resolve(a)
@@ -73,22 +136,70 @@ export function handleGitCommand(cmd: Record<string, unknown>, deps: GitHandlerD
     return
   }
 
-  const runGit = async (args: string[], timeout = 6_000): Promise<{ stdout: string; stderr: string }> => {
-    const r = await execFileAsync('git', args, {
+  let controller: AbortController | null = null
+  if (action === 'git-branches') {
+    activeReadController?.abort()
+    controller = new AbortController()
+    activeReadController = controller
+  }
+
+  const runGit = async (
+    args: string[],
+    opts: { timeout?: number; readOnly?: boolean; signal?: AbortSignal } = {},
+  ): Promise<{ stdout: string; stderr: string }> => {
+    const fullArgs = opts.readOnly ? ['--no-optional-locks', ...args] : args
+    const r = await execFileAsync('git', fullArgs, {
       cwd: targetRoot,
-      timeout,
+      timeout: opts.timeout ?? 6_000,
+      maxBuffer: GIT_MAX_BUFFER,
       windowsHide: true,
+      signal: opts.signal,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
     })
     return { stdout: String(r.stdout ?? '').trim(), stderr: String(r.stderr ?? '').trim() }
   }
 
-  const readRepoState = async () => {
-    const localRaw = (await runGit(['for-each-ref', '--sort=-committerdate', '--format=%(refname:lstrip=2)', 'refs/heads/'])).stdout
+  const readSummary = async (signal?: AbortSignal): Promise<ParsedGitStatus> => {
+    const { stdout } = await runGit(['status', '--porcelain=v2', '--branch'], {
+      timeout: 8_000,
+      readOnly: true,
+      signal,
+    })
+    return parsePorcelainV2Status(stdout)
+  }
+
+  const readRepoState = async (signal?: AbortSignal) => {
+    if (summaryOnly) {
+      const st = await readSummary(signal)
+      return { ...st }
+    }
+
+    // 并发执行状态查询与分支枚举，并用 --count 限制输出量，避免几千个分支的大仓库阻塞或撑爆缓冲区
+    const [st, localRaw, remoteRaw] = await Promise.all([
+      readSummary(signal),
+      runGit(
+        ['for-each-ref', `--count=${MAX_LOCAL_BRANCHES}`, '--sort=-committerdate', '--format=%(refname:lstrip=2)', 'refs/heads/'],
+        { timeout: 8_000, readOnly: true, signal },
+      ).then((r) => r.stdout),
+      runGit(
+        [
+          'for-each-ref',
+          `--count=${MAX_REMOTE_BRANCHES + 40}`,
+          '--sort=-committerdate',
+          '--format=%(refname:lstrip=2)',
+          'refs/remotes/',
+        ],
+        { timeout: 8_000, readOnly: true, signal },
+      )
+        .then((r) => r.stdout)
+        .catch(() => ''),
+    ])
+
     const branches = localRaw ? localRaw.split(/\r?\n/).filter(Boolean) : []
-    const remoteRaw = await runGit(['for-each-ref', '--sort=-committerdate', '--format=%(refname:lstrip=2)', 'refs/remotes/'])
-      .then((r) => r.stdout)
-      .catch(() => '')
+    // 确保当前分支一定出现在本地列表里（即使仓库本地分支超过 MAX_LOCAL_BRANCHES 且当前分支较老）
+    if (st.current && !branches.includes(st.current)) {
+      branches.unshift(st.current)
+    }
     const localSet = new Set(branches)
     const remoteBranches = remoteRaw
       ? remoteRaw
@@ -99,38 +210,10 @@ export function handleGitCommand(cmd: Record<string, unknown>, deps: GitHandlerD
             const short = x.slice(x.indexOf('/') + 1)
             return Boolean(short) && !localSet.has(short)
           })
-          .slice(0, 80)
+          .slice(0, MAX_REMOTE_BRANCHES)
       : []
-    const current = await runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'])
-      .then((r) => r.stdout)
-      .catch(() => '')
-    const detached = current
-      ? ''
-      : await runGit(['rev-parse', '--short', 'HEAD'])
-          .then((r) => r.stdout)
-          .catch(() => '')
-    const upstream = current
-      ? await runGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
-          .then((r) => r.stdout)
-          .catch(() => '')
-      : ''
-    let ahead = 0
-    let behind = 0
-    if (upstream) {
-      const counts = await runGit(['rev-list', '--left-right', '--count', 'HEAD...@{u}'])
-        .then((r) => r.stdout)
-        .catch(() => '')
-      const parts = counts.split(/\s+/)
-      if (parts.length >= 2) {
-        ahead = Number(parts[0]) || 0
-        behind = Number(parts[1]) || 0
-      }
-    }
-    const statusOut = await runGit(['status', '--porcelain'])
-      .then((r) => r.stdout)
-      .catch(() => '')
-    const dirtyCount = statusOut ? statusOut.split(/\r?\n/).filter(Boolean).length : 0
-    return { current, detached, branches, remoteBranches, upstream, ahead, behind, dirtyCount }
+
+    return { ...st, branches, remoteBranches }
   }
 
   void (async () => {
@@ -138,12 +221,12 @@ export function handleGitCommand(cmd: Record<string, unknown>, deps: GitHandlerD
       let notice = ''
       let warning = ''
       if (action === 'git-refresh') {
-        const hasRemote = await runGit(['remote'])
+        const hasRemote = await runGit(['remote'], { readOnly: true })
           .then((r) => Boolean(r.stdout.trim()))
           .catch(() => false)
         if (hasRemote) {
           try {
-            await runGit(['fetch', '--prune', '--quiet'], 15_000)
+            await runGit(['fetch', '--prune', '--quiet'], { timeout: 15_000 })
             notice = '已同步远端分支与状态'
           } catch (fe) {
             warning = `远端同步失败，已刷新本地状态（${formatGitErr(fe)}）`
@@ -157,28 +240,28 @@ export function handleGitCommand(cmd: Record<string, unknown>, deps: GitHandlerD
         const want = typeof cmd.branch === 'string' ? cmd.branch.trim() : ''
         if (!want) throw new Error('未指定目标分支')
         if (cmd.remote === true) {
-          const remoteList = (await runGit(['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/remotes/'])).stdout
-            .split(/\r?\n/)
-            .filter(Boolean)
-          if (!remoteList.includes(want)) throw new Error(`远程分支不存在：${want}`)
-          await runGit(['switch', '--track', '--', want], 15_000)
+          const exists = await runGit(['show-ref', '--verify', '--quiet', `refs/remotes/${want}`], { readOnly: true })
+            .then(() => true)
+            .catch(() => false)
+          if (!exists) throw new Error(`远程分支不存在：${want}`)
+          await runGit(['switch', '--track', '--', want], { timeout: 15_000 })
           notice = `已检出并切换到 ${want.slice(want.indexOf('/') + 1)}`
         } else {
-          const localList = (await runGit(['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads/'])).stdout
-            .split(/\r?\n/)
-            .filter(Boolean)
-          if (!localList.includes(want)) throw new Error(`本地分支不存在：${want}`)
-          await runGit(['switch', '--no-guess', '--', want], 15_000)
+          const exists = await runGit(['show-ref', '--verify', '--quiet', `refs/heads/${want}`], { readOnly: true })
+            .then(() => true)
+            .catch(() => false)
+          if (!exists) throw new Error(`本地分支不存在：${want}`)
+          await runGit(['switch', '--no-guess', '--', want], { timeout: 15_000 })
           notice = `已切换到分支 ${want}`
         }
       } else if (action === 'git-pull') {
         if (deps.mode === 'read-only') throw new Error('只读模式下不允许拉取代码')
         if (deps.hasActiveRuns) throw new Error('有任务正在运行，请等待当前轮次结束后再拉取')
-        const curBranch = await runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'])
+        const curBranch = await runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], { readOnly: true })
           .then((r) => r.stdout)
           .catch(() => '')
         if (!curBranch) throw new Error('当前处于游离 HEAD 状态，请先切换到具体分支后再拉取')
-        const pulled = await runGit(['pull'], 30_000)
+        const pulled = await runGit(['pull'], { timeout: 30_000 })
         const combined = `${pulled.stdout}\n${pulled.stderr}`.trim()
         if (/Already up to date/i.test(combined)) {
           notice = `${curBranch} 已是最新，无需更新`
@@ -192,7 +275,8 @@ export function handleGitCommand(cmd: Record<string, unknown>, deps: GitHandlerD
         }
       }
 
-      const repo = await readRepoState()
+      const repo = await readRepoState(controller?.signal)
+      if (controller?.signal.aborted) return
       deps.send({
         ...replyBase,
         ...repo,
@@ -200,7 +284,12 @@ export function handleGitCommand(cmd: Record<string, unknown>, deps: GitHandlerD
         ...(warning ? { warning } : {}),
       })
     } catch (e) {
+      if (controller?.signal.aborted || isAbortErr(e)) return
       deps.send({ ...replyBase, error: formatGitErr(e) })
+    } finally {
+      if (controller && activeReadController === controller) {
+        activeReadController = null
+      }
     }
   })()
 }

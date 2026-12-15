@@ -10,6 +10,7 @@ import {
   onShellMessage,
   pasteImage,
   pickFiles,
+  pickImages,
   reportPerf,
   requestFile,
   sendCmd,
@@ -1014,6 +1015,7 @@ export default function App() {
               files={state.pendingFiles}
               fileUrls={fileUrls}
               onAttach={pickFiles}
+              onPickImage={pickImages}
               onRemoveFile={onRemoveFile}
               onPreview={setPreview}
               cwd={state.cwd}

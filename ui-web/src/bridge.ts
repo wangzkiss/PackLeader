@@ -109,6 +109,11 @@ export function pickFiles(): void {
   wv?.postMessage(JSON.stringify({ t: 'pick-files' }))
 }
 
+/** 打开系统图片选择框（只筛图片扩展名，壳用 {t:'files'} 发回来） */
+export function pickImages(): void {
+  wv?.postMessage(JSON.stringify({ t: 'pick-images' }))
+}
+
 /** 让壳把剪贴板里的图片存成临时文件，再走 {t:'files'} */
 export function pasteImage(): void {
   wv?.postMessage(JSON.stringify({ t: 'paste-image' }))

@@ -19,6 +19,8 @@ interface Props {
   files: PendingFile[]
   fileUrls: Record<string, string>
   onAttach: () => void
+  /** 只选图片：系统图片选择框，选完走和附件相同的 files 通道 */
+  onPickImage: () => void
   onRemoveFile: (path: string) => void
   onPreview: (path: string) => void
   cwd: string
@@ -100,6 +102,7 @@ export function ComposerView({
   files,
   fileUrls,
   onAttach,
+  onPickImage,
   onRemoveFile,
   onPreview,
   cwd,
@@ -255,6 +258,13 @@ export function ComposerView({
         <div className="composer-foot">
           <button className="icon-btn plus" title="添加附件（也可 Ctrl+V 贴图 / 拖文件进来）" onClick={onAttach}>
             ＋
+          </button>
+          <button className="icon-btn img-btn" title="添加图片（png / jpg / gif / webp / bmp）" onClick={onPickImage}>
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden>
+              <rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.6" stroke="currentColor" strokeWidth="1.3" />
+              <circle cx="5.6" cy="6.2" r="1.15" fill="currentColor" />
+              <path d="M2.4 11.6 6.2 8l2.4 2.2L10.6 8.4l3 3.2" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+            </svg>
           </button>
           <button className="pill cwd-pill" title={cwd} onClick={onPickFolder}>
             <span className="cwd-icon">▣</span>

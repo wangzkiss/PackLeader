@@ -704,6 +704,7 @@ namespace PackLeader
                     return;
                 }
                 if (t == "pick-files") { PickFiles(); return; }
+            if (t == "pick-images") { PickImages(); return; }
                 if (t == "paste-image") { PasteImage(); return; }
                 if (t == "pick-folder") { PickFolder(); return; }
                 if (t == "read-file") { ReadFileForUi(line); return; }
@@ -1020,6 +1021,21 @@ namespace PackLeader
                 }
             }
             catch (Exception ex) { Log("pick-files: " + ex.Message); }
+        }
+
+        private void PickImages()
+        {
+            try
+            {
+                using (OpenFileDialog dlg = new OpenFileDialog())
+                {
+                    dlg.Title = "添加图片";
+                    dlg.Multiselect = true;
+                    dlg.Filter = "图片 (*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp)|*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp|所有文件 (*.*)|*.*";
+                    if (dlg.ShowDialog(this) == DialogResult.OK) PostFiles(dlg.FileNames);
+                }
+            }
+            catch (Exception ex) { Log("pick-images: " + ex.Message); }
         }
 
         private void PasteImage()

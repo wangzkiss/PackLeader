@@ -36,6 +36,7 @@ interface Props {
   /** 后台作业快照（进行中/已结束），空数组时不显示作业条 */
   jobs?: JobItem[]
   onKillJob?: (id: string) => void
+  onClearJobs?: (ids?: string[]) => void
   draft?: { id: number; text: string } | null
 }
 
@@ -120,6 +121,7 @@ export function ComposerView({
   onDeleteQueued,
   jobs,
   onKillJob,
+  onClearJobs,
   draft,
 }: Props) {
   const [text, setText] = useState('')
@@ -188,7 +190,7 @@ export function ComposerView({
           ))}
         </div>
       )}
-      <JobsBar jobs={jobs ?? []} onKill={(id) => onKillJob?.(id)} />
+      <JobsBar jobs={jobs ?? []} onKill={(id) => onKillJob?.(id)} onClear={onClearJobs} />
       <QueuedMessagesBar
         items={queuedMessages}
         running={running}

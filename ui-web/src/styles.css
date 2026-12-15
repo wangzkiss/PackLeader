@@ -1829,8 +1829,46 @@ pre,
   font-size: 12px;
 }
 
+.jobs-head-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
 .jobs-head:hover .jobs-chev {
   color: var(--text);
+}
+
+/* 清除已结束作业：低调的文字按钮，和「终止」的红色门禁区分开（这个不改状态，只是摘条） */
+.jobs-clear {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: transparent;
+  color: #7c8596;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.jobs-clear:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #c2c8d4;
+}
+
+.jobs-chev-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 0 2px 4px;
+  color: #7c8596;
+  cursor: pointer;
 }
 
 .jobs-title {
@@ -1863,7 +1901,7 @@ pre,
 
 .jobs-chev {
   margin-left: auto;
-  color: #7c8596;
+  color: inherit;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1969,6 +2007,28 @@ pre,
 .jobs-kill:hover {
   background: rgba(210, 86, 79, 0.2);
   color: #f0a7a2;
+}
+
+/* 单条已结束作业的关闭按钮 */
+.jobs-close {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: #6e7685;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.jobs-close:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #d6dbe4;
 }
 
 .queued-bar {

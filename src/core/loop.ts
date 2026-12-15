@@ -740,6 +740,7 @@ export class Agent {
           signal: this.signal,
           readFiles: new Set(),
           ask: this.opts.ask,
+          sessionId: session.id,
         },
         call.args,
       )

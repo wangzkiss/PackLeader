@@ -5,13 +5,15 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createWriteStream, type WriteStream } from 'node:fs'
-import { mkdir, open } from 'node:fs/promises'
+import { mkdir, open, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { resolveShell, type ShellSpec } from './shell.ts'
 
 export interface Job {
   id: string
+  /** 发起这个作业的会话：界面上按会话隔离显示（同一进程里多会话并发跑，不能互相串作业条） */
+  sessionId?: string
   command: string
   description?: string
   cwd: string
@@ -36,9 +38,19 @@ export interface Job {
 
 const MAX_TAIL = 4000
 
+/**
+ * 作业是否属于这个会话。没记会话的老作业算「公共」：只在没传 sessionId 时出现，
+ * 免得切到新会话还被上一对话的作业条粘着。
+ */
+function inSession(j: Job, sessionId?: string): boolean {
+  if (!sessionId) return true
+  return j.sessionId === sessionId
+}
+
 /** 给界面看的精简快照（不含 child / stream 这类句柄，可 JSON 序列化） */
 export interface JobSummary {
   id: string
+  sessionId?: string
   command: string
   description?: string
   startedAt: number
@@ -61,10 +73,11 @@ export class JobManager {
     this.onChange = onChange
   }
 
-  /** 精简快照：界面/宿主用它画作业条（最近启动的在前） */
-  summaries(): JobSummary[] {
-    return this.list().map((j) => ({
+  /** 精简快照：界面/宿主用它画作业条（最近启动的在前）；给 sessionId 时只算这个会话的 */
+  summaries(sessionId?: string): JobSummary[] {
+    return this.list().filter((j) => inSession(j, sessionId)).map((j) => ({
       id: j.id,
+      sessionId: j.sessionId,
       command: j.command,
       description: j.description,
       startedAt: j.startedAt,
@@ -92,11 +105,53 @@ export class JobManager {
     return this.jobs.get(id)
   }
 
+  /**
+   * 会话被删除时调用：先把它还在跑的作业全部终止，再把记录摘掉。
+   * 不然作业进程会成为孤儿继续跑，而界面上再也看不到它、点不到「终止」。
+   */
+  async killSession(sessionId: string): Promise<number> {
+    let n = 0
+    for (const j of this.list()) {
+      if (j.sessionId !== sessionId) continue
+      if (j.status === 'running') {
+        this.kill(j.id)
+        n++
+      }
+    }
+    n += await this.clear(sessionId)
+    return n
+  }
+
+  /**
+   * 把已结束的作业从列表里摘掉（界面上的「清除」/ 单条关闭）。
+   * 还在跑的不会被摘掉——除非先 kill（界面终止按钮）。日志文件一并删掉。
+   */
+  async clear(sessionId?: string, ids?: string[]): Promise<number> {
+    const pick = (j: Job): boolean => {
+      if (j.status === 'running') return false
+      if (ids && ids.length) return ids.includes(j.id)
+      return inSession(j, sessionId)
+    }
+    const doomed = this.list().filter(pick)
+    if (!doomed.length) return 0
+    for (const j of doomed) {
+      this.jobs.delete(j.id)
+      try {
+        await unlink(j.logPath)
+      } catch {
+        /* 日志已不在不影响 */
+      }
+    }
+    this.notify()
+    return doomed.length
+  }
+
   /** 启动一个后台作业；shell 由调用方给（与前台同一套探测结果） */
   start(opts: {
     command: string
     cwd: string
     description?: string
+    sessionId?: string
     shell?: ShellSpec
     env?: NodeJS.ProcessEnv
     onDone?: (job: Job) => void
@@ -106,6 +161,7 @@ export class JobManager {
     const logPath = join(this.dataDir, 'jobs', `${id}.log`)
     const job: Job = {
       id,
+      sessionId: opts.sessionId,
       command: opts.command,
       description: opts.description,
       cwd: opts.cwd,
@@ -162,7 +218,9 @@ export class JobManager {
   }
 
   private finish(job: Job, status: Job['status'], code: number | null): void {
-    if (job.status !== 'running') return
+    // 幂等守卫用 endedAt（不是 status）：kill() 会先把 status 标成 killed，
+    // 那样 close 回调再进来时如果按 status 判断就会提前返回，写流永远关不掉。
+    if (job.endedAt) return
     job.status = status
     job.exitCode = code
     job.endedAt = Date.now()

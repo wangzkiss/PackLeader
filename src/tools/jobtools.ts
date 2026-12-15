@@ -38,11 +38,13 @@ export function createJobTools(jobs: JobManager): Tool[] {
     },
     {
       name: 'job_list',
-      description: '列出本进程的后台作业：ID、状态、退出码、命令与最近一行输出。只读不动。',
+      description: '列出当前会话的后台作业：ID、状态、退出码、命令与最近一行输出。只读不动。',
       parameters: { type: 'object', properties: {} },
       permission: 'read',
-      run: async () => {
-        const list = jobs.list()
+      run: async (ctx) => {
+        // 按会话过滤：别的对话的作业不该出现在这里（用户在新对话里看不到它们，模型也不该提）
+        const sid = ctx?.sessionId
+        const list = jobs.list().filter((j) => !sid || j.sessionId === sid)
         if (!list.length) return { content: '（没有后台作业）', exitCode: 0 }
         const lines = list.map((j) => {
           const last = j.tail.trim().split('\n').pop() ?? ''

@@ -4,6 +4,8 @@ import type { JobItem } from '../types'
 interface Props {
   jobs: JobItem[]
   onKill: (id: string) => void
+  /** 清除已结束的作业：给 ids 只清这几条，不给清除所有已结束的 */
+  onClear?: (ids?: string[]) => void
 }
 
 const statusLabel: Record<JobItem['status'], string> = {
@@ -27,35 +29,55 @@ const fmtElapsed = (job: JobItem, now: number): string => {
   return m < 60 ? `${m}m${s % 60}s` : `${Math.floor(m / 60)}h${m % 60}m`
 }
 
-function JobsBarView({ jobs, onKill }: Props) {
+function JobsBarView({ jobs, onKill, onClear }: Props) {
   const [collapsed, setCollapsed] = useState(false)
   if (!jobs.length) return null
   const running = jobs.filter((j) => j.status === 'running').length
+  const done = jobs.length - running
   const now = Date.now()
 
   return (
     <div className={`jobs-bar${collapsed ? ' collapsed' : ''}`}>
-      <button
-        type="button"
-        className="jobs-head"
-        onClick={() => setCollapsed((v) => !v)}
-        aria-expanded={!collapsed}
-      >
-        <span className="jobs-title">后台作业</span>
-        <span className="jobs-count">{jobs.length}</span>
-        <span className="jobs-hint">{running > 0 ? `${running} 个在运行` : '全部已结束'}</span>
-        <span className={`jobs-chev${collapsed ? ' closed' : ''}`} aria-hidden>
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-            <path
-              d="M4 6.2 8 10.2 12 6.2"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </span>
-      </button>
+      <div className="jobs-head">
+        <button
+          type="button"
+          className="jobs-head-toggle"
+          onClick={() => setCollapsed((v) => !v)}
+          aria-expanded={!collapsed}
+        >
+          <span className="jobs-title">后台作业</span>
+          <span className="jobs-count">{jobs.length}</span>
+          <span className="jobs-hint">{running > 0 ? `${running} 个在运行` : '全部已结束'}</span>
+        </button>
+        {done > 0 && onClear && (
+          <button
+            type="button"
+            className="jobs-clear"
+            title="清除已结束的作业（从列表里摘掉，日志文件一并删除）"
+            onClick={() => onClear()}
+          >
+            清除
+          </button>
+        )}
+        <button
+          type="button"
+          className="jobs-chev-btn"
+          onClick={() => setCollapsed((v) => !v)}
+          aria-label={collapsed ? '展开作业列表' : '收起作业列表'}
+        >
+          <span className={`jobs-chev${collapsed ? ' closed' : ''}`} aria-hidden>
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+              <path
+                d="M4 6.2 8 10.2 12 6.2"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </span>
+        </button>
+      </div>
       {!collapsed && (
         <div className="jobs-list">
           {jobs.map((j) => (
@@ -74,7 +96,7 @@ function JobsBarView({ jobs, onKill }: Props) {
                   {j.command}
                 </div>
               </div>
-              {j.status === 'running' && (
+              {j.status === 'running' ? (
                 <button
                   type="button"
                   className="jobs-kill"
@@ -83,6 +105,18 @@ function JobsBarView({ jobs, onKill }: Props) {
                 >
                   终止
                 </button>
+              ) : (
+                onClear && (
+                  <button
+                    type="button"
+                    className="jobs-close"
+                    title="从列表里移除这条作业"
+                    aria-label="移除这条作业"
+                    onClick={() => onClear([j.id])}
+                  >
+                    ×
+                  </button>
+                )
               )}
             </div>
           ))}

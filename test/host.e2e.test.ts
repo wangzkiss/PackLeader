@@ -158,6 +158,66 @@ test('host: 后台作业在 ready 里带 jobs 快照，起停推 jobs 事件，j
     const afterKill = await host.next('jobs', 15_000)
     const killed = (afterKill.jobs as Array<{ id: string; status: string }>).find((j) => j.id === jobId)
     assert.equal(killed?.status, 'killed')
+
+    // 新会话不继承上一个对话的作业条：job-clear 能清掉已结束的，之后切新会话列表为空。
+    // 进程真正结束（close→finish→notify）会再推一次 jobs，队列里可能还排着旧快照，所以轮询到空为止。
+    host.send({ cmd: 'job-clear' })
+    let clearedJobs: unknown[] | null = null
+    for (let i = 0; i < 6; i++) {
+      const ev = await host.next('jobs', 5_000)
+      if (Array.isArray(ev.jobs) && ev.jobs.length === 0) {
+        clearedJobs = ev.jobs
+        break
+      }
+    }
+    assert.deepEqual(clearedJobs, [], '已结束的作业被清除')
+    host.send({ cmd: 'new-session' })
+    const fresh = await host.next('ready')
+    assert.deepEqual(fresh.jobs, [], '新对话里不应出现旧对话的作业条')
+  } finally {
+    await host.close()
+    await llm.close()
+  }
+})
+
+test('host: 后台作业条按会话隔离——旧对话还在跑的作业不出现在新对话里', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pl-jobs-iso-ws-'))
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-jobs-iso-data-'))
+  const longCmd = process.platform === 'win32' ? 'ping -n 60 127.0.0.1' : 'sleep 60'
+  const llm = await startFakeLlm([
+    { toolCalls: [{ id: 'c1', name: 'shell', args: { command: longCmd, background: true, description: '旧对话的长作业' } }] },
+    { text: '在后台跑了' },
+  ])
+  const host = new HostProc([
+    '--cwd', root, '--data-dir', dataDir, '--mode', 'full',
+    '--base-url', llm.url, '--api-key', 'sk-x', '--model', 'demo-model',
+  ])
+  try {
+    await host.next('ready')
+    host.send({ cmd: 'task', text: '起个长任务' })
+    const started = await host.next('jobs')
+    const list = started.jobs as Array<{ id: string; status: string; sessionId?: string }>
+    assert.equal(list.length, 1)
+    assert.equal(list[0]!.status, 'running')
+    assert.ok(list[0]!.sessionId, '作业要带上发起它的会话 id')
+    const jobId = list[0]!.id
+    const firstSession = String(list[0]!.sessionId)
+    await host.next('turn-end')
+
+    // 新对话：旧对话那条还在跑的作业不能出现在新会话的作业条里
+    host.send({ cmd: 'new-session' })
+    const fresh = await host.next('ready')
+    assert.notEqual(String(fresh.session), firstSession, '确实换了会话')
+    assert.deepEqual(fresh.jobs, [], '新对话不该列出别的对话的作业')
+
+    // 切回旧对话：那条作业还在（没被误删）
+    host.send({ cmd: 'load-session', id: firstSession })
+    const back = await host.next('ready')
+    assert.ok((back.jobs as Array<{ id: string }>).some((j) => j.id === jobId), '切回原会话作业条仍在')
+
+    // 清理：终止它，让 host 退出时不留孤儿进程
+    host.send({ cmd: 'job-kill', job: jobId })
+    await host.next('jobs', 15_000)
   } finally {
     await host.close()
     await llm.close()

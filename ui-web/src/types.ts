@@ -184,6 +184,8 @@ export interface LiveTurn {
 /** 后台作业快照（host 的 jobs 事件 / ready.jobs）：界面用它画作业条 */
 export interface JobItem {
   id: string
+  /** 发起这个作业的会话（界面只收当前会话的作业） */
+  sessionId?: string
   command: string
   description?: string
   startedAt: number

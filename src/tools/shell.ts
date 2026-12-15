@@ -292,6 +292,7 @@ export function createShellTools(opts: {
         const job = opts.jobs.start({
           command,
           cwd: opts.cwd,
+          sessionId: ctx.sessionId,
           description: typeof args.description === 'string' ? args.description : undefined,
           shell,
           onDone: opts.onJobDone,
@@ -308,6 +309,7 @@ export function createShellTools(opts: {
         const job = opts.jobs.start({
           command,
           cwd: opts.cwd,
+          sessionId: ctx.sessionId,
           description: typeof args.description === 'string' ? args.description : undefined,
           shell,
           onDone: opts.onJobDone,

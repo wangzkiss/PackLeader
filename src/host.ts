@@ -156,15 +156,19 @@ async function main(): Promise<void> {
       })
     },
   })
-  // 共享作业管理器：工具层（shell/job_*）与界面共用同一份状态，作业起停/结束时推 jobs 事件给界面
-  const jobManager = new JobManager(opts.dataDir, (jobs) => {
-    if (hostReady) send({ type: 'jobs', jobs })
+  // 共享作业管理器：工具层（shell/job_*）与界面共用同一份状态，作业起停/结束时推 jobs 事件给界面。
+  // 界面只画当前会话的作业：一个进程里多会话并发跑，别的会话的作业条不能粘在新对话上。
+  const jobManager = new JobManager(opts.dataDir, () => {
+    if (hostReady) send({ type: 'jobs', jobs: jobManager.summaries(session?.id) })
   })
-  /** 作业完成提醒：有在跑的会话就作为插话塞进它队列，否则提示界面（用户下轮可看到作业结束） */
+  /**
+   * 作业完成提醒：有在跑的会话就作为插话塞进它队列，否则提示界面（用户下轮可看到作业结束）。
+   * 插话要回到作业所属的那个会话：别的会话不该收到这条（否则新对话会被上一个对话的作业提醒污染）。
+   */
   const notifyJobDone = (job: import('./tools/jobs.ts').Job): void => {
-    const target = activeRuns.values().next().value as ActiveRun | undefined
+    const target = job.sessionId ? activeRuns.get(job.sessionId) : (activeRuns.values().next().value as ActiveRun | undefined)
     const line = `[后台作业完成] ${job.id} ${job.status}${job.exitCode != null ? ` exit=${job.exitCode}` : ''}${job.description ? `（${job.description}）` : ''}，用 job_output(job="${job.id}") 取输出。`
-    if (target) {
+    if (target && (!job.sessionId || activeRuns.get(job.sessionId))) {
       target.insertQueue.push({ text: line, at: Date.now() })
       return
     }
@@ -884,7 +888,7 @@ async function main(): Promise<void> {
       pendingApproval: approver.lastFor(session.id) ?? null,
       pendingQuestion: asker.lastFor(session.id) ?? null,
       // 后台作业快照：界面上一条作业条，能看状态/终止
-      jobs: jobManager.summaries(),
+      jobs: jobManager.summaries(session.id),
     }
   }
 
@@ -1290,7 +1294,17 @@ async function main(): Promise<void> {
         const id = String(cmd.job ?? cmd.id ?? '').trim()
         const r = jobManager.kill(id)
         send({ type: 'notice', text: r.message })
-        send({ type: 'jobs', jobs: jobManager.summaries() })
+        send({ type: 'jobs', jobs: jobManager.summaries(session.id) })
+        break
+      }
+      case 'job-clear': {
+        // 界面作业条上的「清除」/ 单条关闭：只摘掉已结束的作业，运行中的要先用终止
+        const ids = Array.isArray(cmd.ids)
+          ? (cmd.ids as unknown[]).map((x) => String(x ?? '').trim()).filter(Boolean)
+          : undefined
+        const n = await jobManager.clear(session.id, ids && ids.length ? ids : undefined)
+        send({ type: 'jobs', jobs: jobManager.summaries(session.id) })
+        if (n > 0 && ids && ids.length) send({ type: 'notice', text: `已清除 ${n} 个已结束的后台作业` })
         break
       }
       case 'answer': {
@@ -2006,6 +2020,8 @@ async function main(): Promise<void> {
         try {
           await Session.remove(opts.dataDir, id)
           readModel?.removeSession(id)
+          // 会话没了：它还在跑的后台作业一并终止，记录也从列表里摘掉
+          await jobManager.killSession(id)
           // 会话没了，它那份策略也不用留着
           sessionPolicies.delete(id)
           // 删掉的正好是当前会话：得换一个新的，否则 agent 还指着已删除的文件

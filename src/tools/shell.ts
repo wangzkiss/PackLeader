@@ -16,6 +16,43 @@ import { needString, optNumber } from '../core/tools.ts'
 
 const isWin = process.platform === 'win32'
 
+// 明确的失败字样：出现这些就别再当「良性进度」安慰模型
+const FAIL_HINT_RE =
+  /(?:^|\n)\s*(?:fatal:|error:|remote:[ \t]*(?:error|fatal)|!\s*\[rejected\]|Permission denied|Authentication failed|Could not read from remote)/i
+
+// 原生命令（git / curl 等）写到 stderr 的正常进度与提示行——只有这些行时，非 0 退出码多半是 PowerShell 的锅
+const BENIGN_LINE_RES: RegExp[] = [
+  /^\s*$/,
+  /^\s*remote:/i,
+  /^\s*\S+\s*:\s*remote:/i, // PowerShell 给命令套了前缀时的 "git : remote: ..."
+  /^\s*To\s+\S+/,
+  /^\s*\S+:\S+\s*$/, // To 10.1.1.217:dev-energy/eoenergy.git（走 2>&1 合并时也可能单独成行）
+  /^\s*\S+(?:\s+\S+)*\s+->\s+\S+/, // 13ad7a25..77dcf04a  2.11.0.p1215 -> 2.11.0.p1215 / * [new branch] a -> a
+  /^\s*(?:Counting|Compressing|Writing|Receiving|Resolving|Enumerating|Delta|Unpacking|Checking)\b/i,
+  /^\s*Total\s+\d+/i,
+  /^\s*hint:/i,
+]
+
+/**
+ * stderr 是不是「只有外部工具的良性进度/提示行」——例如 git push 的 remote: / To ... / 分支更新行。
+ * 这类 stderr 配上非 0 退出码，基本都是 Windows PowerShell 把 stderr 当错误记录的假失败。
+ */
+export function looksLikeProgressOnlyStderr(stderr: string): boolean {
+  const s = stderr.trim()
+  if (!s) return false
+  if (FAIL_HINT_RE.test(s)) return false
+  // PowerShell 给原生命令 stderr 套的报错壳子（At line / + ... / CategoryInfo / FullyQualifiedErrorId 等）
+  const PS_WRAP_RE = /^\s*(?:At (?:line|char|position):|At [\w.]+:|\+|\s*CategoryInfo\b|\s*FullyQualifiedErrorId\b|Exception\b)/i
+  let matched = 0
+  for (const line of s.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    if (PS_WRAP_RE.test(line)) continue
+    if (BENIGN_LINE_RES.some((re) => re.test(line))) matched++
+    else return false
+  }
+  return matched > 0
+}
+
 // 控制台输出统一成 UTF-8：中文 Windows 上 PowerShell 5.1 默认按 GBK 往管道里写，
 // 我们按 UTF-8 解就是一片「����」。前面拼在每条命令上，模型不用再自己 chcp。
 const PS_UTF8 = 'try{[Console]::OutputEncoding=[Text.Encoding]::UTF8}catch{};'
@@ -261,10 +298,16 @@ export function createShellTools(opts: { cwd: string; timeoutMs?: number }): Too
       parts.push(`[exit code: ${r.exitCode}]`)
       // PowerShell 5.1 会把原生命令（git / curl / 进度条类）写到 stderr 的信息当 NativeCommandError，
       // 退出码跟着变非 0，命令其实已成功。这里说一句，免得模型当成失败去重跑。
+      // 两种形态：① stderr 带 NativeCommandError/RemoteException；② stderr 只有 git 的 remote:/To/-> 进度行。
       if (r.exitCode !== 0 && /NativeCommandError|RemoteException/.test(r.stderr)) {
         parts.push(
           '[提示] 这是 Windows PowerShell 把原生命令写到 stderr 的进度信息当成错误记录的常见现象，' +
             '命令很可能已经成功。先看实际效果（文件变没变、输出里的结果）再决定要不要重跑。',
+        )
+      } else if (r.exitCode !== 0 && looksLikeProgressOnlyStderr(r.stderr)) {
+        parts.push(
+          '[提示] stderr 里只有外部工具的正常进度/提示输出（如 git 的 remote: / To ... / x..y branch -> branch），' +
+            '说明命令实际已执行成功；非 0 退出码是 PowerShell 处理 stderr 的副作用。不要重跑。',
         )
       }
       return { content: parts.join('\n'), exitCode: r.exitCode, meta: { ms: r.ms } }

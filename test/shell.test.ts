@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createShellTools, resolveShell, runShell } from '../src/tools/shell.ts'
+import { createShellTools, looksLikeProgressOnlyStderr, resolveShell, runShell } from '../src/tools/shell.ts'
 
 const isWin = process.platform === 'win32'
 
@@ -84,4 +84,24 @@ test('shell: 子进程环境注入 PYTHONIOENCODING=utf-8 与 PYTHONUTF8=1', asy
   const r = await runShell(cmd, { cwd: process.cwd() })
   assert.equal(r.exitCode, 0)
   assert.match(r.stdout.trim(), /^utf-8\|1$/)
+})
+
+// 2026-12-15 日志里 git push 推送成功（输出里有 x..y -> branch），却被记成 exit=1 failed：
+// stderr 里既有 NativeCommandError 也有纯 remote:/To/-> 进度行的形态。两种都要认成「假失败」。
+test('shell: stderr 只有 git 进度行时判为良性（假失败），有真错误字样则不算', () => {
+  const gitProgress = "remote: \nTo 10.1.1.217:dev-energy/eoenergy.git\n   13ad7a25..77dcf04a  2.11.0.p1215 -> 2.11.0.p1215\n"
+  assert.equal(looksLikeProgressOnlyStderr(gitProgress), true)
+
+  const withNativeErr = 'git : remote: \nAt line:1 char:1\n+ git push\n+ ~~~~~~~~\n    + CategoryInfo : NotSpecified\n    + FullyQualifiedErrorId : NativeCommandError\n'
+  assert.equal(looksLikeProgressOnlyStderr(withNativeErr), true)
+
+  // 真失败：rejected / error: 一律不当良性
+  assert.equal(looksLikeProgressOnlyStderr('To github.com:x/y.git\n ! [rejected]  main -> main (non-fast-forward)\n'), false)
+  assert.equal(looksLikeProgressOnlyStderr('error: failed to push some refs\n'), false)
+  assert.equal(looksLikeProgressOnlyStderr('fatal: Authentication failed for https://github.com/x/y.git\n'), false)
+  assert.equal(looksLikeProgressOnlyStderr('remote: error: hook declined\n'), false)
+
+  // 无关普通输出不是进度行
+  assert.equal(looksLikeProgressOnlyStderr('some random failure\n'), false)
+  assert.equal(looksLikeProgressOnlyStderr(''), false)
 })

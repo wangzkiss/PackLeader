@@ -745,7 +745,7 @@ test('host: 读模型 history-index / history-turn / resync 与多供应商增�
 
     host.send({ cmd: 'compact' })
     const compactNotice = await host.next('notice')
-    assert.match(String(compactNotice.text), /已压缩|不需要压缩/)
+    assert.match(String(compactNotice.text), /已压缩|无需压缩|没有可压缩的早期历史/)
   } finally {
     await host.close()
     await llm.close()

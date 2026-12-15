@@ -121,3 +121,16 @@ test('压缩时优先压缩 tool 结果，保护 assistant 的 Markdown 结论�
   assert.ok(extreme.messages[2]!.content.includes('详细分析正文内容'), '不能只剩首行短标题')
   assert.ok(!extreme.messages[2]!.content.includes('已压缩'), 'assistant 消息绝不能含 [已压缩] 占位符')
 })
+
+test('摘要转写里不能出现「已压缩 N 字符」占位符（模型会模仿它把结论写成占位符）', async () => {
+  const { renderTranscriptForSummary } = await import('../src/core/compact.ts')
+  const events: SessionEvent[] = [
+    { seq: 1, kind: 'user/message', text: '查一下' } as SessionEvent,
+    { seq: 2, kind: 'tool/result', name: 'shell', ok: true, content: 'x'.repeat(5000), ms: 1 } as SessionEvent,
+    { seq: 3, kind: 'assistant/message', text: '结论', reasoning: '', toolCalls: [], ms: 1, finish: 'stop' } as SessionEvent,
+  ]
+  const text = renderTranscriptForSummary(events)
+  assert.ok(!/已压缩\s*\d+\s*字符/.test(text), '转写里混进了压缩占位符')
+  assert.ok(text.includes('[工具:shell OK]'))
+  assert.ok(text.includes('x'.repeat(240)))
+})

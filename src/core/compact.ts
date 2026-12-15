@@ -232,7 +232,9 @@ export function renderTranscriptForSummary(events: SessionEvent[], maxChars = 24
       const text = e.text.trim() ? e.text.slice(0, 1200) : ''
       if (text || tools) line = `[助手]${tools} ${text}`.trim()
     } else if (e.kind === 'tool/result') {
-      const head = condense(e.content, 240).replace(/\s+/g, ' ')
+      // 这里只取首段纯文本，不能用 condenseTool：它会在末尾追加「… [工具输出已压缩 N 字符]」占位符，
+      // 进了摘要提示词后模型会模仿这个格式，把自己的最终结论也写成「… [已压缩 2137 字符]」。
+      const head = e.content.replace(/\s+/g, ' ').trim().slice(0, 240)
       line = `[工具:${e.name} ${e.ok ? 'OK' : 'FAIL'}] ${head}`
     } else if (e.kind === 'verify/end') {
       line = `[验证:${e.label}] ${e.ok ? '通过' : `失败 exit=${e.exitCode}`}`

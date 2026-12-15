@@ -2031,7 +2031,18 @@ async function main(): Promise<void> {
         try {
           const r = await agent.compactNow('manual')
           if (!r) {
-            send({ type: 'notice', text: '当前对话还很短，不需要压缩' })
+            // 没有可压缩前缀 ≠ 对话很短：保留最近 1 轮 + 2 步后若没有更早的完整轮次，也会返回 null。
+            // 此时若上下文占用已高，说明内容集中在最近一轮，如实说明，别再说「还很短」。
+            const u = sessionUsage(session)
+            const win = contextWindowFor(u.latestModel)
+            const pct = win && u.latestPromptTokens ? Math.round((u.latestPromptTokens / win) * 100) : null
+            send({
+              type: 'notice',
+              text:
+                pct !== null && pct >= 80
+                  ? `没有可压缩的早期历史（内容集中在最近一轮，需保留）。当前上下文占用约 ${pct}%，建议开新会话或精简最近一轮的输入。`
+                  : '没有可压缩的早期历史（保留最近一轮后已无更早的完整轮次），无需压缩。',
+            })
           } else {
             const pct = r.beforeChars > 0 ? Math.max(0, Math.round((1 - r.afterChars / r.beforeChars) * 100)) : 0
             send({

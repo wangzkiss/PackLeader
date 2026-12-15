@@ -845,10 +845,11 @@ export default function App() {
     ? `${Math.min(100, Math.round((state.usage.latestPrompt / state.contextWindow) * 100))}%`
     : '—'
   // 缓存命中率 = 最近一次调用的 cacheRead / prompt（和旧版底栏口径一致）；prompt 为 0 时不显示
+  // 优先用最近一次调用的 cacheRead/latestPrompt；latest 字段缺失（旧 host / 恢复的会话）时回落到全会话累计口径
+  const hitRead = state.usage.latestPrompt > 0 && state.usage.latestCacheRead > 0 ? state.usage.latestCacheRead : state.usage.cacheRead
+  const hitBase = state.usage.latestPrompt > 0 ? state.usage.latestPrompt : state.usage.prompt
   const cacheHitPct =
-    state.usage.latestPrompt > 0 && state.usage.latestCacheRead > 0
-      ? Math.min(100, Math.round((state.usage.latestCacheRead / state.usage.latestPrompt) * 100))
-      : null
+    hitBase > 0 && hitRead > 0 ? Math.min(100, Math.round((hitRead / hitBase) * 100)) : null
   const usageText = state.usage.calls
     ? `↑${fmt(state.usage.latestPrompt)} ↓${fmt(state.usage.completion)}${cacheHitPct !== null ? ` · 缓存命中 ${cacheHitPct}%` : ''}`
     : ''

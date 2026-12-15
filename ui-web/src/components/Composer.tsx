@@ -282,7 +282,7 @@ export function ComposerView({
               aria-label={`${model || '模型'} · 强度 ${REASONING_SHORT[reasoning]} · 只对本对话生效`}
               onClick={(e) => onModel(e.currentTarget.getBoundingClientRect())}
             >
-              {shorter(model || '模型', 16)}
+              {model || '模型'}
             </button>
             <span className="model-hover-tip" role="tooltip">
               {model || '模型'} · 强度 {REASONING_SHORT[reasoning]} · 只对本对话生效

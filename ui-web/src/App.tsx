@@ -859,12 +859,13 @@ export default function App() {
   const contextPct = state.contextWindow
     ? `${Math.min(100, Math.round((state.usage.latestPrompt / state.contextWindow) * 100))}%`
     : '—'
-  // 缓存命中率 = 最近一次调用的 cacheRead / prompt，分子分母必须取同一次调用；
-  // 不能用「会话累计 cacheRead ÷ 本次 prompt」（累计值会远大于本次 prompt，必然顶满 100%）。
+  // 缓存命中率按「本会话累计」算：和官方平台账单（命中缓存 ÷ 输入合计）同一口径。
+  // 之前取的是最近一次调用的 cacheRead / prompt——最后一步通常只多几百 token、
+  // 命中率 99%+，显示出来会明显高于账单（约 90%），看着像我们虚报。
   // 有些中转把 prompt_tokens 报成不含缓存的输入（cacheRead > prompt），分母补上缓存部分。
   // 保留 1 位小数，避免 99.6% 被四舍五入显示成 100%。
-  const hitRead = state.usage.latestCacheRead
-  const hitPrompt = state.usage.latestPrompt
+  const hitRead = state.usage.cacheRead
+  const hitPrompt = state.usage.prompt
   const cacheHitPct =
     hitRead > 0 && hitPrompt > 0
       ? Math.min(100, Math.round((hitRead / (hitRead > hitPrompt ? hitRead + hitPrompt : hitPrompt)) * 1000) / 10)

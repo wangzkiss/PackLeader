@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { extname, isAbsolute, join, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { validateImageBuffer } from '../core/image.ts'
 import { killProcessTree } from '../core/proc.ts'
 import type { Tool } from '../core/tools.ts'
 import { needString, optNumber, optString } from '../core/tools.ts'
@@ -325,6 +326,10 @@ export function createScreenshotTools(opts: { dataDir?: string }): Tool[] {
         return { content: `截图失败：${msg}`, exitCode: r.code }
       }
       const st = statSync(out)
+      const shotCheck = validateImageBuffer(readFileSync(out), MAX_IMAGE_BYTES)
+      if (!shotCheck.ok) {
+        return { content: `截图文件校验失败：${shotCheck.reason}（${out}）`, exitCode: 1 }
+      }
       const size = imageSizeOf(out)
       const dims = size ? `${size.width}x${size.height}` : '尺寸未知'
       const kind = targetRaw === 'screen' ? '整屏' : processName ? `${processName} 窗口` : '前台窗口'
@@ -332,7 +337,7 @@ export function createScreenshotTools(opts: { dataDir?: string }): Tool[] {
         `已截图（${kind}，${dims}，${humanSize(st.size)}）：${out}\n` +
         '图已经随这条工具结果发给你了。请对照预期逐条看：要改的东西真的出现了吗？布局、文字、颜色、状态对不对？' +
         '只看代码或构建日志不算验证过。'
-      return { content, images: [{ path: out, mime: 'image/png', bytes: st.size }] as ImageRef[] }
+      return { content, images: [{ path: out, mime: shotCheck.mime, bytes: st.size }] as ImageRef[] }
     },
   }
 
@@ -364,10 +369,14 @@ export function createScreenshotTools(opts: { dataDir?: string }): Tool[] {
       if (st.size > MAX_IMAGE_BYTES) {
         throw new Error(`图片 ${humanSize(st.size)} 超过 ${humanSize(MAX_IMAGE_BYTES)}，请先用 shell 缩一张再看`)
       }
+      const check = validateImageBuffer(readFileSync(abs), MAX_IMAGE_BYTES)
+      if (!check.ok) {
+        throw new Error(`图片文件无效或已损坏（${abs}）：${check.reason}`)
+      }
       const size = imageSizeOf(abs)
       const dims = size ? `${size.width}x${size.height}` : '尺寸未知'
       const content = `已把图片交给模型查看：${abs}（${dims}，${humanSize(st.size)}）`
-      return { content, images: [{ path: abs, mime, bytes: st.size }] as ImageRef[] }
+      return { content, images: [{ path: abs, mime: check.mime, bytes: st.size }] as ImageRef[] }
     },
   }
 

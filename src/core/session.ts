@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path'
 import type { EventInput, SessionEvent } from './events.ts'
 import type { ImagePart, LlmMessage } from './types.ts'
 import { collectPrunedToolMap, frameCompactedSummary } from './compact.ts'
+import { detectImageMime } from './image.ts'
 
 /**
  * 缺结果的工具调用补这句：会话里只要有一条 assistant(tool_calls) 没有对应 tool 消息，
@@ -22,26 +23,28 @@ import { collectPrunedToolMap, frameCompactedSummary } from './compact.ts'
  */
 const MISSING_TOOL_RESULT = '[中断] 这次工具调用没有执行完（进程中断、窗口被关或用户中止），结果已丢失。需要就重新调用一次。'
 
-/** deriveMessages 图片 base64 LRU 缓存：按 path + mtimeMs + size 命中，避免每步重复同步读盘与编码 */
+/** deriveMessages 图片 base64 LRU 缓存：按 path + mtimeMs + size 命中，并做真实魔数校验防止损坏图锁死会话 */
 const IMAGE_B64_CACHE_LIMIT = 48
-const imageB64Cache = new Map<string, { mtimeMs: number; size: number; dataBase64: string }>()
-function readImageBase64Cached(path: string): string | null {
+const imageB64Cache = new Map<string, { mtimeMs: number; size: number; part: ImagePart | null }>()
+function readImageBase64Cached(path: string): ImagePart | null {
   try {
     const st = statSync(path)
     const hit = imageB64Cache.get(path)
     if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
       imageB64Cache.delete(path)
       imageB64Cache.set(path, hit)
-      return hit.dataBase64
+      return hit.part
     }
-    const dataBase64 = readFileSync(path).toString('base64')
+    const buf = readFileSync(path)
+    const mime = detectImageMime(buf)
+    const part: ImagePart | null = mime ? { mime, dataBase64: buf.toString('base64') } : null
     imageB64Cache.delete(path)
-    imageB64Cache.set(path, { mtimeMs: st.mtimeMs, size: st.size, dataBase64 })
+    imageB64Cache.set(path, { mtimeMs: st.mtimeMs, size: st.size, part })
     if (imageB64Cache.size > IMAGE_B64_CACHE_LIMIT) {
       const oldest = imageB64Cache.keys().next().value
       if (oldest !== undefined) imageB64Cache.delete(oldest)
     }
-    return dataBase64
+    return part
   } catch {
     return null
   }
@@ -755,7 +758,11 @@ export class Session {
       const images = pendingImages.splice(0)
       out.push({
         role: 'user',
-        content: images.length ? `[截图] 上面工具产出的图片（${paths}）。` : `[截图] 已存到 ${paths}（设置里关掉了看图，图片没有发给模型）。`,
+        content: images.length
+          ? `[截图] 上面工具产出的图片（${paths}）。`
+          : opts.vision === false
+            ? `[截图] 已存到 ${paths}（设置里关掉了看图，图片没有发给模型）。`
+            : `[截图] 路径 ${paths}（图片文件已丢失、损坏或格式不受支持，已跳过发送）。`,
         ...(images.length ? { images } : {}),
       })
     }
@@ -793,9 +800,9 @@ export class Session {
         for (const img of e.images ?? []) {
           pendingPaths.push(img.path)
           if (opts.vision === false) continue
-          const dataBase64 = readImageBase64Cached(img.path)
-          if (dataBase64 !== null) {
-            pendingImages.push({ mime: img.mime, dataBase64 })
+          const part = readImageBase64Cached(img.path)
+          if (part !== null) {
+            pendingImages.push(part)
           }
         }
       } else {
@@ -817,11 +824,8 @@ export class Session {
               ? []
               : (e.files ?? [])
                   .filter((f) => f.mime.startsWith('image/'))
-                  .map((f) => {
-                    const dataBase64 = readImageBase64Cached(f.path)
-                    return dataBase64 !== null ? { mime: f.mime, dataBase64 } : null
-                  })
-                  .filter((x): x is { mime: string; dataBase64: string } => x !== null)
+                  .map((f) => readImageBase64Cached(f.path))
+                  .filter((x): x is ImagePart => x !== null)
           const isInterjection = Boolean(e.interjection || inStep)
           const content = isInterjection
             ? `[用户中途补充指令，请优先响应并按此调整后续步骤]\n${e.text}`

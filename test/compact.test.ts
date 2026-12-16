@@ -301,6 +301,22 @@ test('Agent.compactNow：两阶段（先剪枝再摘要）且摘要调用复用�
     assert.equal(call.messages[call.messages.length - 1]!.role, 'user')
     assert.equal(call.messages[call.messages.length - 1]!.content, COMPACTION_INSTRUCTION)
     assert.ok(call.messages.some((m) => m.role === 'user' && m.content === '分析一下架构问题'))
+
+    // 摘要调用本身也要计量：挂在 compaction/summary 事件的 usage 上，账本同步多一行
+    const sumEvent = s.events.find((e) => e.kind === 'compaction/summary')
+    assert.ok(sumEvent && sumEvent.kind === 'compaction/summary')
+    assert.deepEqual(sumEvent.usage, {
+      prompt: 100,
+      completion: 30,
+      cacheRead: 90,
+      cacheWrite: 0,
+      ms: 10,
+      model: 'test-model',
+    })
+    const cost = audit.cost()
+    assert.equal(cost.calls, 1, '摘要调用应记进账本')
+    assert.equal(cost.prompt, 100)
+    assert.equal(cost.cacheRead, 90)
   } finally {
     audit.close()
   }

@@ -12,6 +12,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Session } from '../src/core/session.ts'
+import { detectImageMime } from '../src/core/image.ts'
+import { isInvalidImageError, LlmError } from '../src/llm/openai.ts'
+import { Agent } from '../src/core/loop.ts'
+import { Policy } from '../src/core/policy.ts'
+import { ApprovalBroker } from '../src/core/approval.ts'
+import { Checkpoints } from '../src/core/checkpoint.ts'
+import { Audit } from '../src/core/audit.ts'
 import { createDefaultTools } from '../src/tools/index.ts'
 import { buildShotScript, createScreenshotTools } from '../src/tools/screenshot.ts'
 
@@ -157,4 +164,112 @@ test('session: 同一批多个 tool 结果之后才补截图（不打断 tool_ca
     s.deriveMessages().map((m) => m.role),
     ['assistant', 'tool', 'tool', 'user'],
   )
+})
+
+test('screenshot: view_image 校验魔数，拒绝损坏或伪装成 .png 的非图片文件，并按真实格式修正 MIME', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pl-shot-bad-'))
+  const broken = join(root, 'broken.png')
+  await writeFile(broken, Buffer.from('15a8a579db6875eb1eae26a58b37a96a', 'hex'))
+
+  const view = createScreenshotTools({ dataDir: root }).find((t) => t.name === 'view_image')!
+  await assert.rejects(
+    view.run({ root, spillDir: join(root, 'spill'), maxOutputBytes: 4096 }, { path: 'broken.png' }),
+    /图片文件无效或已损坏/,
+  )
+
+  // JPEG 魔数但扩展名写成了 .png：应按真实字节识别为 image/jpeg
+  const fakePng = join(root, 'actually-jpg.png')
+  const jpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01])
+  await writeFile(fakePng, jpgBytes)
+  assert.equal(detectImageMime(jpgBytes), 'image/jpeg')
+  const out = await view.run({ root, spillDir: join(root, 'spill'), maxOutputBytes: 4096 }, { path: 'actually-jpg.png' })
+  assert.equal(out.images?.[0]?.mime, 'image/jpeg')
+})
+
+test('session: deriveMessages 自动跳过历史里已损坏的图片（自愈被毒化的会话）', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-shot-heal-'))
+  const s = await Session.create(dataDir, { cwd: dataDir, model: 'm', baseURL: 'x', mode: 'full', version: 't' })
+  const badPng = join(dataDir, 'corrupt.png')
+  await writeFile(badPng, Buffer.from('not-a-png-at-all'))
+
+  await s.append({
+    kind: 'assistant/message',
+    text: '',
+    reasoning: '',
+    toolCalls: [{ id: 'c1', name: 'view_image', args: { path: badPng } }],
+    ms: 1,
+    finish: 'tool_calls',
+  })
+  await s.append({
+    kind: 'tool/result',
+    callId: 'c1',
+    name: 'view_image',
+    ok: true,
+    content: '已查看',
+    ms: 5,
+    images: [{ path: badPng, mime: 'image/png' }],
+  })
+
+  const msgs = s.deriveMessages({ vision: true })
+  assert.equal(msgs[2]!.images, undefined)
+  assert.match(msgs[2]!.content, /损坏或格式不受支持/)
+})
+
+test('loop: 模型返回 400 unsupported image 时自动剥离图片并重试一次', async () => {
+  assert.equal(
+    isInvalidImageError(
+      400,
+      '{"error":{"message":".messages[229].content[1]: You have uploaded an unsupported image. Please make sure your image is valid and in a supported image format."}}',
+    ),
+    true,
+  )
+
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-shot-fallback-'))
+  const session = await Session.create(dataDir, { cwd: dataDir, model: 'm', baseURL: 'x', mode: 'full', version: 't' })
+  const png = join(dataDir, 'ok.png')
+  await writeFile(png, PNG)
+
+  let calls = 0
+  const seenImageCounts: number[] = []
+  const fakeLlm = {
+    cfg: { baseURL: 'http://x/v1', apiKey: 'k', model: 'm' },
+    async chat(opts: { messages: Array<{ images?: unknown[] }> }) {
+      calls++
+      seenImageCounts.push(opts.messages.reduce((n, m) => n + (m.images?.length ?? 0), 0))
+      if (calls === 1) {
+        throw new LlmError('LLM 400 Bad Request: You have uploaded an unsupported image.', false, {
+          status: 400,
+          code: 'invalid-image',
+        })
+      }
+      return {
+        text: '已跳过图片并继续完成',
+        reasoning: '',
+        toolCalls: [],
+        usage: { prompt: 10, completion: 5, cacheRead: 0, cacheWrite: 0 },
+        finish: 'stop',
+        ms: 5,
+      }
+    },
+  }
+
+  const audit = new Audit(join(dataDir, 'audit.db'))
+  try {
+    const agent = new Agent({
+      llm: fakeLlm as never,
+      session,
+      tools: createDefaultTools({ dataDir, root: dataDir }),
+      policy: new Policy(dataDir, 'full'),
+      approvals: new ApprovalBroker({ mode: 'full', ask: async () => 'allowed-once' }),
+      checkpoints: new Checkpoints(dataDir),
+      audit,
+      dataDir,
+    })
+    const res = await agent.runTurn('看看这张图', [{ name: 'ok.png', path: png, bytes: PNG.length, mime: 'image/png' }])
+    assert.equal(res.reason, 'done')
+    assert.equal(res.text, '已跳过图片并继续完成')
+    assert.deepEqual(seenImageCounts, [1, 0])
+  } finally {
+    audit.close()
+  }
 })

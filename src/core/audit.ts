@@ -542,6 +542,26 @@ export class Audit {
             at: Number(e.at ?? 0),
           })
         }
+        // 压缩摘要那次模型调用也记账（用量存在 compaction/summary 的 usage 上）
+        if (e.kind === 'compaction/summary' && e.usage) {
+          const u = e.usage as { prompt?: number; completion?: number; cacheRead?: number; cacheWrite?: number; ms?: number; model?: string }
+          out.llmCalls++
+          this.recordLlmCall({
+            sessionId: id,
+            turn: cur.turn,
+            step: cur.step,
+            model: String(u.model ?? start.model ?? ''),
+            msgs: 0,
+            toolsN: 0,
+            prompt: Number(u.prompt ?? 0),
+            completion: Number(u.completion ?? 0),
+            cacheRead: Number(u.cacheRead ?? 0),
+            cacheWrite: Number(u.cacheWrite ?? 0),
+            ms: Number(u.ms ?? 0),
+            finish: 'stop',
+            at: Number(e.at ?? 0),
+          })
+        }
       }
       const last = events[events.length - 1] as { at: number }
       this.upsertSession({

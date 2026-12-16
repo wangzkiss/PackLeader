@@ -209,6 +209,12 @@ export function ContextCard({
   onClose: () => void
 }) {
   const pct = contextWindow ? Math.min(100, Math.round((usage.latestPrompt / contextWindow) * 100)) : null
+  // 累计缓存命中率：与平台账单同口径（命中缓存 ÷ 输入合计），中转的 prompt 不含缓存时补上分母
+  const cumDen = usage.cacheRead > usage.prompt ? usage.cacheRead + usage.prompt : usage.prompt
+  const cachePct =
+    usage.cacheRead > 0 && cumDen > 0
+      ? Math.min(100, Math.round((usage.cacheRead / cumDen) * 1000) / 10)
+      : null
   return (
     <>
       <div className="menu-mask" onClick={onClose} />
@@ -244,7 +250,10 @@ export function ContextCard({
         </div>
         <div className="ctx-line">
           <span>缓存命中</span>
-          <span>{fmt(usage.cacheRead)}</span>
+          <span>
+            {fmt(usage.cacheRead)}
+            {cachePct !== null ? `（${cachePct}%）` : ''}
+          </span>
         </div>
       </div>
     </>

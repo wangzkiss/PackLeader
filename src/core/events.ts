@@ -67,6 +67,13 @@ export type EventPayload =
       beforeChars: number
       afterChars: number
       mode: 'auto' | 'overflow' | 'manual'
+      /**
+       * 生成摘要那次模型调用的用量。摘要请求走的是同一套端点、同样计费，
+       * 早先没记进来，导致「缓存命中率」少算一次未命中（偏高 1~2 个百分点）、
+       * 账本/报表也少一条调用。放在这个事件里而不是再加一条 llm/usage，
+       * 是为了不把它的 prompt 当成「当前上下文占用」的锚点（压缩后占用应该变小）。
+       */
+      usage?: { prompt: number; completion: number; cacheRead: number; cacheWrite?: number; ms: number; model: string }
     }
   | { kind: 'llm/usage'; turn: number; step: number; prompt: number; completion: number; cacheRead: number; cacheWrite?: number; ms: number; model: string }
 

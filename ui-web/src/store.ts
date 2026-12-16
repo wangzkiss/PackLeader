@@ -751,6 +751,12 @@ const applyEvent = (s: State, e: HostEvent): State => {
         ...next,
         usage: {
           ...s.usage,
+          // 本会话累计（host 会在 onUsage 里顺带推一份，底栏的命中率用累计口径才不会虚高）
+          calls: Number(e.totalCalls ?? s.usage.calls),
+          prompt: Number(e.totalPrompt ?? s.usage.prompt),
+          completion: Number(e.totalCompletion ?? s.usage.completion),
+          cacheRead: Number(e.totalCacheRead ?? s.usage.cacheRead),
+          cacheWrite: Number(e.totalCacheWrite ?? s.usage.cacheWrite),
           latestPrompt: Number(e.prompt ?? s.usage.latestPrompt),
           latestCacheRead: Number(e.cacheRead ?? s.usage.latestCacheRead),
           latestModel: String(e.model ?? s.usage.latestModel),

@@ -643,9 +643,17 @@ async function main(): Promise<void> {
         emit({ type: 'assistant-end', text })
       },
       onUsage: (usage) => {
+        // 顺带把本会话累计用量一起推给界面：底栏的「缓存命中率」按累计口径算
+        // （和平台账单一致），只靠 turn-end 的 usage 事件会等到这一轮结束才刷新
+        const agg = sessionUsage(run.session)
         emit({
           type: 'context-usage',
           ...usage,
+          totalCalls: agg.calls,
+          totalPrompt: agg.prompt,
+          totalCompletion: agg.completion,
+          totalCacheRead: agg.cacheRead,
+          totalCacheWrite: agg.cacheWrite,
           contextWindow: contextWindowFor(usage.model),
         })
       },
@@ -1028,6 +1036,15 @@ async function main(): Promise<void> {
     for (const e of forSession.events) {
       if (e.kind === 'compaction/summary' || e.kind === 'compaction/prune') {
         lastCompactionSeq = Math.max(lastCompactionSeq, e.seq)
+        // 生成摘要那次模型调用也算用量（它不体现在 llm/usage 里）；
+        // 但不更新 latestPrompt/latestCacheRead——压缩后「本次调用」应是压缩后的估算占用
+        if (e.kind === 'compaction/summary' && e.usage) {
+          calls++
+          prompt += e.usage.prompt
+          completion += e.usage.completion
+          cacheRead += e.usage.cacheRead
+          cacheWrite += e.usage.cacheWrite ?? 0
+        }
         continue
       }
       if (e.kind !== 'llm/usage') continue

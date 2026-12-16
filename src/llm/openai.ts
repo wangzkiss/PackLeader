@@ -68,7 +68,7 @@ export interface OpenAiConfig {
 
 export const LLM_DEFAULT_TIMEOUTS = { firstByteMs: 120_000, idleMs: 180_000, timeoutMs: 900_000 }
 
-export type LlmErrorCode = 'context-overflow' | 'param-incompat' | 'content-filter'
+export type LlmErrorCode = 'context-overflow' | 'param-incompat' | 'content-filter' | 'invalid-image'
 
 /** 请求层错误：retryable 决定外层要不要退避重试，code 标识上下文溢出等可恢复类别 */
 export class LlmError extends Error {
@@ -90,6 +90,14 @@ export function isContextOverflowError(status: number, detail: string): boolean 
   if (status === 413) return true
   if (status !== 400 && status !== 422) return false
   return /context[_\s-]?length|maximum context|max(?:imum)?\s+tokens?|too\s+many\s+tokens|prompt\s+is\s+too\s+long|exceeds?\s+(?:the\s+)?(?:model'?s?\s+)?(?:context|token|maximum)|input\s+is\s+too\s+long|reduce\s+the\s+length\s+of\s+the\s+messages|上下文.*超|长度.*超限/i.test(
+    detail,
+  )
+}
+
+/** 识别主流模型接口的图片格式不受支持/损坏报错（便于外层剥离图片后自动降级重试） */
+export function isInvalidImageError(status: number, detail: string): boolean {
+  if (status !== 400 && status !== 422) return false
+  return /unsupported\s+image|invalid\s+image|could\s+not\s+process\s+image|image\s+(?:format|data|url|file)\s+(?:is\s+)?(?:invalid|unsupported|corrupt)|failed\s+to\s+(?:decode|parse|load)\s+image|valid\s+and\s+in\s+a\s+supported\s+image\s+format|图片.*(?:不支持|无效|损坏|解析失败)/i.test(
     detail,
   )
 }
@@ -333,7 +341,11 @@ export class OpenAiClient {
         }
       }
       const retryable = res.status === 429 || res.status >= 500
-      const code = isContextOverflowError(res.status, detail) ? 'context-overflow' : undefined
+      const code = isContextOverflowError(res.status, detail)
+        ? 'context-overflow'
+        : isInvalidImageError(res.status, detail)
+          ? 'invalid-image'
+          : undefined
       throw new LlmError(`LLM ${res.status} ${res.statusText}${detail ? `: ${detail.slice(0, 500)}` : ''}`, retryable, {
         status: res.status,
         code,
@@ -358,7 +370,11 @@ export class OpenAiClient {
         (typeof parsed?.msg === 'string' ? parsed.msg : '') ||
         (typeof parsed?.message === 'string' ? parsed.message : '')
       if (errMsg) {
-        const code = isContextOverflowError(400, errMsg) ? 'context-overflow' : undefined
+        const code = isContextOverflowError(400, errMsg)
+          ? 'context-overflow'
+          : isInvalidImageError(400, errMsg)
+            ? 'invalid-image'
+            : undefined
         throw new LlmError(`LLM 错误：${errMsg.slice(0, 500)}`, false, { code })
       }
       throw new LlmError(`LLM 返回非流式 JSON 响应：${rawJson.slice(0, 300) || '(空)'}`, false)
@@ -410,7 +426,11 @@ export class OpenAiClient {
     }
     if (!done && buffer.trim()) adapter.consumeSse(buffer, acc)
     if (acc.streamErrorMessage) {
-      const code = isContextOverflowError(400, acc.streamErrorMessage) ? 'context-overflow' : undefined
+      const code = isContextOverflowError(400, acc.streamErrorMessage)
+        ? 'context-overflow'
+        : isInvalidImageError(400, acc.streamErrorMessage)
+          ? 'invalid-image'
+          : undefined
       throw new LlmError(`LLM 错误：${acc.streamErrorMessage.slice(0, 500)}`, false, { code })
     }
 

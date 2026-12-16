@@ -451,6 +451,10 @@ export class Agent {
 
     // 优先复用原对话前缀（system + tools + 待压缩消息）+ 尾插指令，吃满上游 Prompt Cache
     let summary = ''
+    // 摘要调用的用量：同样计费，必须记进用量与账本（否则缓存命中率偏高、报表少一次调用）
+    let sumUsage:
+      | { prompt: number; completion: number; cacheRead: number; cacheWrite?: number; ms: number; model: string }
+      | undefined
     try {
       const prefix = session.deriveMessages({ vision: false, throughSeq: sel.throughSeq })
       const res = await llm.chat({
@@ -463,12 +467,21 @@ export class Agent {
         signal: this.signal,
       })
       summary = res.text.trim()
+      sumUsage = {
+        prompt: res.usage.prompt,
+        completion: res.usage.completion,
+        cacheRead: res.usage.cacheRead,
+        cacheWrite: res.usage.cacheWrite,
+        ms: res.ms,
+        model: llm.cfg.model,
+      }
     } catch {
       summary = ''
     }
 
     // 前缀复用失败（例如严重溢出连前缀调用都超窗）时，退化到紧凑纯文本转写
     if (!summary) {
+      sumUsage = undefined
       try {
         const transcript = renderTranscriptForSummary(sel.slice)
         const res = await llm.chat({
@@ -480,6 +493,14 @@ export class Agent {
           signal: this.signal,
         })
         summary = res.text.trim()
+        sumUsage = {
+          prompt: res.usage.prompt,
+          completion: res.usage.completion,
+          cacheRead: res.usage.cacheRead,
+          cacheWrite: res.usage.cacheWrite,
+          ms: res.ms,
+          model: llm.cfg.model,
+        }
       } catch {
         summary = ''
       }
@@ -515,7 +536,34 @@ export class Agent {
       beforeChars: sel.beforeChars,
       afterChars: summary.length,
       mode,
+      ...(sumUsage ? { usage: sumUsage } : {}),
     })
+    if (sumUsage) {
+      // 账本也要有这一条（它不在 llm/usage 事件里，syncAudit 重建时从 summary 事件补）
+      let curTurn = 0
+      for (let i = session.events.length - 1; i >= 0; i--) {
+        const ev = session.events[i]!
+        if (ev.kind === 'turn/start') {
+          curTurn = ev.turn
+          break
+        }
+      }
+      this.opts.audit.recordLlmCall({
+        sessionId: session.id,
+        turn: curTurn,
+        step: 0,
+        model: sumUsage.model,
+        msgs: 0,
+        toolsN: 0,
+        prompt: sumUsage.prompt,
+        completion: sumUsage.completion,
+        cacheRead: sumUsage.cacheRead,
+        cacheWrite: sumUsage.cacheWrite ?? 0,
+        ms: sumUsage.ms,
+        finish: 'stop',
+        at: Date.now(),
+      })
+    }
     return {
       coveredTurns: sel.coveredTurns,
       throughSeq: sel.throughSeq,
@@ -884,6 +932,28 @@ export class Agent {
               ? undefined
               : Math.max(12_000, Math.floor((this.opts.maxContextChars ?? DEFAULT_MAX_CONTEXT) / 3))
             messages = buildStepMessages(tightBudget)
+            res = await llm.chat({
+              messages,
+              tools: tools.schemas(),
+              signal: this.signal,
+              onText: (c) => renderer?.onText?.(c),
+              onReasoning: (c) => renderer?.onReasoning?.(c),
+            })
+          } else if (
+            err instanceof LlmError &&
+            err.code === 'invalid-image' &&
+            !this.signal?.aborted &&
+            messages.some((m) => m.images?.length)
+          ) {
+            // 某些图片虽然通过本地文件头校验，但可能仍被特定模型/网关拒收（截断、分辨率超限、不支持 WebP/GIF 等）：
+            // 自动剥离消息中的图片附件并重试一次，避免永久锁死整条会话。
+            renderer?.onNotice?.('模型接口拒绝解析历史中的图片，已自动跳过图片并重试…')
+            messages = messages.map((m) => {
+              if (!m.images?.length) return m
+              const { images: _dropped, ...rest } = m
+              const note = `\n[系统提示：此消息附带的 ${m.images.length} 张图片被模型接口拒绝（格式不支持或已损坏），本次请求已自动跳过]`
+              return { ...rest, content: `${m.content}${note}` }
+            })
             res = await llm.chat({
               messages,
               tools: tools.schemas(),

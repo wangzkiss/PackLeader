@@ -220,19 +220,30 @@ test('audit: rebuild 会把 session.jsonl 的 llm/usage 投影回 llm_calls', as
     ms: 450,
     model: 'deepseek-chat',
   })
+  // 压缩摘要那次调用也要能重建出来（它的用量存在 compaction/summary 的 usage 上）
+  await s.append({
+    kind: 'compaction/summary',
+    summary: '摘要',
+    throughSeq: 2,
+    coveredTurns: 0,
+    beforeChars: 100,
+    afterChars: 2,
+    mode: 'auto',
+    usage: { prompt: 8000, completion: 200, cacheRead: 6000, cacheWrite: 0, ms: 900, model: 'deepseek-chat' },
+  })
   await s.append({ kind: 'turn/end', turn: 1, reason: 'done' })
 
   const audit = await Audit.open(join(dataDir, 'audit.sqlite'))
   try {
     const r = await audit.rebuild(join(dataDir, 'sessions'))
-    assert.equal(r.llmCalls, 1)
+    assert.equal(r.llmCalls, 2, 'llm/usage + 压缩摘要各一条')
     const rep = audit.queryUsageReport({ range: 'all' })
-    assert.equal(rep.summary.requests, 1)
-    assert.equal(rep.summary.inputUncached, 1400)
-    assert.equal(rep.summary.cacheRead, 500)
+    assert.equal(rep.summary.requests, 2)
+    assert.equal(rep.summary.inputUncached, 1400 + 2000)
+    assert.equal(rep.summary.cacheRead, 500 + 6000)
     assert.equal(rep.summary.cacheWrite, 100)
-    assert.equal(rep.summary.completion, 300)
-    assert.equal(rep.summary.totalTokens, 2300)
+    assert.equal(rep.summary.completion, 300 + 200)
+    assert.equal(rep.summary.totalTokens, 2300 + 8200)
     assert.equal(rep.recent[0]!.sessionTitle, '测试用量重建')
   } finally {
     audit.close()

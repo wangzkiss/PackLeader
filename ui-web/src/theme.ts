@@ -168,7 +168,8 @@ export function applyAppearance(cfg: AppearanceConfig): void {
   root.dataset.theme = kind
   root.dataset.contrast = cfg.contrast
   s.colorScheme = kind
-  s.fontSize = `${cfg.fontSize}px`
+  s.setProperty('--user-font-size', `${cfg.fontSize}px`)
+  s.removeProperty('font-size')
 
   const bg = palette.background
   const fg = palette.foreground

@@ -67,6 +67,119 @@ test('ui-timeline: 实时执行中工具开始后，中间结论不会消失且�
   }
 })
 
+test('ui-timeline: 轮内自动压缩在读模型里落一条 notice 段（回看能看到），摘要与明细同一 id', async () => {
+  // 以前自动压缩只是一闪而过的 toast，回看对话看不出这一轮压缩过；
+  // 现在轮内 compaction/prune + compaction/summary 会投影成常驻的 notice 段。
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-ui-tl-notice-'))
+  const db = ReadModel.open(dataDir)
+  assert.ok(db)
+  const s = await Session.create(dataDir, { cwd: dataDir, model: 'm', baseURL: 'u', mode: 'full', version: '0' })
+  s.onAppend = (e) => db.onEvent(s, e)
+
+  await s.append({ kind: 'turn/start', turn: 1 })
+  await s.append({ kind: 'user/message', text: '改一堆文件' })
+  await s.append({ kind: 'step/start', turn: 1, step: 1 })
+  await s.append({
+    kind: 'assistant/message',
+    text: '',
+    reasoning: '读文件',
+    toolCalls: [{ id: 'c1', name: 'read', args: { path: 'a.ts' } }],
+    ms: 100,
+    finish: 'tool_calls',
+  })
+  await s.append({ kind: 'tool/call', turn: 1, step: 1, call: { id: 'c1', name: 'read', args: { path: 'a.ts' } } })
+  await s.append({ kind: 'tool/result', callId: 'c1', name: 'read', ok: true, content: 'x', ms: 5 })
+  await s.append({ kind: 'step/start', turn: 1, step: 2 })
+  // 两条连续的 prune 要合并成一条提示
+  await s.append({ kind: 'compaction/prune', targetSeq: 1, callId: 'c1', content: 'p', charsBefore: 100, charsAfter: 20 })
+  await s.append({ kind: 'compaction/prune', targetSeq: 2, callId: 'c2', content: 'p', charsBefore: 100, charsAfter: 40 })
+  await s.append({
+    kind: 'compaction/summary',
+    summary: '摘要',
+    throughSeq: 5,
+    coveredTurns: 3,
+    beforeChars: 1000,
+    afterChars: 20,
+    mode: 'auto',
+  })
+  await s.append({
+    kind: 'assistant/message',
+    text: '结论',
+    reasoning: '',
+    toolCalls: [],
+    ms: 50,
+    finish: 'stop',
+  })
+  await s.append({ kind: 'turn/end', turn: 1, reason: 'done' })
+
+  const turnSummary = db.turns(s.id)[0]! as unknown as SessionTurn
+  const notices = (turnSummary.segments ?? []).filter((seg) => seg.kind === 'notice')
+  assert.equal(notices.length, 2, 'prune 合并成一条 + summary 一条')
+  assert.match(notices[0]!.text, /已自动精简 2 条大工具输出（释放约 140 字符）/)
+  assert.match(notices[1]!.text, /已自动压缩早期历史（约缩减 98%，覆盖 3 轮）/)
+
+  const rawEvents = db.eventsOfTurn(s.id, 1).map((line) => JSON.parse(line) as RawEvent)
+  const summaryModel = buildSummaryTimeline(turnSummary)
+  const detailModel = buildDetailTimeline(rawEvents)
+  assert.deepEqual(
+    summaryModel.blocks.map((b) => `${b.kind}:${b.id}`),
+    detailModel.blocks.map((b) => `${b.kind}:${b.id}`),
+    'notice 段也要和明细模型同 id 同顺序',
+  )
+  const detailNotices = detailModel.blocks.filter((b) => b.kind === 'notice')
+  assert.equal(detailNotices.length, 2)
+  assert.equal(detailNotices[0]!.text, notices[0]!.text)
+
+  db.close()
+})
+
+test('ui-timeline: 实时轮的 notices（运行中收到的自动压缩提示）会进时间线', () => {
+  const live: LiveTurn = {
+    turn: 1,
+    userText: '干点活',
+    files: [],
+    text: '',
+    reasoning: '想',
+    tools: [],
+    steps: [{ n: 1, reasoning: '想', reasoningMs: 10, text: '', tools: [] }],
+    verifies: [],
+    notices: [{ text: '上下文接近窗口上限，已自动压缩早期历史（约缩减 98%）', at: Date.now() }],
+    memories: [],
+    todo: [],
+    status: 'running',
+    ms: 0,
+    step: 1,
+    startedAt: Date.now() - 1000,
+  }
+  const model = buildLiveTimeline(live)
+  const notice = model.blocks.find((b) => b.kind === 'notice')
+  assert.ok(notice)
+  assert.match(notice.text, /已自动压缩早期历史/)
+})
+
+test('ui-timeline: 手动 /compact 轮（没有 step/start）不额外生成 notice 段', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-ui-tl-manual-'))
+  const db = ReadModel.open(dataDir)
+  assert.ok(db)
+  const s = await Session.create(dataDir, { cwd: dataDir, model: 'm', baseURL: 'u', mode: 'full', version: '0' })
+  s.onAppend = (e) => db.onEvent(s, e)
+  await s.append({ kind: 'turn/start', turn: 1 })
+  await s.append({
+    kind: 'compaction/summary',
+    summary: '摘要',
+    throughSeq: 0,
+    coveredTurns: 2,
+    beforeChars: 1000,
+    afterChars: 100,
+    mode: 'manual',
+  })
+  await s.append({ kind: 'turn/end', turn: 1, reason: 'done' })
+  const t = db.turns(s.id)[0]!
+  assert.equal((t.segments ?? []).filter((seg) => seg.kind === 'notice').length, 0)
+  assert.match(t.finalText, /已完成上下文压缩/)
+  db.close()
+})
+
 test('ui-timeline: ReadModel 摘要分段与 history-turn 明细分段 ID 完全对齐，且组内保持思考/工具原序', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'pl-ui-tl-'))
   const db = ReadModel.open(dataDir)

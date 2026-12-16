@@ -90,6 +90,13 @@ export type TurnSegment =
       text: string
       files?: Array<{ name: string; path: string; bytes?: number }>
     }
+  /** 轮内系统提示（如「上下文接近窗口上限，已自动压缩早期历史」）：首次发生就落进读模型，回看时能看到 */
+  | {
+      kind: 'notice'
+      id: string
+      step: number
+      text: string
+    }
 
 export interface TurnSummary {
   turn: number
@@ -183,6 +190,9 @@ const summaryOf = (events: SessionEvent[], span: TurnSpan): TurnSummary => {
   let pruneCount = 0
   let pruneBefore = 0
   let pruneAfter = 0
+  // 轮内自动压缩（非手动 /compact）：累计只用于生成一条可见 notice
+  let autoPruneTools = 0
+  let autoPruneChars = 0
 
   // 先索引本轮 tool/result，避免工具调用与结果分离导致计数/状态不对齐
   const resultsById = new Map<string, { name: string; ok: boolean; ms: number }>()
@@ -336,10 +346,35 @@ const summaryOf = (events: SessionEvent[], span: TurnSpan): TurnSummary => {
       p.verifies.push({ round: e.round, label: e.label, ok: e.ok, ms: e.ms })
     } else if (e.kind === 'compaction/summary') {
       compactionSummary = e
+      // 轮内自动压缩（auto / overflow）：落一条 notice 段，回看对话时能看出这一轮压缩过早期历史。
+      // 手动 /compact 轮没有 step/start（steps === 0），由下面的整轮投影显示，不重复。
+      if (e.mode !== 'manual' && steps > 0) {
+        flushProc()
+        const pct = e.beforeChars > 0 ? Math.max(0, Math.round((1 - e.afterChars / e.beforeChars) * 100)) : 0
+        const scope = e.coveredTurns > 0 ? `，覆盖 ${e.coveredTurns} 轮` : ''
+        segments.push({
+          kind: 'notice',
+          id: `n-${segSeq++}`,
+          step: stepNo,
+          text: `${e.mode === 'overflow' ? '上下文超出模型窗口' : '上下文接近窗口上限'}，已自动压缩早期历史（约缩减 ${pct}%${scope}）`,
+        })
+      }
     } else if (e.kind === 'compaction/prune') {
       pruneCount++
       pruneBefore += e.charsBefore
       pruneAfter += e.charsAfter
+      if (steps > 0) {
+        // 连续的 prune 事件合并成一条（一次压缩可能精简好几条大工具输出）
+        autoPruneTools++
+        autoPruneChars += Math.max(0, e.charsBefore - e.charsAfter)
+        const text = `上下文接近窗口上限，已自动精简 ${autoPruneTools} 条大工具输出（释放约 ${autoPruneChars} 字符）`
+        const last = segments[segments.length - 1]
+        if (last && last.kind === 'notice' && last.text.includes('已自动精简')) last.text = text
+        else {
+          flushProc()
+          segments.push({ kind: 'notice', id: `n-${segSeq++}`, step: stepNo, text })
+        }
+      }
     } else if (e.kind === 'turn/end') {
       status = e.reason
       endedAt = e.at
@@ -657,7 +692,14 @@ export class ReadModel {
 
   /** 落盘事件后顺手更新投影：合并到单一 SQLite 事务，减少同步写盘开销 */
   onEvent(session: Session, e: SessionEvent): void {
-    const needSummary = e.kind === 'turn/end' || e.kind === 'user/message' || e.kind === 'turn/start'
+    // compaction/* 也要重算尾轮摘要：轮内自动压缩会投影成 notice 段，压缩完立刻刷新就能看到
+    // （不然要等这一轮 turn/end）
+    const needSummary =
+      e.kind === 'turn/end' ||
+      e.kind === 'user/message' ||
+      e.kind === 'turn/start' ||
+      e.kind === 'compaction/summary' ||
+      e.kind === 'compaction/prune'
     if (!needSummary) {
       this.insertEvent(session.id, e)
       return

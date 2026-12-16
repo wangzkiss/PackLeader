@@ -915,8 +915,17 @@ const applyEvent = (s: State, e: HostEvent): State => {
       const update = (e.update ? (e.update as UpdateState) : s.update)
       return { ...next, update }
     }
-    case 'notice':
-      return toast(next, 'info', String(e.text ?? ''))
+    case 'notice': {
+      const text = String(e.text ?? '')
+      let withLive = next
+      // 「已自动压缩早期历史 / 已自动精简 …」这类提示要留在对话流里：toast 会消失，
+      // 所以顺手记进当前这一轮（读模型落盘前的这一小段也能看到），事后回看也有 notice 段。
+      if (next.live && /自动(?:压缩|精简)|超出模型窗口/.test(text)) {
+        const live = next.live
+        withLive = { ...next, live: { ...live, notices: [...(live.notices ?? []), { text, at: Date.now() }] } }
+      }
+      return toast(withLive, 'info', text)
+    }
     case 'error': {
       const prefix =
         e.session && s.sessionId && String(e.session) !== s.sessionId

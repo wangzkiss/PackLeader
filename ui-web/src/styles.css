@@ -824,6 +824,26 @@ pre,
   font-size: 0.8846rem;
 }
 
+/* 轮内系统提示（自动压缩上下文等）：常驻显示，不折叠，也不抢正文 */
+.turn-notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+  padding: 5px 10px;
+  border: 1px dashed var(--border-2);
+  border-radius: 8px;
+  background: rgba(240, 184, 96, 0.07);
+  color: var(--dim);
+  font-size: 0.8846rem;
+  line-height: 1.5;
+}
+
+.turn-notice-icon {
+  flex: none;
+  color: var(--amber);
+}
+
 /* ---------------- 用户气泡 ---------------- */
 .user-row {
   display: flex;
@@ -6707,6 +6727,14 @@ pre,
 :root[data-theme='light'] .memory-line,
 :root[data-theme='light'] .turn-stage-badge {
   color: #1d4ed8;
+}
+:root[data-theme='light'] .turn-notice {
+  background: rgba(180, 83, 9, 0.07);
+  border-color: rgba(180, 83, 9, 0.3);
+  color: #92400e;
+}
+:root[data-theme='light'] .turn-notice-icon {
+  color: #b45309;
 }
 :root[data-theme='light'] .think-strip-icon,
 :root[data-theme='light'] .think-strip-text {

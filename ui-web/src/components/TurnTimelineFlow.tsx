@@ -291,6 +291,16 @@ export function TurnTimelineFlow({
         if (block.kind === 'interjection') {
           return <InterjectionChip key={block.id} block={block} fileUrls={fileUrls} onPreview={onPreview} />
         }
+        if (block.kind === 'notice') {
+          return (
+            <div key={block.id} className="turn-notice">
+              <span className="turn-notice-icon" aria-hidden>
+                ⟳
+              </span>
+              <span>{block.text}</span>
+            </div>
+          )
+        }
         if (block.isFinal) {
           return (
             <div key={block.id} className="final-conclusion">

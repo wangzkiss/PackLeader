@@ -79,7 +79,15 @@ export interface InterjectionBlock {
   files?: LiveFile[]
 }
 
-export type TimelineBlock = ProcessBlock | TextBlock | InterjectionBlock
+/** 轮内系统提示行（自动压缩上下文等）：不折叠，常驻显示在对话流里 */
+export interface NoticeBlock {
+  kind: 'notice'
+  id: string
+  step: number
+  text: string
+}
+
+export type TimelineBlock = ProcessBlock | TextBlock | InterjectionBlock | NoticeBlock
 
 export interface TurnTimelineModel {
   blocks: TimelineBlock[]
@@ -288,6 +296,12 @@ const createTimelineBuilder = () => {
     })
   }
 
+  const addNotice = (step: number, text: string): void => {
+    if (!text.trim()) return
+    flushProc()
+    blocks.push({ kind: 'notice', id: `n-${seq++}`, step, text })
+  }
+
   const finish = (memories: string[] = []): TurnTimelineModel => {
     flushProc()
     let stageCount = 0
@@ -299,7 +313,7 @@ const createTimelineBuilder = () => {
     return { blocks, memories, stageCount, processCount }
   }
 
-  return { addThought, addTool, addApproval, addVerify, addText, addInterjection, finish, blocks }
+  return { addThought, addTool, addApproval, addVerify, addText, addInterjection, addNotice, finish, blocks }
 }
 
 /** 实时运行轮次 → 统一时间线模型 */
@@ -356,6 +370,12 @@ export function buildLiveTimeline(live: LiveTurn): TurnTimelineModel {
     for (let i = placedVerifyCount; i < live.verifies.length; i++) {
       b.addVerify(lastStepNo, live.verifies[i]!)
     }
+  }
+
+  // 运行中收到的系统提示（如「已自动压缩早期历史」）：常驻显示在对话流末尾
+  if (live.notices?.length) {
+    const lastStepNo = steps[steps.length - 1]?.n ?? Math.max(1, live.step || 1)
+    for (const n of live.notices) b.addNotice(lastStepNo, n.text)
   }
 
   const model = b.finish(live.memories.map((m) => m.text))
@@ -420,12 +440,21 @@ export function buildDetailTimeline(events: RawEvent[]): TurnTimelineModel {
   const seenCallIds = new Set<string>()
   let seenInitialUser = false
   let stepNo = 1
+  let seenStep = false
+  // 轮内自动压缩（与 src/core/readmodel.ts 的 notice 段同一口径：连续 prune 合并成一条）
+  let pruneTools = 0
+  let pruneChars = 0
+  const lastNotice = () => {
+    const last = b.blocks[b.blocks.length - 1]
+    return last && last.kind === 'notice' ? last : null
+  }
   let lastTextRef: { block: TextBlock; hadTools: boolean } | null = null
 
   for (const e of events) {
     switch (e.kind) {
       case 'step/start': {
         stepNo = Number(e.step ?? stepNo + 1)
+        seenStep = true
         break
       }
       case 'user/message': {
@@ -517,6 +546,32 @@ export function buildDetailTimeline(events: RawEvent[]): TurnTimelineModel {
         for (const it of items) if (it.text) memories.push(String(it.text))
         break
       }
+      case 'compaction/summary': {
+        const mode = String(e.mode ?? '')
+        // 手动 /compact 轮没有 step/start，那轮由读模型的整段文本展示，这里不重复出提示
+        if (mode !== 'manual' && seenStep) {
+          const before = Number(e.beforeChars ?? 0)
+          const after = Number(e.afterChars ?? 0)
+          const pct = before > 0 ? Math.max(0, Math.round((1 - after / before) * 100)) : 0
+          const turns = Number(e.coveredTurns ?? 0)
+          b.addNotice(
+            stepNo,
+            `${mode === 'overflow' ? '上下文超出模型窗口' : '上下文接近窗口上限'}，已自动压缩早期历史（约缩减 ${pct}%${turns > 0 ? `，覆盖 ${turns} 轮` : ''}）`,
+          )
+        }
+        break
+      }
+      case 'compaction/prune': {
+        if (seenStep) {
+          pruneTools++
+          pruneChars += Math.max(0, Number(e.charsBefore ?? 0) - Number(e.charsAfter ?? 0))
+          const text = `上下文接近窗口上限，已自动精简 ${pruneTools} 条大工具输出（释放约 ${pruneChars} 字符）`
+          const prev = lastNotice()
+          if (prev && prev.text.includes('已自动精简')) prev.text = text
+          else b.addNotice(stepNo, text)
+        }
+        break
+      }
       default:
         break
     }
@@ -572,6 +627,9 @@ export function buildSummaryTimeline(t: SessionTurn): TurnTimelineModel {
           text: seg.text,
           files: seg.files,
         }
+      }
+      if (seg.kind === 'notice') {
+        return { kind: 'notice', id: seg.id, step: seg.step, text: seg.text }
       }
       return {
         kind: 'text',

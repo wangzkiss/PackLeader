@@ -89,6 +89,13 @@ export type TurnSegment =
       text: string
       files?: LiveFile[]
     }
+  /** 轮内系统提示（自动压缩上下文等）：常驻显示在对话流里，回看也能看出发生过 */
+  | {
+      kind: 'notice'
+      id: string
+      step: number
+      text: string
+    }
 
 export interface SessionTurn {
   turn: number
@@ -173,6 +180,8 @@ export interface LiveTurn {
   tools: ToolRow[]
   steps: LiveStep[]
   verifies: VerifyItem[]
+  /** 运行中收到的系统提示（如自动压缩上下文），落进这一轮里显示 */
+  notices?: Array<{ text: string; at: number }>
   memories: MemoryItem[]
   todo: TodoItem[]
   status: 'running' | 'done' | 'error' | 'cancelled' | 'max-steps'

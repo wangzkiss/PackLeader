@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from 'react'
-import { buildDetailTimeline, buildSummaryTimeline, type TextBlock } from '../timeline'
+import { buildDetailTimeline, buildSummaryTimeline, type NoticeBlock, type TextBlock } from '../timeline'
 import type { RawEvent, SessionTurn, TodoItem } from '../types'
 import { Markdown } from './Markdown'
 import { TodoCard } from './TodoCard'
@@ -61,7 +61,7 @@ function TurnCardView({
     () => (events ? buildDetailTimeline(events) : buildSummaryTimeline(t)),
     [events, t],
   )
-  const { finalBlock, traceBlocks } = useMemo(() => {
+  const { finalBlock, traceBlocks, notices } = useMemo(() => {
     let pickedFinal: TextBlock | null = null
     for (let i = model.blocks.length - 1; i >= 0; i--) {
       const b = model.blocks[i]!
@@ -70,8 +70,10 @@ function TurnCardView({
         break
       }
     }
-    const trace = pickedFinal ? model.blocks.filter((b) => b !== pickedFinal) : model.blocks
-    return { finalBlock: pickedFinal, traceBlocks: trace }
+    // 系统提示（如「已自动压缩早期历史」）常驻显示，不藏进过程折叠里
+    const systemNotices = model.blocks.filter((b): b is NoticeBlock => b.kind === 'notice')
+    const trace = model.blocks.filter((b) => b !== pickedFinal && b.kind !== 'notice')
+    return { finalBlock: pickedFinal, traceBlocks: trace, notices: systemNotices }
   }, [model.blocks])
 
   let totalMs = 0
@@ -145,6 +147,15 @@ function TurnCardView({
           </span>
         </button>
       </div>
+
+      {notices.map((n) => (
+        <div key={n.id} className="turn-notice">
+          <span className="turn-notice-icon" aria-hidden>
+            ⟳
+          </span>
+          <span>{n.text}</span>
+        </div>
+      ))}
 
       {open && hasTrace && (
         <div className="turn-process">

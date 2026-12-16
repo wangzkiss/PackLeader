@@ -269,11 +269,21 @@ async function main(): Promise<void> {
     send({ type: 'notice', text: line })
   }
   /** subagent：只读临时子会话跑一轮，只回结论，跑完清理后台作业与临时会话目录 */
-  const runSubagent: import('./tools/subagent.ts').SubagentRunner = async ({ prompt, label, maxSteps, signal }) => {
+  const runSubagent: import('./tools/subagent.ts').SubagentRunner = async ({ prompt, label, maxSteps, signal, sessionId }) => {
     const t0 = Date.now()
     let sub: Session | null = null
     try {
-      sub = await Session.create(opts.dataDir, meta())
+      // 子会话要沿用发起调用的那个会话生效的供应商/模型/思考等级：
+      // 以前用全局 meta() 建子会话，既没 providerId、model 也是全局单例的值，
+      // sessionLlmConfig 只能按模型名去猜供应商，猜错就是整轮 400（2026-12-16 四个子代理 4/4 秒失败）。
+      const parent = sessionId && sessionId !== session.id ? await Session.open(opts.dataDir, sessionId).catch(() => session) : session
+      const parentEff = sessionLlmConfig(parent)
+      sub = await Session.create(opts.dataDir, { ...meta(), model: parentEff.model, baseURL: parentEff.baseURL })
+      sub.meta = await Session.setMeta(opts.dataDir, sub.id, {
+        providerId: parentEff.providerId,
+        model: parentEff.model,
+        reasoning: parentEff.reasoning,
+      })
       const subRoot = rootOf(sub)
       // 强制 read-only：subagent 本身权限为 read（不弹审批），绝不能借 noApproval 绕过 guarded 审批去写文件/跑 shell
       const subAgent = await buildAgent(sub, {
@@ -344,6 +354,12 @@ async function main(): Promise<void> {
     const now = Date.now()
     const lag = now - lagPrev - 100
     lagPrev = now
+    // 定时器一次迟到 10 秒以上不可能是同步代码阻塞，是机器休眠/挂起后补跑（日志里出现过 1,404,707ms 的一条，
+    // 把「主线程最长迟到」整个带偏）。单独记 suspend，不计入 loop-lag。
+    if (lag >= 10_000) {
+      perf.point('suspend', { gap_ms: Math.round(lag) })
+      return
+    }
     if (lag >= 100) perf.point('loop-lag', { lag_ms: Math.round(lag), busy: lagState.busy })
   }, 100)
   lagTimer.unref?.()
@@ -643,6 +659,16 @@ async function main(): Promise<void> {
         emit({ type: 'assistant-end', text })
       },
       onUsage: (usage) => {
+        // 每次模型调用的耗时单独记一笔：turn 的 first_ms 只反映首字节，长会话里
+        // 第 10 步卡 40s 还是在等模型，性能日志里以前看不出来。
+        if (usage.ms && usage.ms > 0) {
+          perf.span('llm', usage.ms, {
+            model: usage.model,
+            prompt: usage.prompt,
+            completion: usage.completion,
+            cache_read: usage.cacheRead,
+          })
+        }
         // 顺带把本会话累计用量一起推给界面：底栏的「缓存命中率」按累计口径算
         // （和平台账单一致），只靠 turn-end 的 usage 事件会等到这一轮结束才刷新
         const agg = sessionUsage(run.session)

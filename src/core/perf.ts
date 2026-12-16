@@ -39,6 +39,9 @@ export interface PerfRecord {
 /** 单文件封顶 20MB、保留 7 天；超了删整个文件（一天的明细，删掉比写爆磁盘好） */
 export const PERF_MAX_BYTES = 20 * 1024 * 1024
 export const PERF_KEEP_DAYS = 7
+/** 工具调用日志（审计用的细节）保留得比性能日志久：30 天、单文件 50MB */
+export const TOOL_LOG_KEEP_DAYS = 30
+export const TOOL_LOG_MAX_BYTES = 50 * 1024 * 1024
 /** 空闲且无显著变化时的资源心跳间隔（毫秒，默认 5 分钟） */
 export const IDLE_RES_INTERVAL_MS = 300_000
 /** 忙碌但处于等 I/O 静默期（CPU<0.5 且内存波动 <5MB）的心跳间隔（毫秒，默认 15 秒） */
@@ -78,6 +81,8 @@ export function shouldEmitResSample(
 }
 
 const FILE_RE = /^(launcher|ui|desk|host|node)-\d{8}\.jsonl$/
+/** 工具调用日志：本地日期 YYYYMMDD；老文件是 UTC 日期 YYYY-MM-DD，一并认下好清理 */
+const TOOL_LOG_RE = /^tool-calls-(\d{8}|\d{4}-\d{2}-\d{2})\.jsonl$/
 
 /** 20261127 这种按天分文件用的日期戳（本机时区） */
 export function dayStamp(d: Date = new Date()): string {
@@ -132,7 +137,11 @@ export function parsePerfLine(line: string): PerfRecord | null {
   }
 }
 
-/** 清理过期/超大的 perf 文件（含 logs/ 与 logs/perf/ 子目录），返回删掉的相对文件名 */
+/**
+ * 清理过期/超大的日志文件（含 logs/ 与 logs/perf/ 子目录），返回删掉的相对文件名。
+ * 性能日志 7 天 / 20MB，工具调用日志（tool-calls-*.jsonl，审计细节）30 天 / 50MB —— 以前
+ * 只有性能日志被清理，tool-calls 只增不减（一天 370KB）。
+ */
 export async function prunePerfDir(dir: string, now: number = Date.now()): Promise<string[]> {
   const removed: string[] = []
   const scan = async (targetDir: string, prefix: string): Promise<void> => {
@@ -143,14 +152,17 @@ export async function prunePerfDir(dir: string, now: number = Date.now()): Promi
       return
     }
     for (const n of names) {
-      if (!FILE_RE.test(n)) continue
+      const isTool = TOOL_LOG_RE.test(n)
+      if (!isTool && !FILE_RE.test(n)) continue
       const full = join(targetDir, n)
       let old = false
       let big = false
       try {
         const st = await stat(full)
-        old = now - st.mtimeMs > PERF_KEEP_DAYS * 86_400_000
-        big = st.size > PERF_MAX_BYTES
+        const keepDays = isTool ? TOOL_LOG_KEEP_DAYS : PERF_KEEP_DAYS
+        const maxBytes = isTool ? TOOL_LOG_MAX_BYTES : PERF_MAX_BYTES
+        old = now - st.mtimeMs > keepDays * 86_400_000
+        big = st.size > maxBytes
       } catch {
         continue
       }

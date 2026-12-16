@@ -32,7 +32,7 @@ class HostProc {
       // PL_PERF=off：测试起的 host 不要往用户真实的 perf 目录里写日志
       // extraEnv 用来把跑测试那台机器上的 PL_API_KEY / OPENAI_API_KEY 之类清成空串，
       // 否则「不传 --api-key」的测试会悄悄吃到开发机的环境变量
-      env: { ...process.env, NO_COLOR: '1', PL_PERF: 'off', ...extraEnv },
+      env: { ...process.env, NO_COLOR: '1', PL_PERF: 'off', PL_LOGS: join(tmpdir(), 'pl-test-logs-' + process.pid), ...extraEnv },
       windowsHide: true,
     })
     this.child.stdout.on('data', (b: Buffer) => {

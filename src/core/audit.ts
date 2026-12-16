@@ -9,6 +9,7 @@ import { mkdir, readdir, readFile } from 'node:fs/promises'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { dayStamp, prunePerfDir } from './perf.ts'
 import { redact } from './redact.ts'
 import { buildUsageReport, type RawLlmCallRecord, type UsageRange, type UsageReport } from './usage.ts'
 
@@ -113,6 +114,8 @@ export class Audit {
     } catch {
       /* 建不了目录不影响主链路 */
     }
+    // 顺手清一遍过期日志：perf=off 时 PerfLog 不会起来，tool-calls 也得有人管（30 天 / 50MB）
+    void prunePerfDir(logsDir).catch(() => undefined)
     try {
       await mkdir(dirname(path), { recursive: true })
       const db = new DatabaseSync(path)
@@ -273,13 +276,16 @@ export class Audit {
   }
 
   /**
-   * 追加一行到 <logsDir>/tool-calls-YYYY-MM-DD.jsonl。
+   * 追加一行到 <logsDir>/tool-calls-YYYYMMDD.jsonl（本地日期，和 perf 日志同一口径）。
    * 给人和脚本直接读：sqlite 适合聚合，这里适合“一眼看这一轮模型都干了什么、为什么失败”。
    * 写不进去就算了，绝不影响主链路。
    */
   private writeToolLog(r: ToolCallRow): void {
     try {
-      const day = new Date(r.finishedAt || Date.now()).toISOString().slice(0, 10)
+      // 日期用本机时区（YYYYMMDD），与 perf 日志（host-YYYYMMDD.jsonl）一致：
+      // 以前这里用 toISOString 取 UTC 日期，零点后前 8 小时的工具调用会落到前一天那份文件里，
+      // 和 perf 日志对齐时得跨两个文件拼。
+      const day = dayStamp(new Date(r.finishedAt || Date.now()))
       if (day !== this.toolLogDay) {
         this.toolLogDay = day
         this.toolLogFile = join(this.logsDir, `tool-calls-${day}.jsonl`)
@@ -300,7 +306,8 @@ export class Audit {
           out: r.outBytes,
           truncated: Boolean(r.truncated),
           error: r.error ? redact(r.error) : null,
-          args: clip(redact(r.argsJson), 600),
+          // 1200 字符：edit 的 old/new 常常连着路径和几行正文，600 会把真正的改动截掉
+          args: clip(redact(r.argsJson), 1200),
         })}\n`,
         'utf8',
       )

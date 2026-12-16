@@ -237,6 +237,33 @@ test('perfreport: 报告里打印启动、卡顿、一轮、建议几块', () =>
   assert.match(text, /^建议$/m)
 })
 
+test('perfreport: host 的 llm span 进「模型调用」统计（次数/平均/最慢）', () => {
+  const views = analyze([
+    { run: 'r-llm', ts: 1000, type: 'span', name: 'llm', dur_ms: 1200, model: 'm' },
+    { run: 'r-llm', ts: 2000, type: 'span', name: 'llm', dur_ms: 4200, model: 'm' },
+  ])
+  assert.equal(views[0]!.llmCalls, 2)
+  assert.equal(views[0]!.llmMaxMs, 4200)
+  const text = renderPerfReport(views).join('\n')
+  assert.match(text, /模型 2 次调用，平均 2\.70s，最慢 4\.20s/)
+})
+
+test('perf: prunePerfDir 也清理过旧的 tool-calls 日志（30 天），7 天内的保留', async () => {
+  // tool-calls 以前只增不减（也没有任何清理策略）；现在跟 perf 日志一起在 Audit.open / PerfLog 启动时清，
+  // 但保留期更长（30 天 / 50MB），别把审计要看的上周明细删了。
+  const dir = await tmp()
+  const oldTool = join(dir, 'tool-calls-20200101.jsonl')
+  const oldToolUtc = join(dir, 'tool-calls-2020-01-01.jsonl') // 老 UTC 命名的也认
+  const recent = join(dir, `tool-calls-${dayStamp()}.jsonl`)
+  for (const f of [oldTool, oldToolUtc, recent]) await writeFile(f, '{}\n')
+  await utimes(oldTool, new Date('2020-01-01T00:00:00Z'), new Date('2020-01-01T00:00:00Z'))
+  await utimes(oldToolUtc, new Date('2020-01-01T00:00:00Z'), new Date('2020-01-01T00:00:00Z'))
+
+  const removed = await prunePerfDir(dir, Date.now())
+  assert.deepEqual(removed.sort(), ['tool-calls-2020-01-01.jsonl', 'tool-calls-20200101.jsonl'])
+  assert.equal(await exists(recent), true, '当天的 tool-calls 不能删')
+})
+
 test('perfreport: 支持 WebView2 新壳的 desk 日志与启动分段', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pl-perf-desk-'))
   const today = new Date().toISOString().slice(0, 10).replace(/-/g, '')

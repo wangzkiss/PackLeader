@@ -14,6 +14,8 @@ export interface SubagentRequest {
   maxSteps?: number
   /** 取消信号（父会话被中止时连带取消子会话） */
   signal?: AbortSignal
+  /** 发起调用的会话 id：子代理要沿用这个会话的供应商/模型，多会话并发下不能靠「当前会话」猜 */
+  sessionId?: string
 }
 
 export interface SubagentResult {
@@ -62,7 +64,7 @@ export function createSubagentTool(run: SubagentRunner): Tool {
       const maxSteps = Math.max(1, Math.min(40, Number(args.max_steps) || 12))
       return depthStore.run(curDepth + 1, async () => {
         try {
-          const r = await run({ prompt, label, maxSteps, signal: ctx.signal })
+          const r = await run({ prompt, label, maxSteps, signal: ctx.signal, sessionId: ctx.sessionId })
           const head = `[subagent ${label}] ${r.ok ? '完成' : '失败'}${r.steps != null ? ` ${r.steps} 步` : ''}${r.ms != null ? ` ${(r.ms / 1000).toFixed(1)}s` : ''}`
           const body = (r.text || '').trim() || (r.error ? `[错误] ${r.error}` : '（子代理没有给出结论）')
           return { content: `${head}\n\n${body}`, exitCode: r.ok ? 0 : 1 }

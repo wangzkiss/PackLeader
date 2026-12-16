@@ -20,6 +20,11 @@ const isWin = process.platform === 'win32'
 const FAIL_HINT_RE =
   /(?:^|\n)\s*(?:fatal:|error:|remote:[ \t]*(?:error|fatal)|!\s*\[rejected\]|Permission denied|Authentication failed|Could not read from remote)/i
 
+const FAKE_FAILURE_HINT =
+  '[提示] 上面的非 0 退出码不是命令真的失败：Windows PowerShell 把原生命令（git / ssh 等）写到 stderr 的' +
+  '正常进度/提示当成了错误记录（NativeCommandError / RemoteException），命令实际已执行成功，已按成功处理。' +
+  '先看实际效果（分支推上去没、文件变没变、输出里的结果）再决定下一步，别重跑同一条命令。'
+
 // 原生命令（git / curl 等）写到 stderr 的正常进度与提示行——只有这些行时，非 0 退出码多半是 PowerShell 的锅
 const BENIGN_LINE_RES: RegExp[] = [
   /^\s*$/,
@@ -31,7 +36,15 @@ const BENIGN_LINE_RES: RegExp[] = [
   /^\s*(?:Counting|Compressing|Writing|Receiving|Resolving|Enumerating|Delta|Unpacking|Checking)\b/i,
   /^\s*Total\s+\d+/i,
   /^\s*hint:/i,
+  /^\s*Warning:\s*Permanently added\b/i, // ssh 首次连主机的 known_hosts 提示
 ]
+
+/**
+ * PowerShell 给原生命令 stderr 套的报错壳子：英文（At line:1 char:1）与中文（所在位置 行:1 字符: 141）
+ * 两种形态都要认——只认英文的话中文 Windows 上 git push 的假失败全都认不出来。
+ */
+const PS_WRAP_RE =
+  /^\s*(?:At (?:line|char|position)\s*[:：]|At [\w.]+:|所在位置|行\s*[:：]|字符\s*[:：]|\+|~+\s*$|\s*CategoryInfo\b|\s*FullyQualifiedErrorId\b|Exception\b)/i
 
 /**
  * stderr 是不是「只有外部工具的良性进度/提示行」——例如 git push 的 remote: / To ... / 分支更新行。
@@ -41,16 +54,34 @@ export function looksLikeProgressOnlyStderr(stderr: string): boolean {
   const s = stderr.trim()
   if (!s) return false
   if (FAIL_HINT_RE.test(s)) return false
-  // PowerShell 给原生命令 stderr 套的报错壳子（At line / + ... / CategoryInfo / FullyQualifiedErrorId 等）
-  const PS_WRAP_RE = /^\s*(?:At (?:line|char|position):|At [\w.]+:|\+|\s*CategoryInfo\b|\s*FullyQualifiedErrorId\b|Exception\b)/i
   let matched = 0
   for (const line of s.split(/\r?\n/)) {
     if (!line.trim()) continue
     if (PS_WRAP_RE.test(line)) continue
-    if (BENIGN_LINE_RES.some((re) => re.test(line))) matched++
-    else return false
+    if (BENIGN_LINE_RES.some((re) => re.test(line))) {
+      matched++
+      continue
+    }
+    // PowerShell 给原生命令写的行会加「命令名 : 」前缀（"git : To ssh://..."），剥掉后再认一次
+    const stripped = line.replace(/^\S+\s+:\s+/, '')
+    if (stripped !== line && BENIGN_LINE_RES.some((re) => re.test(stripped))) {
+      matched++
+      continue
+    }
+    return false
   }
   return matched > 0
+}
+
+/**
+ * 这次非 0 退出码是不是 PowerShell 把 stderr 当错误记的「假失败」。
+ * 先看有没有真错误字样（rejected / fatal: / error: …）——有就绝不能算成功，
+ * 否则会把 git push 被拒这种真失败也归成 ok。
+ */
+export function looksLikeFalseFailure(stderr: string, exitCode: number): boolean {
+  if (exitCode === 0) return false
+  if (FAIL_HINT_RE.test(stderr)) return false
+  return /NativeCommandError|RemoteException/i.test(stderr) || looksLikeProgressOnlyStderr(stderr)
 }
 
 // 控制台输出统一成 UTF-8：中文 Windows 上 PowerShell 5.1 默认按 GBK 往管道里写，
@@ -270,8 +301,11 @@ export function createShellTools(opts: {
     description: isWin
       ? `执行一条 ${shell.label} 命令（一次性，不保留状态）。工作目录是 workspace 根。${legacyHint}${utf8Hint}` +
         '复杂脚本、带中文或引号的命令，先 write 到临时文件再用 -File 执行，比在命令行里拼更稳。' +
+        '预计要跑几十秒以上的命令（全套测试、构建、下载、长时间等待）直接 background=true 起后台作业，' +
+        '再用 job_output 取结果，不要同步干等。' +
         '要等进程/端口/窗口/文件出现，用 waitfor，别在命令里 sleep。'
       : `执行一条 ${shell.label} 命令（一次性，不保留状态）。工作目录是 workspace 根。${utf8Hint}` +
+        '预计要跑很久的命令直接 background=true 起后台作业，用 job_output 取结果。' +
         '要等端口/文件出现，用 waitfor，别在命令里 sleep。',
     parameters: {
       type: 'object',
@@ -369,19 +403,15 @@ export function createShellTools(opts: {
         const parts2: string[] = []
         if (out) parts2.push(out)
         parts2.push(`[exit code: ${exitCode}]`)
-        // PowerShell 假失败提示（与原 runShell 分支同口径）
-        if (exitCode !== 0 && /NativeCommandError|RemoteException/.test(stderr)) {
-          parts2.push(
-            '[提示] 这是 Windows PowerShell 把原生命令写到 stderr 的进度信息当成错误记录的常见现象，' +
-              '命令很可能已经成功。先看实际效果（文件变没变、输出里的结果）再决定要不要重跑。',
-          )
-        } else if (exitCode !== 0 && looksLikeProgressOnlyStderr(stderr)) {
-          parts2.push(
-            '[提示] stderr 里只有外部工具的正常进度/提示输出（如 git 的 remote: / To ... / x..y branch -> branch），' +
-              '说明命令实际已执行成功；非 0 退出码是 PowerShell 处理 stderr 的副作用。不要重跑。',
-          )
+        // PowerShell 假失败（与原 runShell 分支同口径）：真的假失败就把退出码归 0，
+        // 否则审计里还是记成 failed、模型看到非 0 又去重跑同一条命令。
+        const fake = looksLikeFalseFailure(stderr, exitCode ?? 0)
+        if (fake) parts2.push(FAKE_FAILURE_HINT)
+        return {
+          content: parts2.join('\n'),
+          exitCode: fake ? 0 : (exitCode ?? 0),
+          meta: { ms: elapsedMs, ...(fake ? { fakeExit: exitCode ?? 1 } : {}) },
         }
-        return { content: parts2.join('\n'), exitCode: exitCode ?? 0, meta: { ms: elapsedMs } }
       }
       const r = await runShell(command, {
         cwd: opts.cwd,
@@ -400,20 +430,15 @@ export function createShellTools(opts: {
       }
       parts.push(`[exit code: ${r.exitCode}]`)
       // PowerShell 5.1 会把原生命令（git / curl / 进度条类）写到 stderr 的信息当 NativeCommandError，
-      // 退出码跟着变非 0，命令其实已成功。这里说一句，免得模型当成失败去重跑。
-      // 两种形态：① stderr 带 NativeCommandError/RemoteException；② stderr 只有 git 的 remote:/To/-> 进度行。
-      if (r.exitCode !== 0 && /NativeCommandError|RemoteException/.test(r.stderr)) {
-        parts.push(
-          '[提示] 这是 Windows PowerShell 把原生命令写到 stderr 的进度信息当成错误记录的常见现象，' +
-            '命令很可能已经成功。先看实际效果（文件变没变、输出里的结果）再决定要不要重跑。',
-        )
-      } else if (r.exitCode !== 0 && looksLikeProgressOnlyStderr(r.stderr)) {
-        parts.push(
-          '[提示] stderr 里只有外部工具的正常进度/提示输出（如 git 的 remote: / To ... / x..y branch -> branch），' +
-            '说明命令实际已执行成功；非 0 退出码是 PowerShell 处理 stderr 的副作用。不要重跑。',
-        )
+      // 退出码跟着变非 0，命令其实已成功。这里说一句并把退出码归 0，免得模型当成失败去重跑、
+      // 审计里也把它记成一次失败（日志里 3 次 git push 成功全是这种假失败）。
+      const fake = looksLikeFalseFailure(r.stderr, r.exitCode)
+      if (fake) parts.push(FAKE_FAILURE_HINT)
+      return {
+        content: parts.join('\n'),
+        exitCode: fake ? 0 : r.exitCode,
+        meta: { ms: r.ms, ...(fake ? { fakeExit: r.exitCode } : {}) },
       }
-      return { content: parts.join('\n'), exitCode: r.exitCode, meta: { ms: r.ms } }
     },
   }
   return [tool]

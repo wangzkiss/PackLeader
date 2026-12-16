@@ -395,6 +395,22 @@ export function createFsTools(root: string): Tool[] {
       while (i < a.length && i < b.length && a[i] === b[i]) i++
       return i
     }
+    // 最长公共子串长度：首字符就对不上时（old 前面多了 + / - 标记、引号不同）用它找最像的一行
+    const commonSubstr = (a: string, b: string) => {
+      let best = 0
+      let prev = new Array<number>(b.length + 1).fill(0)
+      for (let i = 1; i <= a.length; i++) {
+        const cur = new Array<number>(b.length + 1).fill(0)
+        for (let j = 1; j <= b.length; j++) {
+          if (a[i - 1] === b[j - 1]) {
+            cur[j] = (prev[j - 1] ?? 0) + 1
+            if ((cur[j] ?? 0) > best) best = cur[j] ?? 0
+          }
+        }
+        prev = cur
+      }
+      return best
+    }
     const want = oldText.replace(/\r\n/g, '\n').split('\n').map(tail)
     const hits: number[] = []
     for (let i = 0; i + want.length <= lines.length; i++) {
@@ -423,21 +439,38 @@ export function createFsTools(root: string): Tool[] {
               `文件里是 ${JSON.stringify(clip(tail(lines[at + j] ?? '')))}，old 里是 ${JSON.stringify(clip(want[j] ?? ''))}`
             : `；第 ${at + 1} 行开头一样，但文件到第 ${lines.length} 行就结束了，old 还有 ${want.length - j} 行`
       } else {
-        // 连第一行都不在：找公共前缀最长的那一行，说清从第几列开始岔开
+        // 连第一行都不在：找最像的那一行，说清从第几列开始岔开，并把文件里那一行整行贴出来
+        // （只给「列上不同」模型常常照旧抄错、把同样的 old 再发一遍；整行原文可以直接照着改）
+        const probe = first.trimStart()
         let best = -1
         let bestLen = 0
         for (let i = 0; i < lines.length; i++) {
-          const n = commonPrefix(tail(lines[i] ?? ''), first)
+          // 缩进不参与比较：old 少了/多了两个空格不该让最接近的一行都找不出来
+          const n = commonPrefix(tail(lines[i] ?? '').trimStart(), probe)
           if (n > bestLen) {
             bestLen = n
             best = i
           }
         }
+        if (best < 0 && probe.length >= 4) {
+          // 连首字符都对不上（old 前面多了 + / - 标记、引号不同）：退到最长公共子串再找最像的一行
+          let bestSub = 3
+          for (let i = 0; i < lines.length; i++) {
+            const cand = tail(lines[i] ?? '').trimStart()
+            const n = commonSubstr(cand, probe)
+            if (n > bestSub) {
+              bestSub = n
+              best = i
+              bestLen = commonPrefix(cand, probe)
+            }
+          }
+        }
         if (best >= 0) {
-          const line = tail(lines[best] ?? '')
+          const line = tail(lines[best] ?? '').trimStart()
           hint =
             `；最接近的是第 ${best + 1} 行，从第 ${bestLen + 1} 列开始不一样：` +
-            `文件里是 ${JSON.stringify(clip(line.slice(bestLen)))}，old 里是 ${JSON.stringify(clip(first.slice(bestLen)))}`
+            `文件里是 ${JSON.stringify(clip(line.slice(bestLen)))}（整行是 ${JSON.stringify(clip(line))}），` +
+            `old 里是 ${JSON.stringify(clip(probe.slice(bestLen)))}`
         }
       }
       return {

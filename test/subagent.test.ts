@@ -2,12 +2,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createSubagentTool, SUBAGENT_MAX_DEPTH } from '../src/tools/subagent.ts'
 
-const ctx = { root: process.cwd(), spillDir: '', maxOutputBytes: 1 << 20 } as never
+const ctx = { root: process.cwd(), spillDir: '', maxOutputBytes: 1 << 20, sessionId: 's-parent' } as never
 
 test('subagent: 透传 prompt/label/maxSteps，正文带头部与结论', async () => {
-  const seen: { prompt: string; label?: string; maxSteps?: number }[] = []
+  const seen: { prompt: string; label?: string; maxSteps?: number; sessionId?: string }[] = []
   const tool = createSubagentTool(async (req) => {
-    seen.push({ prompt: req.prompt, label: req.label, maxSteps: req.maxSteps })
+    seen.push({ prompt: req.prompt, label: req.label, maxSteps: req.maxSteps, sessionId: req.sessionId })
     return { ok: true, text: '最终结论', steps: 3, ms: 1500 }
   })
   const r = await tool.run(ctx, { prompt: '查一下 X', label: '调研', max_steps: 5 })
@@ -16,6 +16,8 @@ test('subagent: 透传 prompt/label/maxSteps，正文带头部与结论', async 
   assert.equal(seen[0]!.prompt, '查一下 X')
   assert.equal(seen[0]!.label, '调研')
   assert.equal(seen[0]!.maxSteps, 5)
+  // 子会话要沿用父会话的供应商/模型：多会话并发时得知道是谁发起的
+  assert.equal(seen[0]!.sessionId, 's-parent')
   assert.match(r.content, /\[subagent 调研\] 完成 3 步 1\.5s/)
   assert.match(r.content, /最终结论/)
 })

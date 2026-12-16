@@ -48,7 +48,7 @@ test('host: 一个对话切换模型与思考等级只对本对话生效，不�
   const child = spawn(
     process.execPath,
     ['--disable-warning=ExperimentalWarning', join(process.cwd(), 'src', 'host.ts'), '--cwd', dir, '--data-dir', dir],
-    { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, PL_PERF: 'off' } },
+    { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, PL_PERF: 'off', PL_LOGS: join(tmpdir(), 'pl-test-logs-' + process.pid) } },
   )
 
   const events: Array<Record<string, unknown>> = []

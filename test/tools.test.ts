@@ -186,6 +186,29 @@ test('fs.edit 不命中时指出第一处不一致的列（首行也不对就找
   )
 })
 
+test('fs.edit 不命中时连缩进不同/首字符不同的行也能找到并贴出整行原文', async () => {
+  const { ctx, tools } = await ws()
+  const edit = tools.get('edit')!
+  // old 的首字符是空格（文件里没缩进）：以前 trim 前比较会把这一行漏掉
+  await assert.rejects(
+    () => edit.run(ctx, { path: 'src/a.ts', old: '  export const a = 1', new: 'x' }),
+    (e: Error) => {
+      assert.match(e.message, /最接近的是第 1 行/)
+      assert.match(e.message, /整行是 "export const a = 1"/)
+      return true
+    },
+  )
+  // old 开头多了个前缀：按「包含开头一段」能找到 / TODO: fix 那一行
+  await assert.rejects(
+    () => edit.run(ctx, { path: 'src/a.ts', old: '+ // TODO: fix', new: 'x' }),
+    (e: Error) => {
+      assert.match(e.message, /最接近的是第 2 行/)
+      assert.match(e.message, /整行是 "\/\/ TODO: fix"/)
+      return true
+    },
+  )
+})
+
 test('fs.edit 多命中时列出每个命中的行号', async () => {
   const { ctx, tools } = await ws()
   const edit = tools.get('edit')!

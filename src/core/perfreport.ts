@@ -58,6 +58,10 @@ export interface PerfRunView {
   /** 最慢的几条事件（同一类型只留最慢的一条） */
   slowEvents: Array<{ name: string; ms: number }>
   turns: Array<{ firstMs: number; totalMs: number; reason: string }>
+  /** 每次模型调用的耗时（host 的 llm span），用来区分「等模型」和「等工具/渲染」 */
+  llmCalls: number
+  llmMaxMs: number
+  llmTotalMs: number
   slowTools: Array<{ tool: string; ms: number; ok: boolean }>
   loopLagMax: number
   loopLagCount: number
@@ -166,6 +170,9 @@ function viewOf(run: string, recs: PerfRecord[]): PerfRunView {
     eventCount: 0,
     slowEvents: [],
     turns: [],
+    llmCalls: 0,
+    llmMaxMs: 0,
+    llmTotalMs: 0,
     slowTools: [],
     loopLagMax: 0,
     loopLagCount: 0,
@@ -206,6 +213,10 @@ function viewOf(run: string, recs: PerfRecord[]): PerfRunView {
         v.turns.push({ firstMs: num(r.first_ms), totalMs: dur, reason: String(r.reason ?? '') })
       } else if (name === 'slow-tool') {
         v.slowTools.push({ tool: String(r.tool ?? ''), ms: dur, ok: r.ok !== false })
+      } else if (name === 'llm') {
+        v.llmCalls++
+        v.llmTotalMs += dur
+        if (dur > v.llmMaxMs) v.llmMaxMs = dur
       }
     }
     if (type === 'stall') {
@@ -366,6 +377,11 @@ export function renderPerfReport(
     if (v.turns.length) {
       const firsts = v.turns.map((t) => ms(t.firstMs)).join(' / ')
       lines.push(`        一轮 ${v.turns.length} 次，首字 ${firsts}`)
+    }
+    if (v.llmCalls) {
+      lines.push(
+        `        模型 ${v.llmCalls} 次调用，平均 ${ms(v.llmTotalMs / v.llmCalls)}，最慢 ${ms(v.llmMaxMs)}（含等待，不算界面卡）`,
+      )
     }
     if (v.slowTools.length) {
       const t = v.slowTools.slice().sort((a, b) => b.ms - a.ms)[0]!

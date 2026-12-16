@@ -16,7 +16,7 @@ function runCli(
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', CLI, ...args], {
       // PL_PERF=off：测试起的 cli 不要往用户真实的 perf 目录里写日志
-      env: { ...process.env, NO_COLOR: '1', PL_PERF: 'off', ...env },
+      env: { ...process.env, NO_COLOR: '1', PL_PERF: 'off', PL_LOGS: join(tmpdir(), 'pl-test-logs-' + process.pid), ...env },
       windowsHide: true,
     })
     let out = ''

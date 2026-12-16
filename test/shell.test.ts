@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createShellTools, looksLikeProgressOnlyStderr, resolveShell, runShell } from '../src/tools/shell.ts'
+import { createShellTools, looksLikeFalseFailure, looksLikeProgressOnlyStderr, resolveShell, runShell } from '../src/tools/shell.ts'
 
 const isWin = process.platform === 'win32'
 
@@ -106,4 +106,33 @@ test('shell: stderr 只有 git 进度行时判为良性（假失败），有真�
   // 无关普通输出不是进度行
   assert.equal(looksLikeProgressOnlyStderr('some random failure\n'), false)
   assert.equal(looksLikeProgressOnlyStderr(''), false)
+})
+
+// 2026-12-16 日志里 3 次 git push 成功却被记成 failed：中文 Windows 上 PowerShell 的报错壳子是
+// 「所在位置 行:1 字符: 141」「+ …」「~~~」，而且首行带「git : To ssh://…」前缀——以前只认英文壳和裸 To 行。
+test('shell: 中文 PowerShell 壳的 git push 假失败也认得出来，真失败不当良性', () => {
+  const zhWrap = [
+    'git : To ssh://ssh.github.com:443/wangzkiss/PackLeader.git',
+    '所在位置 行:1 字符: 141',
+    '+ ... PackLeader; git -c core.sshCommand="ssh -F C:/Users/x/AppData...',
+    '+                  ~~~',
+    '    + CategoryInfo          : NotSpecified: (To ssh://ssh.github.com:443/wangzkiss/PackLeader.git :) [], RemoteException',
+    '    + FullyQualifiedErrorId : NativeCommandError',
+    ' ',
+    '   4da1818..a885254  2.1 -> 2.1',
+    '',
+  ].join('\n')
+  assert.equal(looksLikeProgressOnlyStderr(zhWrap), true)
+  assert.equal(looksLikeFalseFailure(zhWrap, 1), true)
+  assert.equal(looksLikeFalseFailure(zhWrap, 0), false, '退出码 0 就不叫假失败')
+
+  // 同样的中文壳，但下面跟着真的 rejected：绝不能归成功
+  const zhRejected = zhWrap.replace('   4da1818..a885254  2.1 -> 2.1', ' ! [rejected]        2.1 -> 2.1 (non-fast-forward)')
+  assert.equal(looksLikeFalseFailure(zhRejected, 1), false)
+
+  // ssh 首次连主机的 known_hosts 提示也算良性
+  const sshWarn = "ssh : Warning: Permanently added '[ssh.github.com]:443' (ED25519) to the list of known hosts.\n   a -> b\n"
+  assert.equal(looksLikeFalseFailure(sshWarn, 1), true)
+  // 没有任何良性内容时不能猜成功
+  assert.equal(looksLikeFalseFailure('some random failure\n', 1), false)
 })

@@ -48,7 +48,8 @@ export interface Renderer {
   onReasoning?(chunk: string): void
   onText?(chunk: string): void
   onAssistantEnd?(text: string): void
-  onUsage?(usage: { prompt: number; completion: number; cacheRead: number; cacheWrite: number; model: string }): void
+  /** ms 是这一次模型调用的耗时（含等待），性能日志用它统计慢调用 */
+  onUsage?(usage: { prompt: number; completion: number; cacheRead: number; cacheWrite: number; model: string; ms?: number }): void
   onToolStart?(call: ToolCall): void
   onToolEnd?(call: ToolCall, result: ToolResult): void
   onVerifyStart?(label: string, round: number): void
@@ -991,6 +992,7 @@ export class Agent {
           cacheRead: res.usage.cacheRead,
           cacheWrite: res.usage.cacheWrite,
           model: llm.cfg.model,
+          ms: res.ms,
         })
         audit.recordLlmCall({
           sessionId: session.id,
@@ -1192,6 +1194,7 @@ export class Agent {
             cacheRead: wrap.usage.cacheRead,
             cacheWrite: wrap.usage.cacheWrite,
             model: llm.cfg.model,
+            ms: wrap.ms,
           })
           audit.recordLlmCall({
             sessionId: session.id,

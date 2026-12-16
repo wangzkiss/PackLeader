@@ -2618,9 +2618,17 @@ pre,
 }
 
 .ctx-pill {
-  font-family: var(--font-mono);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 0.8077rem;
-  color: #8a9099;
+  color: #b6bcc6;
+}
+
+.ctx-ring {
+  display: block;
+  flex: none;
+  color: #d5d9df;
 }
 
 .usage-text {
@@ -2909,51 +2917,96 @@ pre,
 }
 
 .ctx-card {
-  padding: 13px 14px;
+  padding: 16px 18px 17px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
   background: #161a21;
   border-color: #2a2f39;
 }
 
+/* 标题行：左「上下文窗口」，右百分比（图1 设计稿） */
+.ctx-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
 .ctx-title {
-  color: #e6e8ea;
-  font-size: 0.9231rem;
-  font-weight: 600;
-  margin-bottom: 9px;
+  color: #e8eaee;
+  font-size: 1.0769rem;
+  font-weight: 500;
+}
+
+.ctx-pct {
+  color: #e8eaee;
+  font-size: 1.0769rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .ctx-bar {
-  height: 6px;
+  position: relative;
+  height: 5px;
   border-radius: 3px;
-  background: rgba(255, 255, 255, 0.08);
-  overflow: hidden;
+  background: rgba(255, 255, 255, 0.1);
 }
 
-.ctx-bar span {
+.ctx-bar > span {
   display: block;
   height: 100%;
-  background: linear-gradient(90deg, #3b82f6, #60a5fa);
+  border-radius: 3px;
+  background: #c9ced6;
+}
+
+/* 自动压缩线刻度：压在进度条上的细竖线 */
+.ctx-mark {
+  position: absolute;
+  top: -2px;
+  width: 1px;
+  height: 9px;
+  background: rgba(255, 255, 255, 0.55);
 }
 
 .ctx-line {
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  margin-top: 7px;
-  color: var(--faint);
-  font-size: 0.8462rem;
+  margin-top: 10px;
+  color: #939aa4;
+  font-size: 0.9231rem;
+  line-height: 1.2;
 }
 
 .ctx-line span:last-child {
-  color: var(--text-2);
-  font-family: var(--font-mono);
-  font-size: 0.8077rem;
+  color: #d2d7de;
+  font-size: 0.9231rem;
+  font-variant-numeric: tabular-nums;
   text-align: right;
+  white-space: nowrap;
 }
 
 .ctx-sep {
   height: 1px;
-  margin: 10px 0 4px;
-  background: rgba(255, 255, 255, 0.1);
+  margin: 13px 0 5px;
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.ctx-section {
+  margin: 10px 0 1px;
+  color: #9aa1ab;
+  font-size: 0.9231rem;
+  font-weight: 600;
+}
+
+.ctx-line.ctx-total {
+  margin-top: 10px;
+  color: #b1b7c0;
+}
+
+.ctx-line.ctx-total span:last-child {
+  color: #eef1f5;
+  font-weight: 600;
 }
 
 .ctx-dim {
@@ -6992,4 +7045,40 @@ pre,
   object-fit: contain;
   display: block;
   flex-shrink: 0;
+}
+
+/* 上下文窗口卡片：浅色主题下正文/标题/进度条改成深色，避免浅底浅字看不见 */
+:root[data-theme='light'] .ctx-title,
+:root[data-theme='light'] .ctx-pct {
+  color: #1b1f27;
+}
+:root[data-theme='light'] .ctx-line {
+  color: #6b7280;
+}
+:root[data-theme='light'] .ctx-line span:last-child {
+  color: #262b33;
+}
+:root[data-theme='light'] .ctx-line.ctx-total span:last-child {
+  color: #111418;
+}
+:root[data-theme='light'] .ctx-section {
+  color: #4b5563;
+}
+:root[data-theme='light'] .ctx-bar {
+  background: rgba(0, 0, 0, 0.1);
+}
+:root[data-theme='light'] .ctx-bar > span {
+  background: #6b7280;
+}
+:root[data-theme='light'] .ctx-mark {
+  background: rgba(0, 0, 0, 0.42);
+}
+:root[data-theme='light'] .ctx-sep {
+  background: rgba(0, 0, 0, 0.1);
+}
+:root[data-theme='light'] .ctx-pill {
+  color: #4b5563;
+}
+:root[data-theme='light'] .ctx-ring {
+  color: #374151;
 }

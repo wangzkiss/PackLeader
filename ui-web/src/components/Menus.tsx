@@ -208,61 +208,93 @@ export function ContextCard({
   contextWindow: number | null
   onClose: () => void
 }) {
-  const pct = contextWindow ? Math.min(100, Math.round((usage.latestPrompt / contextWindow) * 100)) : null
+  const win = contextWindow && contextWindow > 0 ? contextWindow : null
+  const used = usage.latestPrompt
+  const pct = win ? Math.min(100, (used / win) * 100) : null
+  // 自动压缩线：与 src/core/loop.ts 的 pressureSpec 同一公式（80% 水位，且留出 16K / 15% 余量）
+  const compactAt = win ? autoCompactAt(win) : null
   // 累计缓存命中率：与平台账单同口径（命中缓存 ÷ 输入合计），中转的 prompt 不含缓存时补上分母
   const cumDen = usage.cacheRead > usage.prompt ? usage.cacheRead + usage.prompt : usage.prompt
-  const cachePct =
-    usage.cacheRead > 0 && cumDen > 0
-      ? Math.min(100, Math.round((usage.cacheRead / cumDen) * 1000) / 10)
-      : null
+  const cachePct = usage.cacheRead > 0 && cumDen > 0 ? Math.min(100, (usage.cacheRead / cumDen) * 100) : null
+  const total = usage.prompt + usage.completion
   return (
     <>
       <div className="menu-mask" onClick={onClose} />
-      <div className="menu ctx-card" style={panelStyle(anchor.rect, 300)} onMouseDown={(e) => e.stopPropagation()}>
-        <div className="ctx-title">上下文</div>
-        {pct === null ? (
+      <div className="menu ctx-card" style={panelStyle(anchor.rect, 304)} onMouseDown={(e) => e.stopPropagation()}>
+        <div className="ctx-head">
+          <span className="ctx-title">上下文窗口</span>
+          <span className="ctx-pct">{pct === null ? '—' : `${pct.toFixed(1)}%`}</span>
+        </div>
+        {win === null || pct === null || compactAt === null ? (
           <div className="ctx-dim">还没有可用的上下文用量</div>
         ) : (
           <>
             <div className="ctx-bar">
               <span style={{ width: `${pct}%` }} />
+              {compactAt < win && (
+                <i className="ctx-mark" style={{ left: `${(compactAt / win) * 100}%` }} />
+              )}
             </div>
             <div className="ctx-line">
-              <span>已用</span>
+              <span>已用 / 上限</span>
               <span>
-                {pct}% · {fmt(usage.latestPrompt)} / {fmt(contextWindow!)}
+                {fmtK(used)} / {fmtK(win)}
+              </span>
+            </div>
+            <div className="ctx-line">
+              <span>剩余容量</span>
+              <span>{fmtK(Math.max(0, win - used))}</span>
+            </div>
+            <div className="ctx-line">
+              <span>自动压缩线</span>
+              <span>
+                {fmtK(compactAt)} · 还差 {fmtK(Math.max(0, compactAt - used))}
               </span>
             </div>
           </>
         )}
+        <div className="ctx-line">
+          <span>缓存命中率</span>
+          <span>{cachePct === null ? '—' : `${cachePct.toFixed(1)}%`}</span>
+        </div>
         <div className="ctx-sep" />
+        <div className="ctx-section">Token 用量</div>
         <div className="ctx-line">
-          <span>本次调用</span>
-          <span>
-            prompt {fmt(usage.latestPrompt)} · 命中缓存 {fmt(usage.latestCacheRead)}
-          </span>
+          <span>输入</span>
+          <span>{fmtK(usage.prompt)}</span>
         </div>
         <div className="ctx-line">
-          <span>本会话累计</span>
-          <span>
-            {usage.calls} 次 · prompt {fmt(usage.prompt)} · 输出 {fmt(usage.completion)}
-          </span>
+          <span>输出</span>
+          <span>{fmtK(usage.completion)}</span>
         </div>
         <div className="ctx-line">
-          <span>缓存命中</span>
-          <span>
-            {fmt(usage.cacheRead)}
-            {cachePct !== null ? `（${cachePct}%）` : ''}
-          </span>
+          <span>缓存读取</span>
+          <span>{fmtK(usage.cacheRead)}</span>
+        </div>
+        <div className="ctx-sep" />
+        <div className="ctx-line ctx-total">
+          <span>合计</span>
+          <span>{fmtK(total)}</span>
         </div>
       </div>
     </>
   )
 }
 
-function fmt(n: number): string {
-  if (!n) return '0'
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
-  return String(n)
+/** 自动压缩线：与 src/core/loop.ts pressureSpec 同公式（80% 水位，且留 16K / 15% 余量） */
+function autoCompactAt(win: number): number {
+  const headroom = win > 32_000 ? 16_000 : Math.floor(win * 0.15)
+  return Math.max(1000, Math.floor(Math.min(win * 0.8, win - headroom)))
+}
+
+/** 大数缩写：64.7K / 200K / 16K（>=1M 进位到 M，进位后去尾随 .0） */
+function fmtK(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0'
+  const unit = (v: number, suffix: string): string => {
+    const one = Math.round(v * 10) / 10
+    return `${Number.isInteger(one) ? one.toFixed(0) : one.toFixed(1)}${suffix}`
+  }
+  if (n >= 1_000_000) return unit(n / 1_000_000, 'M')
+  if (n < 1000) return String(Math.round(n))
+  return unit(n / 1000, 'K')
 }

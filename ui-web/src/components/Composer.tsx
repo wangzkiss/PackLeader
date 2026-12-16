@@ -26,9 +26,9 @@ interface Props {
   onPreview: (path: string) => void
   cwd: string
   onPickFolder: () => void
-  contextLabel: string
+  /** 上下文用量百分比（null = 还不知道窗口大小） */
+  contextPct: number | null
   onContext: (rect: DOMRect) => void
-  usageText: string
   queuedMessages: QueuedMessage[]
   onSendQueuedNow: (id: string) => void
   onEditQueued: (id: string) => void
@@ -112,9 +112,8 @@ export function ComposerView({
   onPreview,
   cwd,
   onPickFolder,
-  contextLabel,
+  contextPct,
   onContext,
-  usageText,
   queuedMessages,
   onSendQueuedNow,
   onEditQueued,
@@ -281,10 +280,10 @@ export function ComposerView({
           </button>
           <BranchPicker key={cwd} cwd={cwd} running={running} readOnly={mode === 'read-only'} />
           <span className="grow" />
-          <button className="pill ctx-pill" title="上下文用量" onClick={(e) => onContext(e.currentTarget.getBoundingClientRect())}>
-            ◌ {contextLabel}
+          <button className="pill ctx-pill" title="上下文窗口用量" onClick={(e) => onContext(e.currentTarget.getBoundingClientRect())}>
+            <CtxRing pct={contextPct} />
+            {contextPct === null ? '—' : `${contextPct}%`}
           </button>
-          {usageText && <span className="usage-text">{usageText}</span>}
           <div className="model-pill-wrap">
             <button
               className="pill model-pill"
@@ -331,6 +330,31 @@ export function ComposerView({
         </div>
       </div>
     </div>
+  )
+}
+
+/** 底栏上下文用量的小进度环（圆环 + 百分比；空数据显示灰环） */
+function CtxRing({ pct }: { pct: number | null }) {
+  const r = 4.6
+  const c = 2 * Math.PI * r
+  const filled = pct === null ? 0 : Math.max(0, Math.min(100, pct))
+  return (
+    <svg className="ctx-ring" width="13" height="13" viewBox="0 0 12 12" aria-hidden>
+      <circle cx="6" cy="6" r={r} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="1.4" />
+      {filled > 0 && (
+        <circle
+          cx="6"
+          cy="6"
+          r={r}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeDasharray={`${(c * filled) / 100} ${c}`}
+          transform="rotate(-90 6 6)"
+        />
+      )}
+    </svg>
   )
 }
 

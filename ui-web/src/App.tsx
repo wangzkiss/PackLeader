@@ -858,23 +858,10 @@ export default function App() {
     : lastLiveStep?.text && !lastLiveStep.textDone
       ? '回答中'
       : '思考中'
+  // 底栏只留「进度环 + 百分比」（明细都在点开的「上下文窗口」卡片里，与设计稿一致）
   const contextPct = state.contextWindow
-    ? `${Math.min(100, Math.round((state.usage.latestPrompt / state.contextWindow) * 100))}%`
-    : '—'
-  // 缓存命中率按「本会话累计」算：和官方平台账单（命中缓存 ÷ 输入合计）同一口径。
-  // 之前取的是最近一次调用的 cacheRead / prompt——最后一步通常只多几百 token、
-  // 命中率 99%+，显示出来会明显高于账单（约 90%），看着像我们虚报。
-  // 有些中转把 prompt_tokens 报成不含缓存的输入（cacheRead > prompt），分母补上缓存部分。
-  // 保留 1 位小数，避免 99.6% 被四舍五入显示成 100%。
-  const hitRead = state.usage.cacheRead
-  const hitPrompt = state.usage.prompt
-  const cacheHitPct =
-    hitRead > 0 && hitPrompt > 0
-      ? Math.min(100, Math.round((hitRead / (hitRead > hitPrompt ? hitRead + hitPrompt : hitPrompt)) * 1000) / 10)
-      : null
-  const usageText = state.usage.calls
-    ? `↑${fmt(state.usage.latestPrompt)} ↓${fmt(state.usage.completion)}${cacheHitPct !== null ? ` · 缓存命中 ${cacheHitPct}%` : ''}`
-    : ''
+    ? Math.min(100, Math.round((state.usage.latestPrompt / state.contextWindow) * 100))
+    : null
 
   if (!hasBridge()) {
     return (
@@ -1064,9 +1051,8 @@ export default function App() {
               onPreview={setPreview}
               cwd={state.cwd}
               onPickFolder={openFolderPicker}
-              contextLabel={contextPct}
+              contextPct={contextPct}
               onContext={openContextMenu}
-              usageText={usageText}
               queuedMessages={currentQueued}
               onSendQueuedNow={sendQueuedNow}
               onEditQueued={editQueued}

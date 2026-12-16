@@ -6114,3 +6114,66 @@ pre,
 .update-feed-row .settings-input {
   flex: 1;
 }
+
+/* ---------- 分支列表右键菜单 ---------- */
+.branch-ctx-menu {
+  position: fixed;
+  z-index: 140;
+  min-width: 148px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--panel, #181a20);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.branch-ctx-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+}
+.branch-ctx-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* ---------- 标题栏版本号后的更新入口图标 ---------- */
+.brand-update-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-left: 2px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.brand-update-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--border);
+}
+.brand-update-btn.has-update {
+  color: #7eb2ff;
+}
+.brand-update-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4f8cff;
+}

@@ -165,9 +165,13 @@ async function main(): Promise<void> {
   const flags = parseArgs(process.argv.slice(2))
   const dryRun = flags['dry-run'] === true
   const distDir = resolve(ROOT, String(flags.dist || 'dist'))
+  const verFile = join(ROOT, 'version.json')
+  const verCfg = existsSync(verFile)
+    ? (JSON.parse(readFileSync(verFile, 'utf8').replace(/^\uFEFF/, '')) as { version?: string; notes?: string })
+    : null
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string }
-  const version = pkg.version.trim()
-  const notes = String(flags.notes || process.env.PL_RELEASE_NOTES || '').trim()
+  const version = (verCfg?.version || pkg.version).trim()
+  const notes = String(flags.notes || process.env.PL_RELEASE_NOTES || verCfg?.notes || '').trim()
   const cfg = loadConfig(flags)
 
   const fullSetup = join(distDir, `PackLeader-Setup-${version}.exe`)

@@ -23,6 +23,8 @@ import {
 import { initialState, reducer, type QueuedMessage } from './store'
 import type { HostEvent, Mode, ReasoningEffort, SessionItem, UsageRange, UsageReport } from './types'
 import { TitleBar } from './components/TitleBar'
+import { FontSettings } from './components/FontSettings'
+import { UpdatePanel } from './components/UpdatePanel'
 import { Sidebar } from './components/Sidebar'
 import { IndexRail } from './components/IndexRail'
 import { TurnCard } from './components/TurnCard'
@@ -113,6 +115,8 @@ export default function App() {
   const [folderOpen, setFolderOpen] = useState(false)
   const [dirListing, setDirListing] = useState<DirListing | null>(null)
   const [dirLoading, setDirLoading] = useState(false)
+  const [generalOpen, setGeneralOpen] = useState(false)
+  const [updateOpen, setUpdateOpen] = useState(false)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [fileUrls, setFileUrls] = useState<Record<string, string>>({})
   const [preview, setPreview] = useState<string | null>(null)
@@ -460,13 +464,15 @@ export default function App() {
       if (menu) { setMenu(null); return }
       if (folderOpen) { setFolderOpen(false); return }
       if (settingsOpen) { setSettingsOpen(false); return }
+      if (generalOpen) { setGeneralOpen(false); return }
+      if (updateOpen) { setUpdateOpen(false); return }
       if (skillsOpen) { setSkillsOpen(false); return }
       if (state.dialog) { dispatch({ type: 'close-dialog' }); return }
       if (state.running) void sendCmd({ cmd: 'abort', session: state.sessionId })
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [preview, menu, folderOpen, settingsOpen, skillsOpen, state.dialog, state.running, state.sessionId])
+  }, [preview, menu, folderOpen, settingsOpen, generalOpen, updateOpen, skillsOpen, state.dialog, state.running, state.sessionId])
 
   const items = useMemo(() => {
     const list: Array<{ k: 'turn'; turn: number } | { k: 'live' }> = state.turns.map((t) => ({ k: 'turn' as const, turn: t.turn }))
@@ -897,7 +903,12 @@ export default function App() {
         version={state.version}
         nodeVersion={state.nodeVersion}
         connected={state.connected}
+        hasUpdate={state.update.status === 'available' || state.update.status === 'ready'}
+        updateVersion={state.update.latest?.version}
+        updateBusy={state.update.status === 'checking' || state.update.status === 'downloading'}
         onSettings={openSettings}
+        onGeneral={() => setGeneralOpen(true)}
+        onUpdate={() => setUpdateOpen(true)}
         onSkills={onOpenSkills}
         onUsage={() => {
           setUsageOpen(true)
@@ -1105,17 +1116,12 @@ export default function App() {
           logsDir={state.logsDir}
           version={state.version}
           nodeVersion={state.nodeVersion}
-          update={state.update}
           onSave={saveSettings}
           onToggleVision={(nextVision) =>
             void sendCmd({ cmd: 'config-active', id: state.activeProvider, vision: nextVision, silent: true })
           }
           onCheckCodex={() => void sendCmd({ cmd: 'codex-status' })}
           onInstallCodex={() => void sendCmd({ cmd: 'codex-install' })}
-          onCheckUpdate={() => void sendCmd({ cmd: 'update-check' })}
-          onDownloadUpdate={() => void sendCmd({ cmd: 'update-download' })}
-          onInstallUpdate={() => void sendCmd({ cmd: 'update-install', silent: true })}
-          onSaveUpdateConfig={(cfg) => void sendCmd({ cmd: 'update-config', feedUrl: cfg.feedUrl, mode: cfg.mode })}
           onSelect={(id) => void sendCmd({ cmd: 'provider-use', id })}
           onRemove={(id) => void sendCmd({ cmd: 'provider-remove', id })}
           onNeedModels={(req) =>
@@ -1131,6 +1137,46 @@ export default function App() {
           }
           onClose={() => setSettingsOpen(false)}
         />
+      )}
+      {generalOpen && (
+        <div className="settings-mask" onClick={() => setGeneralOpen(false)}>
+          <div className="settings" onClick={(e) => e.stopPropagation()}>
+            <div className="settings-title">通用设置</div>
+            <div className="settings-sub">管理界面字体与本机外观偏好，修改后立即生效并自动记住。</div>
+            <div className="settings-scroll">
+              <FontSettings />
+            </div>
+            <div className="settings-foot">
+              <span className="grow" />
+              <button type="button" className="ghost" onClick={() => setGeneralOpen(false)}>
+                关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {updateOpen && (
+        <div className="settings-mask" onClick={() => setUpdateOpen(false)}>
+          <div className="settings" onClick={(e) => e.stopPropagation()}>
+            <div className="settings-scroll">
+              <UpdatePanel
+                update={state.update}
+                version={state.version}
+                nodeVersion={state.nodeVersion}
+                onCheck={() => void sendCmd({ cmd: 'update-check' })}
+                onDownload={() => void sendCmd({ cmd: 'update-download' })}
+                onInstall={() => void sendCmd({ cmd: 'update-install', silent: true })}
+                onSaveConfig={(cfg) => void sendCmd({ cmd: 'update-config', feedUrl: cfg.feedUrl, mode: cfg.mode })}
+              />
+            </div>
+            <div className="settings-foot">
+              <span className="grow" />
+              <button type="button" className="ghost" onClick={() => setUpdateOpen(false)}>
+                关闭
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       {skillsOpen && (
         <SkillsPanel

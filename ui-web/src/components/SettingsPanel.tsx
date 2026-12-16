@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ModelsFetchResult } from '../store'
-import type { CodexCliStatus, Provider, UpdateMode, UpdateState } from '../types'
-import { FontSettings } from './FontSettings'
-import { UpdatePanel } from './UpdatePanel'
+import type { CodexCliStatus, Provider } from '../types'
 
 export type ProviderApi = '' | 'openai' | 'openai-responses' | 'anthropic' | 'codex-cli'
 
@@ -48,15 +46,10 @@ interface Props {
   logsDir: string
   version?: string
   nodeVersion?: string
-  update: UpdateState
   onSave: (payload: SettingsSave) => void
   onToggleVision: (vision: boolean) => void
   onCheckCodex: () => void
   onInstallCodex: () => void
-  onCheckUpdate: () => void
-  onDownloadUpdate: () => void
-  onInstallUpdate: () => void
-  onSaveUpdateConfig: (cfg: { feedUrl: string; mode: UpdateMode }) => void
   onSelect: (id: string) => void
   onRemove: (id: string) => void
   onNeedModels: (req: PullRequest) => void
@@ -123,15 +116,10 @@ export function SettingsPanel({
   logsDir,
   version,
   nodeVersion,
-  update,
   onSave,
   onToggleVision,
   onCheckCodex,
   onInstallCodex,
-  onCheckUpdate,
-  onDownloadUpdate,
-  onInstallUpdate,
-  onSaveUpdateConfig,
   onSelect,
   onRemove,
   onNeedModels,
@@ -150,7 +138,6 @@ export function SettingsPanel({
   }
 
   const [selected, setSelected] = useState(activeProvider || providers[0]?.id || NEW_ID)
-  const [section, setSection] = useState<'models' | 'update'>('models')
   const [name, setName] = useState('')
   const [baseURL, setBaseURL] = useState('')
   const [api, setApi] = useState<ProviderApi>('')
@@ -660,48 +647,15 @@ export function SettingsPanel({
     (!api && (/^codex:\/\//i.test(baseURL.trim()) || /\/codex(?:\/v\d+)?$/i.test(baseURL.trim().replace(/\/+$/, ''))))
   const isCodexLocal = /^codex:\/\//i.test(baseURL.trim())
 
-  const hasUpdateDot = update.status === 'available' || update.status === 'ready'
-
   return (
     <div className="settings-mask" onClick={handleClose}>
       <div className="settings" onClick={(e) => e.stopPropagation()}>
-        <div className="settings-tabs">
-          <button
-            type="button"
-            className={`settings-tab${section === 'models' ? ' active' : ''}`}
-            onClick={() => setSection('models')}
-          >
-            模型设置
-          </button>
-          <button
-            type="button"
-            className={`settings-tab${section === 'update' ? ' active' : ''}`}
-            onClick={() => setSection('update')}
-          >
-            更新与关于
-            {hasUpdateDot && <span className="settings-tab-dot" aria-label="有新版本" />}
-          </button>
+        <div className="settings-title">模型设置</div>
+        <div className="settings-sub">
+          支持 OpenAI、Anthropic 及本机 Codex CLI（端点不校验鉴权时 Key 可留空）。已有供应商修改后自动保存并立即生效；新增供应商请点击「保存此供应商」。
         </div>
 
-        {section === 'update' ? (
-          <div className="settings-scroll">
-            <UpdatePanel
-              update={update}
-              version={version}
-              nodeVersion={nodeVersion}
-              onCheck={onCheckUpdate}
-              onDownload={onDownloadUpdate}
-              onInstall={onInstallUpdate}
-              onSaveConfig={onSaveUpdateConfig}
-            />
-          </div>
-        ) : (
-          <>
-            <div className="settings-sub">
-              支持 OpenAI、Anthropic 及本机 Codex CLI（端点不校验鉴权时 Key 可留空）。已有供应商修改后自动保存并立即生效；新增供应商请点击「保存此供应商」。
-            </div>
-
-            <div className="settings-scroll">
+        <div className="settings-scroll">
           <div className="settings-label">供应商（点一行就切到这家）</div>
           <div className="provider-list">
             {providers.map((p) => (
@@ -1177,10 +1131,7 @@ export function SettingsPanel({
             <span>模型支持看图（图片会作为图片发过去，不是只给路径）</span>
           </label>
 
-          <FontSettings />
         </div>
-          </>
-        )}
 
         <div className="settings-foot">
           {version && (

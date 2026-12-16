@@ -9,12 +9,50 @@ const Gear = () => (
   </svg>
 )
 
+const Sliders = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+    <path
+      d="M2.5 4.2h11M2.5 8h11M2.5 11.8h11"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+    />
+    <circle cx="5.5" cy="4.2" r="1.5" fill="var(--bg, #101216)" stroke="currentColor" strokeWidth="1.4" />
+    <circle cx="10.5" cy="8" r="1.5" fill="var(--bg, #101216)" stroke="currentColor" strokeWidth="1.4" />
+    <circle cx="6.5" cy="11.8" r="1.5" fill="var(--bg, #101216)" stroke="currentColor" strokeWidth="1.4" />
+  </svg>
+)
+
+const UpdateIcon = ({ spinning }: { spinning?: boolean }) => (
+  <svg
+    className={spinning ? 'spin-inline' : undefined}
+    width="13"
+    height="13"
+    viewBox="0 0 16 16"
+    fill="none"
+    aria-hidden
+  >
+    <path
+      d="M13.5 8a5.5 5.5 0 1 1-1.48-3.75M13.5 2.5v2.75h-2.75"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+)
+
 export function TitleBar({
   title,
   version,
   nodeVersion,
   connected,
+  hasUpdate,
+  updateVersion,
+  updateBusy,
   onSettings,
+  onGeneral,
+  onUpdate,
   onSkills,
   onUsage,
 }: {
@@ -22,7 +60,12 @@ export function TitleBar({
   version?: string
   nodeVersion?: string
   connected: boolean
+  hasUpdate?: boolean
+  updateVersion?: string
+  updateBusy?: boolean
   onSettings: () => void
+  onGeneral: () => void
+  onUpdate: () => void
   onSkills: () => void
   onUsage: () => void
 }) {
@@ -39,14 +82,27 @@ export function TitleBar({
             v{version}
           </span>
         )}
+        <button
+          type="button"
+          className={`brand-update-btn${hasUpdate ? ' has-update' : ''}`}
+          title={hasUpdate ? `发现新版本 v${updateVersion ?? ''}，点击查看更新与关于` : '更新与关于'}
+          aria-label="更新与关于"
+          onClick={onUpdate}
+        >
+          <UpdateIcon spinning={updateBusy} />
+          {hasUpdate && <span className="brand-update-dot" aria-hidden />}
+        </button>
       </div>
       <div className="title-pill" title={title}>
         <span className={`title-dot${connected ? ' on' : ''}`} />
         <span className="title-text">{title || '新对话'}</span>
       </div>
       <div className="win-actions">
-        <button className="win-btn gear-btn" title="设置（模型端点 / API Key）" onClick={onSettings}>
+        <button className="win-btn gear-btn" title="模型设置（模型端点 / API Key）" onClick={onSettings}>
           <Gear />
+        </button>
+        <button className="win-btn gear-btn" title="通用设置（界面字体与外观）" onClick={onGeneral}>
+          <Sliders />
         </button>
         <button className="win-btn gear-btn" title="用量记录查询看板" onClick={onUsage}>
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>

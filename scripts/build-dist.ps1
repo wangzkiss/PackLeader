@@ -29,7 +29,20 @@ try {
   Add-Type -AssemblyName System.IO.Compression
   Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-  $version = (Get-Content (Join-Path $root 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
+  $verFile = Join-Path $root 'version.json'
+  $verCfg = if (Test-Path $verFile) { Get-Content $verFile -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
+  $version = if ($verCfg -and $verCfg.version) { [string]$verCfg.version } else { (Get-Content (Join-Path $root 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version }
+  $version = $version.Trim()
+  if (-not $ReleaseNotes -and $verCfg -and $verCfg.notes) { $ReleaseNotes = ([string]$verCfg.notes).Trim() }
+  # 顺手把 version.json 的版本号同步到 package.json 与 ui-web/package.json，避免两处不同步
+  foreach ($pkgRel in @('package.json', 'ui-web\package.json')) {
+    $pkgPath = Join-Path $root $pkgRel
+    if (Test-Path $pkgPath) {
+      $pkgText = Get-Content $pkgPath -Raw -Encoding UTF8
+      $updated = [regex]::Replace($pkgText, '("version"\s*:\s*")[^"]+(")', "`${1}$version`${2}", 1)
+      if ($updated -ne $pkgText) { [System.IO.File]::WriteAllText($pkgPath, $updated, (New-Object System.Text.UTF8Encoding $false)) }
+    }
+  }
   $dist = Join-Path $root 'dist'
   $stage = Join-Path $dist 'stage'
   Remove-Item $dist -Recurse -Force -ErrorAction SilentlyContinue
@@ -122,6 +135,7 @@ try {
   $icoStream.Dispose()
 
   # ---------- 2. 负载：只带运行时需要的东西 ----------
+  if (Test-Path (Join-Path $root 'version.json')) { Copy-Item (Join-Path $root 'version.json') $stage }
   Copy-Item (Join-Path $root 'package.json') $stage
   Copy-Item (Join-Path $root 'README.md') $stage
   Copy-Item (Join-Path $root 'src') $stage -Recurse

@@ -34,7 +34,7 @@ export function UpdatePanel({ update, version, nodeVersion, onCheck, onDownload,
     setMode(update.mode || 'notify')
   }, [update.feedUrl, update.mode])
 
-  const curVer = version || update.currentVersion || '0.1.1'
+  const curVer = version || update.currentVersion || '—'
   const busy = update.status === 'checking' || update.status === 'downloading' || update.status === 'installing'
   const dirty = feedUrl.trim() !== (update.feedUrl || DEFAULT_FEED) || mode !== (update.mode || 'notify')
 

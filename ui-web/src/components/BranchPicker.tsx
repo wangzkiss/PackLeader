@@ -47,6 +47,8 @@ export function BranchPicker({
   const [busy, setBusy] = useState<BusyKind>('')
   const [switchingTarget, setSwitchingTarget] = useState('')
   const [feedback, setFeedback] = useState<Feedback>(null)
+  const [ctxMenu, setCtxMenu] = useState<{ branch: string; x: number; y: number } | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
 
   const btnRef = useRef<HTMLButtonElement>(null)
   const activeReqRef = useRef(0)
@@ -196,16 +198,69 @@ export function BranchPicker({
   }, [running, dispatchGit])
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setCtxMenu(null)
+      return
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation()
-        setOpen(false)
+        if (ctxMenu) setCtxMenu(null)
+        else setOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open])
+  }, [open, ctxMenu])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    }
+  }, [])
+
+  const openCtxMenu = (e: React.MouseEvent, branch: string) => {
+    if (!branch) return
+    e.preventDefault()
+    e.stopPropagation()
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - 176))
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - 48))
+    setCtxMenu({ branch, x, y })
+  }
+
+  const copyBranchName = async (name: string) => {
+    setCtxMenu(null)
+    let ok = false
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(name)
+        ok = true
+      }
+    } catch {
+      ok = false
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea')
+        ta.value = name
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        ok = document.execCommand('copy')
+        document.body.removeChild(ta)
+      } catch {
+        ok = false
+      }
+    }
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    setFeedback(ok ? { kind: 'ok', text: `已复制分支名：${name}` } : { kind: 'err', text: '复制失败，请检查剪贴板权限' })
+    if (ok) {
+      copyTimerRef.current = window.setTimeout(() => {
+        setFeedback((cur) => (cur?.text === `已复制分支名：${name}` ? null : cur))
+      }, 2000)
+    }
+  }
 
   const needle = query.trim().toLowerCase()
   const filteredLocal = useMemo(() => {
@@ -289,8 +344,25 @@ export function BranchPicker({
 
       {open && (
         <>
-          <div className="menu-mask" onClick={() => setOpen(false)} />
-          <div className="menu branch-menu" style={menuStyle} onMouseDown={(e) => e.stopPropagation()}>
+          <div
+            className="menu-mask"
+            onClick={() => {
+              setCtxMenu(null)
+              setOpen(false)
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault()
+              setCtxMenu(null)
+            }}
+          />
+          <div
+            className="menu branch-menu"
+            style={menuStyle}
+            onMouseDown={(e) => {
+              e.stopPropagation()
+              if (ctxMenu) setCtxMenu(null)
+            }}
+          >
             <div className="branch-menu-head">
               <div className="branch-menu-title">
                 <GitBranchIcon size={13} />
@@ -327,7 +399,11 @@ export function BranchPicker({
               </div>
             </div>
 
-            <div className="branch-current-bar">
+            <div
+              className="branch-current-bar"
+              onContextMenu={(e) => openCtxMenu(e, current || detached)}
+              title="右键复制当前分支名称"
+            >
               <span className="branch-cur-main mono">
                 {current || `HEAD @ ${detached}`}
               </span>
@@ -373,7 +449,7 @@ export function BranchPicker({
               />
             )}
 
-            <div className="menu-scroll branch-scroll">
+            <div className="menu-scroll branch-scroll" onScroll={() => ctxMenu && setCtxMenu(null)}>
               {!branchesLoaded && busy === 'list' ? (
                 <div className="menu-empty">正在加载分支列表…</div>
               ) : (
@@ -388,30 +464,31 @@ export function BranchPicker({
                           const active = b === current
                           const isSwitchingThis = busy === 'switch' && switchingTarget === b
                           return (
-                            <button
-                              key={b}
-                              type="button"
-                              className={`menu-row branch-row${active ? ' active' : ''}`}
-                              disabled={isMutating || (!active && locked)}
-                              title={active ? `当前所在分支：${b}` : lockReason || `切换到分支 ${b}`}
-                              onClick={() => {
-                                if (active) {
-                                  setOpen(false)
-                                  return
-                                }
-                                dispatchGit('git-switch', { branch: b })
-                              }}
-                            >
-                              <span className="branch-row-icon">
-                                <GitBranchIcon size={11} />
-                              </span>
-                              <span className="menu-row-text">{b}</span>
-                              {isSwitchingThis ? (
-                                <span className="branch-row-tag">切换中…</span>
-                              ) : active ? (
-                                <span className="menu-check">✓</span>
-                              ) : null}
-                            </button>
+                            <div key={b} onContextMenu={(e) => openCtxMenu(e, b)}>
+                              <button
+                                type="button"
+                                className={`menu-row branch-row${active ? ' active' : ''}`}
+                                disabled={isMutating || (!active && locked)}
+                                title={active ? `当前所在分支：${b}（右键可复制）` : `${lockReason || `切换到分支 ${b}`}（右键可复制）`}
+                                onClick={() => {
+                                  if (active) {
+                                    setOpen(false)
+                                    return
+                                  }
+                                  dispatchGit('git-switch', { branch: b })
+                                }}
+                              >
+                                <span className="branch-row-icon">
+                                  <GitBranchIcon size={11} />
+                                </span>
+                                <span className="menu-row-text">{b}</span>
+                                {isSwitchingThis ? (
+                                  <span className="branch-row-tag">切换中…</span>
+                                ) : active ? (
+                                  <span className="menu-check">✓</span>
+                                ) : null}
+                              </button>
+                            </div>
                           )
                         })}
                         {filteredLocal.length > visibleLocal.length && (
@@ -429,18 +506,19 @@ export function BranchPicker({
                       {visibleRemote.map((rb) => {
                         const isSwitchingThis = busy === 'switch' && switchingTarget === rb
                         return (
-                          <button
-                            key={rb}
-                            type="button"
-                            className="menu-row branch-row remote"
-                            disabled={isMutating || locked}
-                            title={lockReason || `检出远程分支 ${rb} 到本地`}
-                            onClick={() => dispatchGit('git-switch', { branch: rb, remote: true })}
-                          >
-                            <span className="branch-row-icon remote">☁</span>
-                            <span className="menu-row-text">{rb}</span>
-                            {isSwitchingThis && <span className="branch-row-tag">检出中…</span>}
-                          </button>
+                          <div key={rb} onContextMenu={(e) => openCtxMenu(e, rb)}>
+                            <button
+                              type="button"
+                              className="menu-row branch-row remote"
+                              disabled={isMutating || locked}
+                              title={`${lockReason || `检出远程分支 ${rb} 到本地`}（右键可复制）`}
+                              onClick={() => dispatchGit('git-switch', { branch: rb, remote: true })}
+                            >
+                              <span className="branch-row-icon remote">☁</span>
+                              <span className="menu-row-text">{rb}</span>
+                              {isSwitchingThis && <span className="branch-row-tag">检出中…</span>}
+                            </button>
+                          </div>
                         )
                       })}
                       {filteredRemote.length > visibleRemote.length && (
@@ -454,6 +532,26 @@ export function BranchPicker({
               )}
             </div>
           </div>
+          {ctxMenu && (
+            <div
+              className="branch-ctx-menu"
+              style={{ left: ctxMenu.x, top: ctxMenu.y }}
+              onMouseDown={(e) => e.stopPropagation()}
+              onContextMenu={(e) => e.preventDefault()}
+            >
+              <button
+                type="button"
+                className="branch-ctx-item"
+                onClick={() => void copyBranchName(ctxMenu.branch)}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" strokeWidth="1.35" />
+                  <path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4V9A1.5 1.5 0 0 0 4 10.5H5.5" stroke="currentColor" strokeWidth="1.35" />
+                </svg>
+                <span>复制分支名称</span>
+              </button>
+            </div>
+          )}
         </>
       )}
     </>

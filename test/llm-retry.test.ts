@@ -197,3 +197,29 @@ test('配置能单独覆盖其中一个超时，其余的用默认（没传的�
   assert.equal(client.cfg.idleMs, LLM_DEFAULT_TIMEOUTS.idleMs, '显式 undefined 要回到默认值')
   assert.equal(client.cfg.timeoutMs, LLM_DEFAULT_TIMEOUTS.timeoutMs)
 })
+
+test('流式已吐字后网络中断：不再从头重试，避免界面重复输出', async () => {
+  let hits = 0
+  const srv = await serve((_req, res) => {
+    hits++
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '半段' } }] })}\n\n`)
+    // 模拟流式中途对端异常断连
+    setTimeout(() => res.destroy(new Error('reset')), 30)
+  })
+  const chunks: string[] = []
+  const client = new OpenAiClient({
+    baseURL: srv.url,
+    apiKey: 'sk-t',
+    model: 'm',
+    retries: 2,
+    retryBaseMs: 10,
+  })
+  try {
+    await assert.rejects(() => client.chat({ messages, tools: [], onText: (c) => chunks.push(c) }))
+    assert.equal(hits, 1, '已吐字后不能再发第二次请求')
+    assert.equal(chunks.join(''), '半段')
+  } finally {
+    await srv.close()
+  }
+})

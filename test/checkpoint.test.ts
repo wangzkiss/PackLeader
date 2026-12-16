@@ -85,3 +85,24 @@ test('checkpoint: 超大文件被跳过而不是拖垮撤销', async () => {
   const r = await ck.undo('s-4', 1)
   assert.deepEqual(r.skipped, [big])
 })
+
+test('snapshot 复制失败时标 skipped=true，undo 绝不能误删真实存在的原文件', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pl-ckpt-'))
+  const realFile = join(root, 'important.txt')
+  await writeFile(realFile, 'precious data', 'utf8')
+  const ckRoot = join(root, '.ckpt')
+  const ck = new Checkpoints(ckRoot)
+
+  // 预先在快照目标路径 0000 占一个目录，制造 copyFile 失败（模拟磁盘满/被占用等非 ENOENT 故障）
+  const destDir = join(ckRoot, 's-5', '1-01-c5', 'files', '0000')
+  const { mkdir } = await import('node:fs/promises')
+  await mkdir(destDir, { recursive: true })
+
+  const m = await ck.snapshot('s-5', { turn: 1, step: 1, callId: 'c5', cwd: root }, [realFile])
+  assert.equal(m.files[0]!.skipped, true)
+
+  const r = await ck.undo('s-5', 1)
+  assert.deepEqual(r.skipped, [realFile])
+  assert.deepEqual(r.removed, [])
+  assert.equal(await readFile(realFile, 'utf8'), 'precious data')
+})

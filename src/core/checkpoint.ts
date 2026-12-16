@@ -65,7 +65,18 @@ export class Checkpoints {
     for (const path of paths) {
       const entry: CheckpointEntry = { path, existed: false, beforeSha: '', bytes: 0, skipped: false }
       try {
-        const st = await stat(path)
+        let st
+        try {
+          st = await stat(path)
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            entry.existed = false // 文件不存在 = 新建，撤销时删除即可
+          } else {
+            entry.skipped = true // 权限/占用等异常无法确认原文件状态：撤销时绝不能误删
+          }
+          manifest.files.push(entry)
+          continue
+        }
         if (!st.isFile()) {
           entry.skipped = true
         } else if (st.size > this.maxFileMB * 1024 * 1024) {
@@ -80,7 +91,8 @@ export class Checkpoints {
           entry.snapshot = dest
         }
       } catch {
-        entry.existed = false // 文件不存在 = 新建，撤销时删除即可
+        // copyFile / sha256File 失败（磁盘满、文件被锁等）：原文件确实存在，绝不能标成 existed=false
+        entry.skipped = true
       }
       manifest.files.push(entry)
     }

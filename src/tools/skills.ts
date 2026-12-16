@@ -7,7 +7,8 @@
  */
 
 import { spawn } from 'node:child_process'
-import { readFile, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { killProcessTree } from '../core/proc.ts'
@@ -629,23 +630,28 @@ export function createSkillTools(opts: {
 
         const rt = await skillRuntime(opts.dataDir, def, st)
         const nodeBin = resolveNode(st.config.node)
-        // 参数经临时文件传（--args-file），避免 Windows shell 剥 JSON 引号
+        // 参数经独立临时文件传（--args-file），避免 Windows shell 剥 JSON 引号且支持并发调用互不覆盖
         let cli: string[]
+        let argsFile: string | null = null
         if (mcpTool === '--list-tools') {
           cli = ['--list-tools']
         } else {
-          const argsFile = join(rt.dir, '.last-args.json')
+          argsFile = join(rt.dir, `.args-${randomUUID()}.json`)
           await writeFile(argsFile, JSON.stringify(mcpArgs), 'utf8')
           cli = [mcpTool, '--args-file', argsFile]
         }
-        const r = await runNode(nodeBin, rt.script, cli, {
-          cwd: rt.dir,
-          env: rt.env,
-          timeoutMs: 120_000,
-          signal: ctx.signal,
-          maxBytes: ctx.maxOutputBytes,
-        })
-        return outcomeOf(r, nodeBin)
+        try {
+          const r = await runNode(nodeBin, rt.script, cli, {
+            cwd: rt.dir,
+            env: rt.env,
+            timeoutMs: 120_000,
+            signal: ctx.signal,
+            maxBytes: ctx.maxOutputBytes,
+          })
+          return outcomeOf(r, nodeBin)
+        } finally {
+          if (argsFile) await unlink(argsFile).catch(() => {})
+        }
       },
     })
   }

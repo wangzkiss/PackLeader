@@ -399,7 +399,12 @@ export class OpenAiClient {
         }
       }
     } catch (e) {
-      throw translate(e)
+      const err = translate(e)
+      // 已向界面推送过流式正文或思考内容后发生网络中断/超时，绝不再从头重试（否则界面出现重复文本）
+      if (err.retryable && (acc.text.length > 0 || acc.reasoning.length > 0)) {
+        throw new LlmError(err.message, false, { status: err.status, code: err.code })
+      }
+      throw err
     } finally {
       cleanup()
     }

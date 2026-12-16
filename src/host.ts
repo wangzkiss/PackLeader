@@ -1145,21 +1145,22 @@ async function main(): Promise<void> {
     lagState.busy = true
 
     const execPromise = (async (): Promise<void> => {
-      const turnRenderer = createRunRenderer(run)
-      const eff = sessionLlmConfig(targetSession)
-      const apiStyle = resolveApiStyle(eff.baseURL, eff.provider?.api)
-      const externalRunner = findTurnRunner(apiStyle)
-      const turnAgent = externalRunner
-        ? null
-        : await buildAgent(targetSession, {
-            memory: turnMemory,
-            tools: turnTools,
-            renderer: turnRenderer,
-            signal: runController.signal,
-            insertQueue: run.insertQueue,
-          })
-      if (turnAgent) run.agent = turnAgent
+      let turnAgent: Agent | null = null
       try {
+        const turnRenderer = createRunRenderer(run)
+        const eff = sessionLlmConfig(targetSession)
+        const apiStyle = resolveApiStyle(eff.baseURL, eff.provider?.api)
+        const externalRunner = findTurnRunner(apiStyle)
+        turnAgent = externalRunner
+          ? null
+          : await buildAgent(targetSession, {
+              memory: turnMemory,
+              tools: turnTools,
+              renderer: turnRenderer,
+              signal: runController.signal,
+              insertQueue: run.insertQueue,
+            })
+        if (turnAgent) run.agent = turnAgent
         const prepared = await prepare(text, paths, targetSession)
         const r = externalRunner
           ? await externalRunner.runTurn(
@@ -1274,18 +1275,9 @@ async function main(): Promise<void> {
     return !activeRuns.has(sid)
   }
 
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
-  for await (const raw of rl) {
-    const line = raw.trim()
-    if (!line) continue
-    let cmd: Record<string, unknown>
-    try {
-      cmd = JSON.parse(line) as Record<string, unknown>
-    } catch {
-      send({ type: 'error', message: `无法解析命令：${line.slice(0, 80)}` })
-      continue
-    }
-
+  // 紧急控制命令绕过串行队列立即执行，防止 stopSessionTurn / Session.open / rebuild-readmodel 等长耗时操作阻塞 stdin
+  const FAST_CMDS = new Set(['abort', 'approve', 'answer', 'job-kill', 'job-clear', 'ping'])
+  const handleCommand = async (cmd: Record<string, unknown>): Promise<void> => {
     switch (cmd.cmd) {
       case 'task': {
         const text = String(cmd.text ?? '').trim()
@@ -2576,10 +2568,39 @@ async function main(): Promise<void> {
     }
   }
 
+  let opChain: Promise<void> = Promise.resolve()
+  const runSafely = (cmd: Record<string, unknown>): Promise<void> =>
+    handleCommand(cmd).catch((e) => {
+      send({ type: 'error', message: `命令 ${String(cmd.cmd ?? '')} 执行失败：${(e as Error).message}` })
+    })
+
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+  for await (const raw of rl) {
+    const line = raw.trim()
+    if (!line) continue
+    let cmd: Record<string, unknown>
+    try {
+      cmd = JSON.parse(line) as Record<string, unknown>
+    } catch {
+      send({ type: 'error', message: `无法解析命令：${line.slice(0, 80)}` })
+      continue
+    }
+
+    const name = String(cmd.cmd ?? '')
+    const isUrgentInsert =
+      name === 'insert' && activeRuns.has((typeof cmd.session === 'string' && cmd.session.trim()) || session.id)
+    if (FAST_CMDS.has(name) || isUrgentInsert) {
+      void runSafely(cmd)
+    } else {
+      opChain = opChain.then(() => runSafely(cmd))
+    }
+  }
+
   // GUI 关掉（stdin 结束）时：中断所有在跑的轮次，把所有悬着的审批/提问拒掉，再退出
   for (const r of activeRuns.values()) r.controller.abort()
   approver.rejectAll()
   asker.rejectAll()
+  await opChain.catch(() => {})
   await Promise.allSettled([...activeRuns.values()].map((r) => r.promise).filter(Boolean))
   flushDeltas()
   await session.flushIndex().catch(() => {})

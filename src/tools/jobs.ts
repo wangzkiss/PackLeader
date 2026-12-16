@@ -261,6 +261,10 @@ export class JobManager {
         return
       }
       const stream = createWriteStream(job.logPath, { flags: 'a' })
+      let streamBroken = false
+      stream.on('error', () => {
+        streamBroken = true
+      })
       job.stream = stream
       const child = spawn(shell.file, shell.args(job.command), {
         cwd: job.cwd,
@@ -279,7 +283,7 @@ export class JobManager {
         job.bytes += buf.length
         job.tail = (job.tail + s).slice(-MAX_TAIL)
         if (isErr) job.stderr = (job.stderr + s).slice(-8000)
-        stream.write(buf)
+        if (!streamBroken && !stream.destroyed && stream.writable) stream.write(buf)
       }
       child.stdout?.on('data', (d: Buffer) => push(decOut.write(d)))
       child.stderr?.on('data', (d: Buffer) => push(decErr.write(d), true))

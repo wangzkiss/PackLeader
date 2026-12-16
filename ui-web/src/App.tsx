@@ -11,6 +11,7 @@ import {
   pasteImage,
   pickFiles,
   pickImages,
+  pickKnowledge,
   reportPerf,
   requestFile,
   sendCmd,
@@ -200,6 +201,9 @@ export default function App() {
           dispatch({ type: 'add-files', paths })
           dispatch({ type: 'event', e: { type: 'notice', text: `已添加 ${paths.length} 个附件` } })
         }
+      } else if (m.t === 'kb-files' && Array.isArray(m.paths)) {
+        const paths = (m.paths as unknown[]).map(String).filter(Boolean)
+        if (paths.length) void sendCmd({ cmd: 'kb-import', paths })
       } else if (m.t === 'toast' && typeof m.text === 'string') {
         dispatch({ type: 'event', e: { type: 'notice', text: m.text } })
       } else if (m.t === 'folder' && typeof m.path === 'string') {
@@ -1133,6 +1137,11 @@ export default function App() {
             void sendCmd({ cmd: 'skills-save', skills })
             setSkillsOpen(false)
           }}
+          onImportKb={() => {
+            if (hasBridge()) pickKnowledge()
+            else dispatch({ type: 'event', e: { type: 'notice', text: '请在桌面端使用导入；或把 .md 文件放进数据目录 knowledge/ 后刷新清单' } })
+          }}
+          onRemoveKb={(name) => void sendCmd({ cmd: 'kb-remove', name })}
           onLoadMcp={() => void sendCmd({ cmd: 'mcp-list' })}
           onSaveMcp={(configJson) => void sendCmd({ cmd: 'mcp-save', configJson })}
           onReconnectMcp={(name) => void sendCmd({ cmd: 'mcp-reconnect', ...(name ? { name } : {}) })}

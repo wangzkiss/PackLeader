@@ -205,6 +205,13 @@ export interface SkillField {
   defaultValue?: string
 }
 
+/** 知识库里的一份 md 文档（knowledge 技能的 kbDocs） */
+export interface KbDoc {
+  name: string
+  bytes: number
+  mtime: number
+}
+
 export interface SkillItem {
   id: string
   title: string
@@ -216,6 +223,8 @@ export interface SkillItem {
   secrets: Record<string, { set: boolean; masked: string }>
   doc: string
   dir: string
+  /** 仅 knowledge 技能：已导入的文档清单 */
+  kbDocs?: KbDoc[]
 }
 
 export interface McpToolBrief {

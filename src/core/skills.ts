@@ -9,8 +9,8 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs'
-import { cp, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { cp, mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { registerSecret } from './redact.ts'
 
@@ -62,6 +62,16 @@ export interface PublicSkill {
   doc: string
   /** 物化后的技能目录（说明里的 <skill-directory> 按它解析） */
   dir: string
+  /** 知识库技能：已导入的 md 文档清单（其他技能没有） */
+  kbDocs?: KbDoc[]
+}
+
+/** 知识库里的一份 md 文档（界面列表行） */
+export interface KbDoc {
+  name: string
+  bytes: number
+  /** 修改时间（毫秒时间戳） */
+  mtime: number
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -173,6 +183,19 @@ export const SKILL_DEFS: SkillDef[] = [
     contextHint: () =>
       '- dbx：DBX MCP 数据库连接已启用。环境分工：开发/测试库用 dbx，线上/生产库用 archery——不要混用。先 connections 确认连接名（eo-mysql-dev/eo-mysql-test 等），查陌生表先 describe；默认只读，写操作先征得用户同意再带 allowMutating=true；生产连接默认不碰。',
   },
+  {
+    id: 'knowledge',
+    title: '知识库（Markdown 导入）',
+    summary: '导入本地 .md 文档作为长期知识库：模型可列目录、搜索、读全文；在设置面板随时导入/移除。',
+    tool: 'knowledge',
+    files: ['SKILL.md'],
+    entry: '',
+    fields: [],
+    contextHint: () =>
+      '- knowledge：本地知识库已启用。用户在 设置 → 插件与 MCP → 知识库 导入的 Markdown 文档可用 knowledge 工具查阅：' +
+      'action=list 列文档；search 按关键词定位（返回命中行）；read 读全文（大文档用 offset/limit 分段）。' +
+      '回答涉及公司项目/业务约定/运维手册等领域知识时先查知识库，不要凭空编造；import/remove 由用户在设置面板操作，模型不要主动增删文档。',
+  },
 ]
 
 export const skillDefOf = (id: string): SkillDef | undefined => SKILL_DEFS.find((d) => d.id === id)
@@ -234,6 +257,8 @@ export function mergeSkills(
 
 /** 把随包资源物化到数据目录（内容一致就跳过写盘），返回技能目录 */
 export async function materializeSkill(dataDir: string, def: SkillDef): Promise<string> {
+  // 无脚本技能（如 knowledge）：不物化，直接给文档目录
+  if (!def.entry) return def.id === 'knowledge' ? knowledgeDir(dataDir) : join(dataDir, 'skills', def.id)
   const dir = join(dataDir, 'skills', def.id)
   await mkdir(dir, { recursive: true })
   for (const name of def.files) {
@@ -254,6 +279,91 @@ export async function materializeSkill(dataDir: string, def: SkillDef): Promise<
     await cp(vendorSrc, join(dir, 'node_modules'), { recursive: true })
   }
   return dir
+}
+
+// ---------------- 知识库（knowledge）：md 文档导入/清单/移除 ----------------
+
+/** 知识库文档目录：dataDir/knowledge（与技能脚本目录分开，物化/清理技能不会碰它） */
+export const knowledgeDir = (dataDir: string): string => join(dataDir, 'knowledge')
+
+/** 只认 .md/.markdown/.txt 的纯文本文档；文件名去掉路径分隔符防目录穿越 */
+export function sanitizeKbName(raw: string): string | null {
+  const name = basename(raw.trim()).replace(/[\\/:*?"<>|]/g, '_')
+  if (!name || name === '.' || name === '..') return null
+  if (!/\.(md|markdown|txt)$/i.test(name)) return null
+  return name
+}
+
+/** 单份文档大小上限（1MB）：知识库是给模型读的，不是网盘 */
+export const KB_MAX_BYTES = 1024 * 1024
+
+/** 导入一批本地文件到知识库；同名覆盖。返回逐文件结果（成功的名字 / 失败原因） */
+export async function importKbFiles(
+  dataDir: string,
+  paths: string[],
+): Promise<{ imported: string[]; skipped: { path: string; reason: string }[] }> {
+  const dir = knowledgeDir(dataDir)
+  await mkdir(dir, { recursive: true })
+  const imported: string[] = []
+  const skipped: { path: string; reason: string }[] = []
+  for (const p of paths) {
+    const name = sanitizeKbName(p)
+    if (!name) {
+      skipped.push({ path: p, reason: '只支持 .md/.markdown/.txt 文件' })
+      continue
+    }
+    try {
+      const st = await stat(p)
+      if (!st.isFile()) {
+        skipped.push({ path: p, reason: '不是文件' })
+        continue
+      }
+      if (st.size > KB_MAX_BYTES) {
+        skipped.push({ path: p, reason: `超过单文件上限 ${Math.round(KB_MAX_BYTES / 1024)}KB` })
+        continue
+      }
+      const data = await readFile(p)
+      await writeFile(join(dir, name), data)
+      imported.push(name)
+    } catch (e) {
+      skipped.push({ path: p, reason: (e as Error).message })
+    }
+  }
+  return { imported, skipped }
+}
+
+/** 知识库文档清单（按名字排序；目录不存在＝空） */
+export async function listKbDocs(dataDir: string): Promise<KbDoc[]> {
+  const dir = knowledgeDir(dataDir)
+  let names: string[]
+  try {
+    names = await readdir(dir)
+  } catch {
+    return []
+  }
+  const out: KbDoc[] = []
+  for (const name of names) {
+    if (!sanitizeKbName(name)) continue
+    try {
+      const st = await stat(join(dir, name))
+      if (st.isFile()) out.push({ name, bytes: st.size, mtime: st.mtimeMs })
+    } catch {
+      /* 刚被删掉 */
+    }
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/** 移除一份文档；名字非法或不存在返回 false */
+export async function removeKbDoc(dataDir: string, name: string): Promise<boolean> {
+  const clean = sanitizeKbName(name)
+  if (!clean || clean !== name.trim()) return false
+  try {
+    await unlink(join(knowledgeDir(dataDir), clean))
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** SKILL.md 全文（读随包资源；物化前也能看） */
@@ -294,6 +404,7 @@ export async function publicSkills(
       secrets,
       doc: skillDoc(def),
       dir,
+      ...(def.id === 'knowledge' ? { kbDocs: await listKbDocs(dataDir) } : {}),
     })
   }
   return out

@@ -43,7 +43,7 @@ import {
 import type { PerfMode, Provider, ReasoningEffort } from './core/settings.ts'
 import { PerfLog, resolveLogsDir, shouldEmitResSample, type ResThrottleState } from './core/perf.ts'
 import { registerSecret } from './core/redact.ts'
-import { formatSkillsContext, publicSkills, registerSkillSecrets, type SkillState } from './core/skills.ts'
+import { formatSkillsContext, importKbFiles, publicSkills, registerSkillSecrets, removeKbDoc, type SkillState } from './core/skills.ts'
 import {
   McpManager,
   cleanMcpServers,
@@ -1644,6 +1644,40 @@ async function main(): Promise<void> {
           send({ type: 'skills', skills: await publicSkills(opts.dataDir, skillStates), saved: true })
         } catch (e) {
           send({ type: 'error', message: `保存技能配置失败：${(e as Error).message}` })
+        }
+        break
+      }
+      case 'kb-import': {
+        // 知识库导入：壳的文件选择框给绝对路径，这里复制进 dataDir/knowledge（同名覆盖）
+        const paths = Array.isArray(cmd.paths) ? (cmd.paths as unknown[]).map(String).filter(Boolean) : []
+        if (!paths.length) {
+          send({ type: 'error', message: 'kb-import 需要 paths 数组' })
+          break
+        }
+        try {
+          const r = await importKbFiles(opts.dataDir, paths)
+          const parts: string[] = []
+          if (r.imported.length) parts.push(`已导入 ${r.imported.length} 份文档（${r.imported.join('、')}）`)
+          for (const s of r.skipped) parts.push(`跳过 ${s.path}：${s.reason}`)
+          send({ type: 'notice', text: parts.join('；') || '没有可导入的文档' })
+          send({ type: 'skills', skills: await publicSkills(opts.dataDir, skillStates) })
+        } catch (e) {
+          send({ type: 'error', message: `导入知识库失败：${(e as Error).message}` })
+        }
+        break
+      }
+      case 'kb-remove': {
+        const name = typeof cmd.name === 'string' ? cmd.name : ''
+        if (!name) {
+          send({ type: 'error', message: 'kb-remove 需要 name' })
+          break
+        }
+        try {
+          const ok = await removeKbDoc(opts.dataDir, name)
+          send({ type: 'notice', text: ok ? `已从知识库移除 ${name}` : `移除失败：${name} 不存在或名字非法` })
+          send({ type: 'skills', skills: await publicSkills(opts.dataDir, skillStates) })
+        } catch (e) {
+          send({ type: 'error', message: `移除知识库文档失败：${(e as Error).message}` })
         }
         break
       }

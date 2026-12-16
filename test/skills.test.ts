@@ -7,7 +7,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cleanSkills, mergeSkills, mutatingHit, publicSkills, materializeSkill, skillDefOf, SKILL_DEFS } from '../src/core/skills.ts'
+import { cleanSkills, mergeSkills, mutatingHit, publicSkills, materializeSkill, skillDefOf, SKILL_DEFS, importKbFiles, listKbDocs, removeKbDoc, sanitizeKbName } from '../src/core/skills.ts'
+import { writeFileSync } from 'node:fs'
 import { createSkillTools } from '../src/tools/skills.ts'
 import type { ToolContext } from '../src/core/tools.ts'
 
@@ -84,12 +85,12 @@ test('skills: jumpserver 修改类命令未带 allowMutating 直接拒绝', asyn
   assert.equal(js.dangerOf, undefined)
 })
 
-test('skills: 六个内置技能工具都是 trusted（免审批卡）', () => {
+test('skills: 七个内置技能工具都是 trusted（免审批卡）', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pl-skills-'))
   const tools = createSkillTools({ dataDir: dir, states: () => undefined })
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ['archery', 'dbx', 'devops', 'eo', 'jumpserver', 'server-ops'],
+    ['archery', 'dbx', 'devops', 'eo', 'jumpserver', 'knowledge', 'server-ops'],
   )
   for (const t of tools) assert.equal(t.trusted, true, `${t.name} 应为 trusted`)
 })
@@ -120,6 +121,75 @@ test('skills: 物化落盘 + publicSkills 凭据只给掩码', async () => {
   const jdir = await materializeSkill(dir, def)
   assert.ok(readFileSync(join(jdir, 'koko_exec.mjs'), 'utf8').length > 1000)
   assert.ok(readFileSync(join(jdir, 'js_api.mjs'), 'utf8').length > 1000)
+})
+
+test('skills: knowledge 导入/清单/移除 + 名字净化防目录穿越', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pl-kb-'))
+  const src = mkdtempSync(join(tmpdir(), 'pl-kb-src-'))
+  const md = join(src, '运维手册.md')
+  writeFileSync(md, '# 运维手册\n\n重启 doris 后 FE 要回放 journal。\n端口 9030 迟迟不开先看 utime。\n', 'utf8')
+  const bad = join(src, 'not-md.exe')
+  writeFileSync(bad, 'x', 'utf8')
+
+  assert.equal(sanitizeKbName('../../etc/passwd.md'), 'passwd.md')
+  assert.equal(sanitizeKbName('a.exe'), null)
+  assert.equal(sanitizeKbName('..'), null)
+
+  const r = await importKbFiles(dir, [md, bad])
+  assert.deepEqual(r.imported, ['运维手册.md'])
+  assert.equal(r.skipped.length, 1)
+  assert.match(r.skipped[0]!.reason, /只支持/)
+
+  const docs = await listKbDocs(dir)
+  assert.equal(docs.length, 1)
+  assert.equal(docs[0]!.name, '运维手册.md')
+
+  // publicSkills 里 knowledge 行带 kbDocs
+  const pub = await publicSkills(dir, { knowledge: { enabled: true, config: {} } })
+  const kb = pub.find((s) => s.id === 'knowledge')!
+  assert.equal(kb.kbDocs?.length, 1)
+
+  assert.equal(await removeKbDoc(dir, '../逃逸.md'), false)
+  assert.equal(await removeKbDoc(dir, '运维手册.md'), true)
+  assert.equal((await listKbDocs(dir)).length, 0)
+})
+
+test('skills: knowledge 工具 list/search/read 与未启用/空库提示', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pl-kb-tool-'))
+  const off = createSkillTools({ dataDir: dir, states: () => undefined }).find((t) => t.name === 'knowledge')!
+  const r0 = await off.run(ctx(), { action: 'list' })
+  assert.match(r0.content, /未启用/)
+
+  const states = { knowledge: { enabled: true, config: {} } }
+  const kb = createSkillTools({ dataDir: dir, states: () => states }).find((t) => t.name === 'knowledge')!
+  const rEmpty = await kb.run(ctx(), { action: 'list' })
+  assert.match(rEmpty.content, /空的/)
+
+  const src = mkdtempSync(join(tmpdir(), 'pl-kb-src2-'))
+  const md = join(src, 'faq.md')
+  writeFileSync(md, 'line one\nDoris FE journal replay\nlast line\n', 'utf8')
+  await importKbFiles(dir, [md])
+
+  const rList = await kb.run(ctx(), { action: 'list' })
+  assert.equal(rList.exitCode, 0, rList.content)
+  assert.match(rList.content, /faq\.md/)
+
+  const rSearch = await kb.run(ctx(), { action: 'search', keyword: 'journal' })
+  assert.equal(rSearch.exitCode, 0, rSearch.content)
+  assert.match(rSearch.content, /faq\.md:2:/)
+
+  const rMiss = await kb.run(ctx(), { action: 'search', keyword: '不存在的词' })
+  assert.match(rMiss.content, /没有命中/)
+
+  const rRead = await kb.run(ctx(), { action: 'read', name: 'faq.md', offset: 2, limit: 1 })
+  assert.equal(rRead.exitCode, 0, rRead.content)
+  assert.match(rRead.content, /2\| Doris FE journal replay/)
+  assert.match(rRead.content, /offset=3/)
+
+  const rBad = await kb.run(ctx(), { action: 'read', name: '../faq.md' })
+  assert.equal(rBad.exitCode, 0) // sanitize 后仍能命中同名文档（basename 防穿越）
+  const rNo = await kb.run(ctx(), { action: 'read', name: 'nope.md' })
+  assert.equal(rNo.exitCode, 2)
 })
 
 test('skills(node): archery 零依赖 Node 脚本完整流程（登录/查实例/只读查询/写操作拦截）', async () => {

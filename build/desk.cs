@@ -704,7 +704,8 @@ namespace PackLeader
                     return;
                 }
                 if (t == "pick-files") { PickFiles(); return; }
-            if (t == "pick-images") { PickImages(); return; }
+                if (t == "pick-images") { PickImages(); return; }
+                if (t == "pick-kb") { PickKnowledge(); return; }
                 if (t == "paste-image") { PasteImage(); return; }
                 if (t == "pick-folder") { PickFolder(); return; }
                 if (t == "read-file") { ReadFileForUi(line); return; }
@@ -1036,6 +1037,38 @@ namespace PackLeader
                 }
             }
             catch (Exception ex) { Log("pick-images: " + ex.Message); }
+        }
+
+        private void PickKnowledge()
+        {
+            try
+            {
+                using (OpenFileDialog dlg = new OpenFileDialog())
+                {
+                    dlg.Title = "导入知识库文档";
+                    dlg.Multiselect = true;
+                    dlg.Filter = "Markdown/文本 (*.md;*.markdown;*.txt)|*.md;*.markdown;*.txt|所有文件 (*.*)|*.*";
+                    if (dlg.ShowDialog(this) == DialogResult.OK) PostKbFiles(dlg.FileNames);
+                }
+            }
+            catch (Exception ex) { Log("pick-kb: " + ex.Message); }
+        }
+
+        /** 知识库导入选中的路径：发 {t:'kb-files'}，前端转成 host 的 kb-import 命令（不进聊天附件） */
+        private void PostKbFiles(IEnumerable<string> paths)
+        {
+            if (_web == null || _web.CoreWebView2 == null) return;
+            StringBuilder b = new StringBuilder();
+            b.Append("{\"t\":\"kb-files\",\"paths\":[");
+            bool first = true;
+            foreach (string p in paths)
+            {
+                if (!first) b.Append(',');
+                first = false;
+                b.Append(SimpleJson.Quote(p));
+            }
+            b.Append("]}");
+            try { _web.CoreWebView2.PostWebMessageAsJson(b.ToString()); } catch { }
         }
 
         private void PasteImage()

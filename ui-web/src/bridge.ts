@@ -114,6 +114,11 @@ export function pickImages(): void {
   wv?.postMessage(JSON.stringify({ t: 'pick-images' }))
 }
 
+/** 打开知识库文档选择框（只筛 md/markdown/txt，壳用 {t:'kb-files'} 发回来） */
+export function pickKnowledge(): void {
+  wv?.postMessage(JSON.stringify({ t: 'pick-kb' }))
+}
+
 /** 让壳把剪贴板里的图片存成临时文件，再走 {t:'files'} */
 export function pasteImage(): void {
   wv?.postMessage(JSON.stringify({ t: 'paste-image' }))

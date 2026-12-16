@@ -14,6 +14,10 @@ interface Props {
   mcpConfigJson: string
   onLoad: () => void
   onSave: (payload: Record<string, { enabled: boolean; config: Record<string, string> }>) => void
+  /** 知识库：打开系统文件选择框导入 md（壳 pick-kb → host kb-import） */
+  onImportKb: () => void
+  /** 知识库：移除一份文档（host kb-remove） */
+  onRemoveKb: (name: string) => void
   onLoadMcp: () => void
   onSaveMcp: (configJson: string) => void
   onReconnectMcp: (name?: string) => void
@@ -26,6 +30,8 @@ export function SkillsPanel({
   mcpConfigJson,
   onLoad,
   onSave,
+  onImportKb,
+  onRemoveKb,
   onLoadMcp,
   onSaveMcp,
   onReconnectMcp,
@@ -92,7 +98,14 @@ export function SkillsPanel({
 
         <div className="settings-scroll">
           {tab === 'skills' ? (
-            <SkillsSection skills={skills} onLoad={onLoad} onSave={onSave} onRegisterSave={registerSave} />
+            <SkillsSection
+              skills={skills}
+              onLoad={onLoad}
+              onSave={onSave}
+              onRegisterSave={registerSave}
+              onImportKb={onImportKb}
+              onRemoveKb={onRemoveKb}
+            />
           ) : (
             <McpSection
               servers={mcpServers}

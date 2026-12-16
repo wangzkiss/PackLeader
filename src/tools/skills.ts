@@ -7,7 +7,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { killProcessTree } from '../core/proc.ts'
@@ -15,8 +15,11 @@ import type { Tool, ToolContext, ToolOutcome } from '../core/tools.ts'
 import { needString, optNumber, optString } from '../core/tools.ts'
 import {
   SKILL_DEFS,
+  knowledgeDir,
+  listKbDocs,
   mutatingHit,
   resolveNode,
+  sanitizeKbName,
   skillRuntime,
   type SkillDef,
   type SkillState,
@@ -643,6 +646,91 @@ export function createSkillTools(opts: {
           maxBytes: ctx.maxOutputBytes,
         })
         return outcomeOf(r, nodeBin)
+      },
+    })
+  }
+
+  // ---------- knowledge：本地 Markdown 知识库（纯 Node 实现，不起子进程） ----------
+  {
+    const def = defOf('knowledge')
+    const KB_ACTIONS = ['list', 'read', 'search'] as const
+    tools.push({
+      name: 'knowledge',
+      description:
+        '查阅用户导入的本地 Markdown 知识库（项目约定/运维手册/业务口径等领域资料）。' +
+        'action=list 列全部文档（名字/大小/更新时间）；search 按关键词（正则，ignore_case 默认 true）搜所有文档，返回 文档:行号: 内容；read 读一份文档全文（name 必填，大文档用 offset/limit 分段，行号从 1 起）。' +
+        '回答涉及公司项目/业务约定等领域知识时先查知识库，查不到就明说，不要编造；引用时注明文档名。' +
+        '文档的导入/移除由用户在 设置 → 插件与 MCP → 知识库 操作，模型不要主动增删。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: [...KB_ACTIONS], description: '要做的动作' },
+          name: { type: 'string', description: '文档名（read 必填，用 list 里的名字）' },
+          keyword: { type: 'string', description: '搜索关键词/正则（search 必填）' },
+          ignore_case: { type: 'boolean', description: 'search 忽略大小写，默认 true' },
+          offset: { type: 'integer', description: 'read 从第几行开始（1 起），默认 1' },
+          limit: { type: 'integer', description: 'read 最多读多少行，默认全部（最多 2000）' },
+          max_results: { type: 'integer', description: 'search 最多返回多少条命中，默认 100' },
+        },
+        required: ['action'],
+      },
+      permission: 'read',
+      trusted: true,
+      run: async (_ctx, args) => {
+        const action = needString(args, 'action')
+        if (!(KB_ACTIONS as readonly string[]).includes(action))
+          return { content: `未知 action：${action}（可用：${KB_ACTIONS.join('/')}）`, exitCode: 2 }
+        const st = opts.states()?.[def.id]
+        if (!st?.enabled) return { content: '技能 knowledge 未启用：在 设置 → 插件与 MCP → 知识库 里打开它。', exitCode: 1 }
+        const docs = await listKbDocs(opts.dataDir)
+        if (!docs.length)
+          return { content: '知识库是空的：请用户在 设置 → 插件与 MCP → 知识库 点「导入文档」添加 .md 文件。', exitCode: 0 }
+
+        if (action === 'list') {
+          const lines = docs.map(
+            (d) => `${d.name}\t${(d.bytes / 1024).toFixed(1)}KB\t更新于 ${new Date(d.mtime).toLocaleString('zh-CN')}`,
+          )
+          return { content: `知识库共 ${docs.length} 份文档：\n${lines.join('\n')}`, exitCode: 0 }
+        }
+
+        if (action === 'read') {
+          const raw = needString(args, 'name')
+          const name = sanitizeKbName(raw)
+          if (!name || !docs.some((d) => d.name === name))
+            return { content: `文档不存在：${raw}（先用 action=list 看有哪些）`, exitCode: 2 }
+          const text = await readFile(join(knowledgeDir(opts.dataDir), name), 'utf8')
+          const lines = text.split(/\r?\n/)
+          const offset = Math.max(1, Math.round(optNumber(args, 'offset') ?? 1))
+          const limit = Math.min(2000, Math.max(1, Math.round(optNumber(args, 'limit') ?? 2000)))
+          const slice = lines.slice(offset - 1, offset - 1 + limit)
+          const body = slice.map((l, i) => `${offset + i}| ${l}`).join('\n')
+          const next = offset - 1 + limit < lines.length ? `\n…（未读完，共 ${lines.length} 行，续读传 offset=${offset + limit}）` : ''
+          return { content: `=== ${name}（第 ${offset}-${Math.min(lines.length, offset - 1 + slice.length)} 行 / 共 ${lines.length} 行）===\n${body}${next}`, exitCode: 0 }
+        }
+
+        // search
+        const keyword = needString(args, 'keyword')
+        let re: RegExp
+        try {
+          re = new RegExp(keyword, args.ignore_case === false ? '' : 'i')
+        } catch (e) {
+          return { content: `keyword 不是合法正则：${(e as Error).message}`, exitCode: 2 }
+        }
+        const max = Math.min(500, Math.max(1, Math.round(optNumber(args, 'max_results') ?? 100)))
+        const hits: string[] = []
+        let total = 0
+        for (const d of docs) {
+          const text = await readFile(join(knowledgeDir(opts.dataDir), d.name), 'utf8')
+          const lines = text.split(/\r?\n/)
+          for (let i = 0; i < lines.length; i++) {
+            if (!re.test(lines[i]!)) continue
+            total++
+            if (hits.length < max) hits.push(`${d.name}:${i + 1}: ${lines[i]!.trim().slice(0, 300)}`)
+          }
+        }
+        if (!total) return { content: `没有命中「${keyword}」（共搜了 ${docs.length} 份文档）；换个关键词或用 list+read 浏览。`, exitCode: 0 }
+        const more = total > hits.length ? `\n…（共 ${total} 处命中，只列前 ${hits.length} 条；收窄关键词或调 max_results）` : ''
+        return { content: hits.join('\n') + more, exitCode: 0 }
       },
     })
   }

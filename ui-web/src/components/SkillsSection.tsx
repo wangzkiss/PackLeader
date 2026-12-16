@@ -12,6 +12,10 @@ interface Props {
   onSave: (payload: Record<string, { enabled: boolean; config: Record<string, string> }>) => void
   /** 注册保存动作给面板底部按钮（保存按钮在 SkillsPanel 的 foot 里，替代原「关闭」位置） */
   onRegisterSave?: (fn: (() => void) | null, state: { dirty: boolean; saving: boolean; ready: boolean }) => void
+  /** 知识库：导入 md 文档（即时生效，不走底部保存） */
+  onImportKb?: () => void
+  /** 知识库：移除一份文档（即时生效） */
+  onRemoveKb?: (name: string) => void
 }
 
 interface Draft {
@@ -19,7 +23,7 @@ interface Draft {
   config: Record<string, string>
 }
 
-export function SkillsSection({ skills, onLoad, onSave, onRegisterSave }: Props) {
+export function SkillsSection({ skills, onLoad, onSave, onRegisterSave, onImportKb, onRemoveKb }: Props) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const [docOpen, setDocOpen] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -102,11 +106,45 @@ export function SkillsSection({ skills, onLoad, onSave, onRegisterSave }: Props)
                 <span className="skill-title">{s.title}</span>
                 <code className="skill-tool mono">{s.tool}</code>
               </label>
+              {s.id === 'knowledge' && (
+                <button type="button" className="mc-btn kb-import-btn" onClick={() => onImportKb?.()}>
+                  ＋ 导入文档
+                </button>
+              )}
               <button type="button" className="mc-btn" onClick={() => setDocOpen(showDoc ? null : s.id)}>
                 {showDoc ? '收起说明' : '查看说明'}
               </button>
             </div>
             <div className="skill-summary">{s.summary}</div>
+
+            {s.id === 'knowledge' && (
+              <div className="kb-docs">
+                {(s.kbDocs?.length ?? 0) === 0 ? (
+                  <div className="kb-empty">还没有文档：点「＋ 导入文档」选择 .md / .markdown / .txt 文件（同名覆盖，单文件 ≤ 1MB）。</div>
+                ) : (
+                  <>
+                    <div className="kb-docs-head">已导入 {s.kbDocs!.length} 份文档（导入/移除即时生效，无需保存）</div>
+                    {s.kbDocs!.map((doc) => (
+                      <div key={doc.name} className="kb-doc-row">
+                        <span className="kb-doc-name mono" title={doc.name}>{doc.name}</span>
+                        <span className="kb-doc-meta mono">
+                          {(doc.bytes / 1024).toFixed(1)}KB · {new Date(doc.mtime).toLocaleDateString('zh-CN')}
+                        </span>
+                        <button
+                          type="button"
+                          className="kb-doc-remove"
+                          title={`从知识库移除 ${doc.name}（不删原文件）`}
+                          aria-label={`移除 ${doc.name}`}
+                          onClick={() => onRemoveKb?.(doc.name)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
 
             {showDoc && (
               <div className="skill-doc">

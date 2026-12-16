@@ -3445,6 +3445,79 @@ pre,
   gap: 8px 10px;
 }
 
+/* ---- 知识库（knowledge 技能卡片）：导入按钮 + 文档清单 ---- */
+
+.kb-import-btn {
+  margin-left: auto;
+  color: #93c5fd;
+  border-color: rgba(96, 165, 250, 0.4);
+}
+
+.kb-docs {
+  margin-top: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 7px;
+  background: #0f1115;
+  padding: 6px 10px;
+}
+
+.kb-empty {
+  color: var(--fainter);
+  font-size: 11px;
+  line-height: 1.6;
+  padding: 4px 0;
+}
+
+.kb-docs-head {
+  color: var(--faint);
+  font-size: 10.5px;
+  padding: 2px 0 6px;
+}
+
+.kb-doc-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.kb-doc-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #c6ccd4;
+  font-size: 11px;
+}
+
+.kb-doc-meta {
+  flex-shrink: 0;
+  color: var(--fainter);
+  font-size: 10px;
+}
+
+.kb-doc-remove {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  line-height: 16px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fainter);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.kb-doc-remove:hover {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.4);
+  background: rgba(248, 113, 113, 0.08);
+}
+
 .skill-field-label {
   margin-bottom: 4px;
   color: var(--faint);

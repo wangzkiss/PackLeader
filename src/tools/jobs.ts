@@ -3,7 +3,7 @@
  * 作业输出全量落盘（dataDir/jobs/<id>.log），内存只留尾部；
  * job_output 按字节游标增量读，job_kill 杀整棵进程树。
  */
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createWriteStream, type WriteStream } from 'node:fs'
 import { mkdir, open, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -169,16 +169,19 @@ export class JobManager {
   }
 
   /**
-   * 进程退出前调用：把所有还在跑的作业全部终止（跨会话），避免 shell 子进程成孤儿继续跑。
+   * 进程退出前调用：把所有尚未结束的作业全部同步终止（包含刚被 job-kill 标成 killed 但尚未退出的作业），
+   * 避免 taskkill 还没执行完就被外层强杀导致 shell 子进程成孤儿继续跑。
    * 只杀不摘记录——进程马上要退出了，没必要再推一次快照。
    */
   killAll(): number {
     let n = 0
     for (const j of this.list(true)) {
+      if (j.endedAt) continue
       if (j.status === 'running') {
-        this.kill(j.id)
+        j.status = 'killed'
         n++
       }
+      this.terminatePid(j, true)
     }
     return n
   }
@@ -400,6 +403,51 @@ export class JobManager {
     return { text, next, done }
   }
 
+  private terminatePid(job: Job, sync: boolean): void {
+    const pid = job.pid
+    if (!pid) return
+    if (process.platform === 'win32') {
+      if (sync) {
+        try {
+          spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore',
+            timeout: 2_000,
+          })
+          return
+        } catch {
+          /* 回退 child.kill */
+        }
+      } else {
+        try {
+          const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore',
+          })
+          killer.on('error', () => undefined)
+          return
+        } catch {
+          /* 回退 child.kill */
+        }
+      }
+      try {
+        job.child?.kill()
+      } catch {
+        /* 已退出 */
+      }
+    } else {
+      try {
+        process.kill(-pid, 'SIGKILL')
+      } catch {
+        try {
+          job.child?.kill('SIGKILL')
+        } catch {
+          /* 已退出 */
+        }
+      }
+    }
+  }
+
   /** 杀整棵进程树（Windows taskkill /T，POSIX 进程组） */
   kill(id: string): { ok: boolean; message: string } {
     const job = this.jobs.get(id)
@@ -407,22 +455,8 @@ export class JobManager {
     if (job.status !== 'running') return { ok: false, message: `作业 ${id} 已结束（${job.status}）` }
     job.status = 'killed'
     if (!job.foreground) this.notify()
+    this.terminatePid(job, false)
     const pid = job.pid
-    if (pid) {
-      if (process.platform === 'win32') {
-        spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true })
-      } else {
-        try {
-          process.kill(-pid, 'SIGKILL')
-        } catch {
-          try {
-            job.child?.kill('SIGKILL')
-          } catch {
-            /* 已退出 */
-          }
-        }
-      }
-    }
     return { ok: true, message: `已终止作业 ${id}${pid ? `（pid ${pid}）` : ''}` }
   }
 

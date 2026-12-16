@@ -195,7 +195,7 @@ describe('McpManager 与 Stdio 协议端到端', () => {
       assert.ok(echoTool)
       assert.equal(echoTool.permission, 'read')
       const out = await echoTool.run(
-        { root: dir, spillDir: dir, dataDir: dir, maxOutputBytes: 65536, readFiles: new Set() },
+        { root: dir, spillDir: dir, dataDir: dir, maxOutputBytes: 65536 },
         { text: 'hello' },
       )
       assert.equal(out.content, 'echo:hello|client=claude-code')
@@ -204,7 +204,7 @@ describe('McpManager 与 Stdio 协议端到端', () => {
       const failTool = registry.get('mcp__kite__fail_demo')
       assert.ok(failTool)
       await assert.rejects(
-        () => failTool.run({ root: dir, spillDir: dir, dataDir: dir, maxOutputBytes: 65536, readFiles: new Set() }, {}),
+        () => failTool.run({ root: dir, spillDir: dir, dataDir: dir, maxOutputBytes: 65536 }, {}),
         /simulated mcp error/,
       )
 
@@ -241,7 +241,7 @@ describe('McpManager 与 Stdio 协议端到端', () => {
       const echo = manager.tools().find((t) => t.name === 'mcp__lspkit__echo')
       assert.ok(echo)
       const res = await echo.run(
-        { root: dir, spillDir: dir, dataDir: dir, maxOutputBytes: 65536, readFiles: new Set() },
+        { root: dir, spillDir: dir, dataDir: dir, maxOutputBytes: 65536 },
         { text: '你好世界' },
       )
       assert.equal(res.content, 'echo:你好世界|client=packleader')

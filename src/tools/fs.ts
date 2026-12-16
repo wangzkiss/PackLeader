@@ -177,7 +177,7 @@ export function createFsTools(root: string): Tool[] {
    * 工具自己写/改/搬/删之后主动失效，外部改动靠 mtime + size 兜住。
    */
   const READ_CACHE_LIMIT = 300
-  const readCache = new Map<string, { mtimeMs: number; size: number; content: string }>()
+  const readCache = new Map<string, { mtimeMs: number; size: number }>()
   const readKey = (file: string, args: Record<string, unknown>) =>
     `${file}\u0000${JSON.stringify({ offset: args.offset ?? null, limit: args.limit ?? null, ranges: args.ranges ?? null })}`
   const dropReadCache = (file: string) => {
@@ -186,10 +186,10 @@ export function createFsTools(root: string): Tool[] {
     const dirPrefix = `${file}${sep}\u0000`
     for (const k of [...readCache.keys()]) if (k.startsWith(prefix) || k.startsWith(dirPrefix)) readCache.delete(k)
   }
-  const rememberRead = (key: string, mtimeMs: number, size: number, content: string) => {
+  const rememberRead = (key: string, mtimeMs: number, size: number) => {
     // 重新插入保证「最近用过的在最后」，超过上限就丢最旧的
     readCache.delete(key)
-    readCache.set(key, { mtimeMs, size, content })
+    readCache.set(key, { mtimeMs, size })
     if (readCache.size > READ_CACHE_LIMIT) {
       const oldest = readCache.keys().next().value
       if (oldest !== undefined) readCache.delete(oldest)
@@ -230,13 +230,11 @@ export function createFsTools(root: string): Tool[] {
       const key = readKey(file, args)
       const hit = readCache.get(key)
       if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
-        ctx.readFiles.add(file)
         return {
           content: `[未变] ${rel(root, file)} 与上次读取时完全相同（${fmtSize(st.size)}，${fmtTime(st.mtimeMs)}），正文同上次返回，这里不再重复。要看别的地方就换 offset/limit。`,
         }
       }
       const text = await readFile(file, 'utf8')
-      ctx.readFiles.add(file)
       const lines = text.split('\n')
       // 按字节预算切片，避免读出一个 90KB 的结果又被上层截断（白读一次）
       const budget = 48 * 1024
@@ -272,7 +270,7 @@ export function createFsTools(root: string): Tool[] {
           blocks.push(`【${offset}-${offset + picked.length - 1}】\n${withLineNo(offset, picked)}`)
         }
         const content = `${rel(root, file)}（共 ${lines.length} 行，${rawRanges.length} 段）\n${blocks.join('\n\n')}`
-        rememberRead(key, st.mtimeMs, st.size, content)
+        rememberRead(key, st.mtimeMs, st.size)
         return { content }
       }
 
@@ -282,7 +280,7 @@ export function createFsTools(root: string): Tool[] {
       const nextLine = taken.offset + taken.picked.length
       const footer = nextLine <= lines.length ? `\n[还有 ${lines.length - nextLine + 1} 行，用 offset=${nextLine} 继续]` : ''
       const content = `${rel(root, file)} (共 ${lines.length} 行，本次 ${taken.offset}-${taken.offset + taken.picked.length - 1})\n${withLineNo(taken.offset, taken.picked)}${footer}`
-      rememberRead(key, st.mtimeMs, st.size, content)
+      rememberRead(key, st.mtimeMs, st.size)
       return { content }
     },
   }

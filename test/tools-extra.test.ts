@@ -25,7 +25,6 @@ async function ws() {
     root,
     spillDir: join(root, '.spill'),
     maxOutputBytes: 64 * 1024,
-    readFiles: new Set<string>(),
   }
   const fsTools = new Map<string, Tool>(createFsTools(root).map((t) => [t.name, t]))
   const rtTools = new Map<string, Tool>(createRuntimeTools({ root }).map((t) => [t.name, t]))

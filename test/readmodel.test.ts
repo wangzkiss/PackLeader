@@ -105,7 +105,7 @@ test('readmodel: 自动验证与中途插话不覆盖原提问，且保留附件
   await s.append({
     kind: 'user/message',
     text: '原始提问',
-    files: [{ name: 'spec.png', path: '/tmp/spec.png', mime: 'image/png', bytes: 123, kind: 'image' }],
+    files: [{ name: 'spec.png', path: '/tmp/spec.png', mime: 'image/png', bytes: 123 }],
   })
   // 中途插话 + 自动验证回灌，都不应该覆盖 userText
   await s.append({ kind: 'user/message', text: '顺便补一句' })

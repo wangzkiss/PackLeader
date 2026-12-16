@@ -142,9 +142,9 @@ test('压缩时优先压缩 tool 结果，保护 assistant 的 Markdown 结论�
 test('摘要转写里不能出现「已压缩 N 字符」占位符（模型会模仿它把结论写成占位符）', async () => {
   const { renderTranscriptForSummary } = await import('../src/core/compact.ts')
   const events: SessionEvent[] = [
-    { seq: 1, kind: 'user/message', text: '查一下' } as SessionEvent,
-    { seq: 2, kind: 'tool/result', name: 'shell', ok: true, content: 'x'.repeat(5000), ms: 1 } as SessionEvent,
-    { seq: 3, kind: 'assistant/message', text: '结论', reasoning: '', toolCalls: [], ms: 1, finish: 'stop' } as SessionEvent,
+    { seq: 1, at: 0, kind: 'user/message', text: '查一下' } as SessionEvent,
+    { seq: 2, at: 0, kind: 'tool/result', name: 'shell', ok: true, content: 'x'.repeat(5000), ms: 1 } as SessionEvent,
+    { seq: 3, at: 0, kind: 'assistant/message', text: '结论', reasoning: '', toolCalls: [], ms: 1, finish: 'stop' } as SessionEvent,
   ]
   const text = renderTranscriptForSummary(events)
   assert.ok(!/已压缩\s*\d+\s*字符/.test(text), '转写里混进了压缩占位符')
@@ -265,14 +265,14 @@ test('Agent.compactNow：两阶段（先剪枝再摘要）且摘要调用复用�
   tools.register({
     name: 'read',
     description: 'read file',
-    danger: 'read',
-    schema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+    permission: 'read',
+    parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
     async run() {
-      return { ok: true, content: '' }
+      return { content: '' }
     },
   })
 
-  const audit = new Audit(dataDir)
+  const audit = await Audit.open(join(dataDir, 'audit.db'))
   try {
     const agent = new Agent({
       session: s,
@@ -342,7 +342,7 @@ test('Agent.compactIfNeeded：自动压力模式下若剪枝工具输出已解�
     },
   } as unknown as OpenAiClient
 
-  const audit = new Audit(dataDir)
+  const audit = await Audit.open(join(dataDir, 'audit.db'))
   try {
     const agent = new Agent({
       session: s,

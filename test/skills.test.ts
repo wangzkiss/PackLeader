@@ -16,7 +16,6 @@ const ctx = (): ToolContext => ({
   root: process.cwd(),
   spillDir: tmpdir(),
   maxOutputBytes: 64 * 1024,
-  readFiles: new Set<string>(),
 })
 
 test('skills: cleanSkills 丢掉认不出的 id，值转字符串', () => {
@@ -427,7 +426,7 @@ test('skills(node): jumpserver 零依赖 Node 脚本完整流程（koko WS 终�
   })
 
   // 简易 RFC 6455 服务端：响应 JMS-KOKO 握手并回发 CONNECT + 终端输出 + 提示符
-  const wsSend = (sock: import('node:net').Socket, text: string) => {
+  const wsSend = (sock: import('node:stream').Duplex, text: string) => {
     const buf = Buffer.from(text, 'utf8')
     const head =
       buf.length < 126

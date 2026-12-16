@@ -23,8 +23,6 @@ export interface ToolContext {
   dataDir?: string
   maxOutputBytes: number
   signal?: AbortSignal
-  /** 会话内已读文件（供「先读后写」提示，不强制） */
-  readFiles: Set<string>
   /** 提问通道：GUI 注入；没有时 ask 工具会返回「没有可用通道」 */
   ask?: Asker
   /** 当前会话 id：后台作业按会话归属（界面只画本会话的作业条），独立工具测试时可能没有 */

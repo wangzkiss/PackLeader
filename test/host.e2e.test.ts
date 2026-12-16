@@ -924,7 +924,7 @@ test('host: list-models 单家拉取超时后按时回包且不阻塞其它命�
     s.on('close', () => sockets.delete(s))
   })
   await new Promise<void>((ok) => hung.listen(0, '127.0.0.1', () => ok()))
-  const { port } = hung.address() as AddressInfo
+  const { port } = hung.address() as { port: number }
   const hungUrl = `http://127.0.0.1:${port}/v1`
 
   const host = new HostProc(

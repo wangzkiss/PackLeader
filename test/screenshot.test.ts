@@ -72,7 +72,7 @@ test('screenshot: view_image 把图片交给模型（带 mime 和尺寸）', asy
   await writeFile(p, PNG)
   const view = createScreenshotTools({ dataDir: root }).find((t) => t.name === 'view_image')!
   const out = await view.run(
-    { root, spillDir: join(root, 'spill'), maxOutputBytes: 4096, readFiles: new Set() },
+    { root, spillDir: join(root, 'spill'), maxOutputBytes: 4096 },
     { path: 'a.png' },
   )
   assert.equal(out.images?.length, 1)
@@ -86,7 +86,7 @@ test('screenshot: view_image 拒绝非图片，不拿 read 凑', async () => {
   await writeFile(p, 'x')
   const view = createScreenshotTools({ dataDir: root }).find((t) => t.name === 'view_image')!
   await assert.rejects(
-    view.run({ root, spillDir: join(root, 'spill'), maxOutputBytes: 4096, readFiles: new Set() }, { path: 'a.txt' }),
+    view.run({ root, spillDir: join(root, 'spill'), maxOutputBytes: 4096 }, { path: 'a.txt' }),
     /不支持的图片格式/,
   )
 })

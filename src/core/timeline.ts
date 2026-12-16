@@ -379,6 +379,7 @@ interface DemoCall {
   ok?: boolean
   args?: Record<string, unknown>
   data?: unknown
+  error?: string
 }
 
 const DEMO_TOOL_TEXT: Record<string, string> = {
@@ -514,7 +515,7 @@ export function mockBugHuntTimelines(at: number = Date.now()): TurnTimeline[] {
     } else if (e.type === 'tool-start') {
       step++
       tx.step(step)
-      tx.toolStart({ id: e.id, name: e.name, args: e.args }, e.summary, clock)
+      tx.toolStart({ id: e.id, name: e.name, args: e.args ?? {} }, e.summary, clock)
     } else if (e.type === 'tool-end') {
       clock += Math.max(1, e.ms)
       tx.toolEnd(e.id, { ok: e.ok, ms: e.ms, preview: e.preview, error: e.error, at: clock })

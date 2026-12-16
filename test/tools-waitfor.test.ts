@@ -14,7 +14,6 @@ async function ws(prefix: string) {
     root,
     spillDir: join(root, '.spill'),
     maxOutputBytes: 64 * 1024,
-    readFiles: new Set<string>(),
   }
   return { root, ctx }
 }

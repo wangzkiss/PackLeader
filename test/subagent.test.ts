@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createSubagentTool, SUBAGENT_MAX_DEPTH } from '../src/tools/subagent.ts'
 
-const ctx = { root: process.cwd(), spillDir: '', maxOutputBytes: 1 << 20, readFiles: new Set() } as never
+const ctx = { root: process.cwd(), spillDir: '', maxOutputBytes: 1 << 20 } as never
 
 test('subagent: 透传 prompt/label/maxSteps，正文带头部与结论', async () => {
   const seen: { prompt: string; label?: string; maxSteps?: number }[] = []

@@ -16,8 +16,7 @@ import type { Checkpoints } from './checkpoint.ts'
 import type { Policy } from './policy.ts'
 import { dangerOf } from './policy.ts'
 import type { Session } from './session.ts'
-import type { ToolRegistry } from './tools.ts'
-import type { Tool } from './tools.ts'
+import type { Asker, Tool, ToolRegistry } from './tools.ts'
 import {
   COMPACTION_INSTRUCTION,
   buildFallbackSummary,
@@ -206,6 +205,8 @@ export class Agent {
   private readonly sessionAllowed = new Set<string>()
   /** 可逐轮设置：GUI 点「停止」时中断当前轮，不需要重建 Agent */
   signal?: AbortSignal
+  /** 当前正在等待审批的请求 id */
+  pendingApproval: string | null = null
 
   constructor(opts: AgentOptions) {
     this.opts = opts
@@ -324,19 +325,7 @@ export class Agent {
   estimateCurrentContextTokens(): number {
     const { session, tools } = this.opts
     const events = session.events
-    let lastUsageIdx = -1
-    let lastMutationIdx = -1
-    let prevSummarySeq = 0
-    for (let i = 0; i < events.length; i++) {
-      const e = events[i]!
-      if (e.kind === 'llm/usage') lastUsageIdx = i
-      else if (e.kind === 'compaction/summary') {
-        lastMutationIdx = i
-        prevSummarySeq = Math.max(prevSummarySeq, e.throughSeq)
-      } else if (e.kind === 'compaction/prune') {
-        lastMutationIdx = i
-      }
-    }
+    const { lastUsageIdx, lastMutationIdx, prevSummarySeq } = session.contextMarkers
     if (lastUsageIdx >= 0 && lastUsageIdx > lastMutationIdx) {
       const usageEv = events[lastUsageIdx]! as Extract<(typeof events)[number], { kind: 'llm/usage' }>
       const prunedMap = collectPrunedToolMap(events, prevSummarySeq)
@@ -348,7 +337,7 @@ export class Agent {
     }
     const msgs: LlmMessage[] = [
       { role: 'system', content: this.systemPrompt() },
-      ...session.deriveMessages({ vision: this.opts.vision }),
+      ...session.deriveMessages({ vision: false }),
     ]
     const toolsTokens = estimateTextTokens(JSON.stringify(tools.schemas()))
     return estimateMessagesTokens(msgs) + toolsTokens
@@ -738,7 +727,6 @@ export class Agent {
           spillDir: join(this.opts.dataDir, 'spill'),
           maxOutputBytes: this.opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT,
           signal: this.signal,
-          readFiles: new Set(),
           ask: this.opts.ask,
           sessionId: session.id,
         },
@@ -811,7 +799,7 @@ export class Agent {
     // 本回合内出现过的 tool+args，用于省去大段重复正文；repeatGuard 检测连续及周期重复并给建议性提醒
     const seenCalls = new Map<string, { step: number; tool: string; path?: string }>()
     const repeatGuard = new RepeatToolGuard()
-    let userMsgCount = session.events.filter((e) => e.kind === 'user/message').length
+    let userMsgCount = session.userMessageCount
 
     try {
       for (;;) {
@@ -827,7 +815,7 @@ export class Agent {
             repeatGuard.reset()
             seenCalls.clear()
           }
-          const curUserMsgs = session.events.filter((e) => e.kind === 'user/message').length
+          const curUserMsgs = session.userMessageCount
           if (curUserMsgs !== userMsgCount) {
             userMsgCount = curUserMsgs
             repeatGuard.reset()
@@ -1204,7 +1192,12 @@ export class Agent {
     if (this.opts.verify === null) return { retry: false }
     if (touched.size === 0) return { retry: false }
 
-    const verifier = this.opts.verify ?? detectVerifier(policy.root)
+    const verifier =
+      this.opts.verify === null
+        ? null
+        : this.opts.verify
+          ? { label: this.opts.verify.label, reason: 'explicit' }
+          : detectVerifier(policy.root)
     if (!verifier) {
       if (round === 0) {
         renderer?.onNotice?.(
@@ -1272,7 +1265,7 @@ export class Agent {
       mode: policy.mode,
       createdAt: session.events[0]?.at ?? Date.now(),
       updatedAt: session.events[session.events.length - 1]?.at ?? Date.now(),
-      turns: session.events.filter((e) => e.kind === 'turn/start').length,
+      turns: session.turnCount,
       events: session.events.length,
     })
   }

@@ -15,7 +15,6 @@ async function ws() {
     root,
     spillDir: join(root, '.spill'),
     maxOutputBytes: 64 * 1024,
-    readFiles: new Set<string>(),
   }
   const tools = new Map<string, Tool>(createFsTools(root).map((t) => [t.name, t]))
   return { root, ctx, tools }
@@ -30,7 +29,6 @@ test('fs.read 带行号，且支持 offset/limit', async () => {
   const sliced = await tools.get('read')!.run(ctx, { path: 'src/a.ts', offset: 2, limit: 1 })
   assert.match(sliced.content, /^\s*2\| \/\/ TODO: fix/m)
   assert.ok(!sliced.content.includes('export const'))
-  assert.ok(ctx.readFiles.size > 0, '读过的文件要记进 readFiles')
 })
 
 test('fs.write 自动建父目录', async () => {

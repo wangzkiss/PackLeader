@@ -4,7 +4,7 @@ import type { ToolContext } from '../src/core/tools.ts'
 import { createTodoTools } from '../src/tools/todo.ts'
 import { parseTodoContent } from '../src/core/timeline.ts'
 
-const ctx = { root: process.cwd(), readFiles: new Set<string>() } as unknown as ToolContext
+const ctx = { root: process.cwd() } as unknown as ToolContext
 
 test('todo_write：还剩几项就提醒继续回写，全完成时换一句', async () => {
   const todo = createTodoTools()[0]!

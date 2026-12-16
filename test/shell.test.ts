@@ -70,7 +70,7 @@ test('shell: 工具超时不再抛 timeoutMs is not defined，且保留已有 st
     // spillDir 用临时目录而不是 process.cwd()：这个用例故意让命令超时被强杀，
     // 输出一旦超限就会落 spill 文件——写进项目根的话，并发跑测试会互相踩同一个目录，
     // 还会往仓库里留垃圾（之前排查就发现过根目录多出来的临时文件）
-    { root: process.cwd(), spillDir: await mkdtemp(join(tmpdir(), 'pl-shell-spill-')), maxOutputBytes: 65536, readFiles: new Set() },
+    { root: process.cwd(), spillDir: await mkdtemp(join(tmpdir(), 'pl-shell-spill-')), maxOutputBytes: 65536 },
     { command: cmd, timeout_ms: 450 },
   )
   assert.match(out.content, /partial-before-timeout/, '超时前的输出必须保留，不能被异常吞掉')

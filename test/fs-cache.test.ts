@@ -18,7 +18,6 @@ async function setup() {
     root,
     spillDir: join(root, 'spill'),
     maxOutputBytes: 64 * 1024,
-    readFiles: new Set(),
   }
   const call = async (name: string, args: Record<string, unknown>) => {
     const t = tools.get(name)

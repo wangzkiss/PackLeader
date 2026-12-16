@@ -9,7 +9,7 @@
  */
 
 import { appendFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { EventInput, SessionEvent } from './events.ts'
 import type { ImagePart, LlmMessage } from './types.ts'
@@ -21,6 +21,31 @@ import { collectPrunedToolMap, frameCompactedSummary } from './compact.ts'
  * 会话等于永久报废。投影时补一条占位，模型能看懂「那次调用没结果」，可以重来。
  */
 const MISSING_TOOL_RESULT = '[中断] 这次工具调用没有执行完（进程中断、窗口被关或用户中止），结果已丢失。需要就重新调用一次。'
+
+/** deriveMessages 图片 base64 LRU 缓存：按 path + mtimeMs + size 命中，避免每步重复同步读盘与编码 */
+const IMAGE_B64_CACHE_LIMIT = 48
+const imageB64Cache = new Map<string, { mtimeMs: number; size: number; dataBase64: string }>()
+function readImageBase64Cached(path: string): string | null {
+  try {
+    const st = statSync(path)
+    const hit = imageB64Cache.get(path)
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+      imageB64Cache.delete(path)
+      imageB64Cache.set(path, hit)
+      return hit.dataBase64
+    }
+    const dataBase64 = readFileSync(path).toString('base64')
+    imageB64Cache.delete(path)
+    imageB64Cache.set(path, { mtimeMs: st.mtimeMs, size: st.size, dataBase64 })
+    if (imageB64Cache.size > IMAGE_B64_CACHE_LIMIT) {
+      const oldest = imageB64Cache.keys().next().value
+      if (oldest !== undefined) imageB64Cache.delete(oldest)
+    }
+    return dataBase64
+  } catch {
+    return null
+  }
+}
 
 /** 会话元信息：不进入 session.jsonl，避免污染模型历史投影 */
 export interface SessionMeta {
@@ -230,6 +255,15 @@ export class Session {
   private idxTimer: ReturnType<typeof setTimeout> | null = null
   private idxDirty = false
   private dirEnsured = false
+  /** 增量维护的轻量统计与游标：避免 runTurn / syncAudit / estimateCurrentContextTokens 每步全表扫描 */
+  private _indexedLen = 0
+  private _userMessageCount = 0
+  private _turnCount = 0
+  private _maxTurn = 0
+  private _firstUserText: string | null = null
+  private _lastUsageIdx = -1
+  private _lastMutationIdx = -1
+  private _prevSummarySeq = 0
 
   private constructor(id: string, dir: string, events: SessionEvent[], meta: SessionMeta) {
     this.id = id
@@ -238,6 +272,43 @@ export class Session {
     this.events = events
     this.meta = meta
     this.seq = events.length ? events[events.length - 1]!.seq : 0
+    this.syncCounters()
+  }
+
+  private trackEvent(e: SessionEvent, idx: number): void {
+    if (e.kind === 'user/message') {
+      this._userMessageCount++
+      if (this._firstUserText === null) this._firstUserText = e.text
+    } else if (e.kind === 'turn/start') {
+      this._turnCount++
+      if (e.turn > this._maxTurn) this._maxTurn = e.turn
+    } else if (e.kind === 'llm/usage') {
+      this._lastUsageIdx = idx
+    } else if (e.kind === 'compaction/summary') {
+      this._lastMutationIdx = idx
+      if (e.throughSeq > this._prevSummarySeq) this._prevSummarySeq = e.throughSeq
+    } else if (e.kind === 'compaction/prune') {
+      this._lastMutationIdx = idx
+    }
+  }
+
+  private syncCounters(): void {
+    const len = this.events.length
+    if (len === this._indexedLen) return
+    if (len < this._indexedLen) {
+      this._indexedLen = 0
+      this._userMessageCount = 0
+      this._turnCount = 0
+      this._maxTurn = 0
+      this._firstUserText = null
+      this._lastUsageIdx = -1
+      this._lastMutationIdx = -1
+      this._prevSummarySeq = 0
+    }
+    for (let i = this._indexedLen; i < len; i++) {
+      this.trackEvent(this.events[i]!, i)
+    }
+    this._indexedLen = len
   }
 
   static async create(
@@ -500,6 +571,12 @@ export class Session {
     const event = { seq: this.seq + 1, at: Date.now(), ...payload } as SessionEvent
     this.seq = event.seq
     this.events.push(event)
+    if (this._indexedLen === this.events.length - 1) {
+      this.trackEvent(event, this._indexedLen)
+      this._indexedLen = this.events.length
+    } else {
+      this.syncCounters()
+    }
     if (!this.dirEnsured) {
       await mkdir(dirname(this.file), { recursive: true })
       this.dirEnsured = true
@@ -604,19 +681,37 @@ export class Session {
     return this.seq
   }
 
+  get userMessageCount(): number {
+    this.syncCounters()
+    return this._userMessageCount
+  }
+
+  get turnCount(): number {
+    this.syncCounters()
+    return this._turnCount
+  }
+
+  get contextMarkers(): { lastUsageIdx: number; lastMutationIdx: number; prevSummarySeq: number } {
+    this.syncCounters()
+    return {
+      lastUsageIdx: this._lastUsageIdx,
+      lastMutationIdx: this._lastMutationIdx,
+      prevSummarySeq: this._prevSummarySeq,
+    }
+  }
+
   title(): string {
     const custom = (this.meta.title ?? '').trim()
     if (custom) return custom
-    const first = this.events.find((e) => e.kind === 'user/message')
-    if (!first || first.kind !== 'user/message') return '新对话'
-    const t = first.text.replace(/\s+/g, ' ').trim()
+    this.syncCounters()
+    if (this._firstUserText === null) return '新对话'
+    const t = this._firstUserText.replace(/\s+/g, ' ').trim()
     return t.length > 48 ? `${t.slice(0, 48)}…` : t || '新对话'
   }
 
   nextTurn(): number {
-    let n = 0
-    for (const e of this.events) if (e.kind === 'turn/start') n = Math.max(n, e.turn)
-    return n + 1
+    this.syncCounters()
+    return this._maxTurn + 1
   }
 
   /**
@@ -698,10 +793,9 @@ export class Session {
         for (const img of e.images ?? []) {
           pendingPaths.push(img.path)
           if (opts.vision === false) continue
-          try {
-            pendingImages.push({ mime: img.mime, dataBase64: readFileSync(img.path).toString('base64') })
-          } catch {
-            // 截图文件被删了：路径还在，模型至少知道曾经截过一张
+          const dataBase64 = readImageBase64Cached(img.path)
+          if (dataBase64 !== null) {
+            pendingImages.push({ mime: img.mime, dataBase64 })
           }
         }
       } else {
@@ -717,17 +811,17 @@ export class Session {
             out.push({ role: 'user', content: e.text })
           }
         } else if (e.kind === 'user/message') {
-          // 图片存在 attachment 目录里，请求前才读成 base64：日志里不存二进制
-          const images = (e.files ?? [])
-            .filter((f) => f.mime.startsWith('image/'))
-            .map((f) => {
-              try {
-                return { mime: f.mime, dataBase64: readFileSync(f.path).toString('base64') }
-              } catch {
-                return null
-              }
-            })
-            .filter((x): x is { mime: string; dataBase64: string } => x !== null)
+          // 图片存在 attachment 目录里，请求前才读成 base64（带 mtime+size LRU 缓存）：日志里不存二进制
+          const images =
+            opts.vision === false
+              ? []
+              : (e.files ?? [])
+                  .filter((f) => f.mime.startsWith('image/'))
+                  .map((f) => {
+                    const dataBase64 = readImageBase64Cached(f.path)
+                    return dataBase64 !== null ? { mime: f.mime, dataBase64 } : null
+                  })
+                  .filter((x): x is { mime: string; dataBase64: string } => x !== null)
           const isInterjection = Boolean(e.interjection || inStep)
           const content = isInterjection
             ? `[用户中途补充指令，请优先响应并按此调整后续步骤]\n${e.text}`

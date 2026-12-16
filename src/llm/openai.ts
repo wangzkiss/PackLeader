@@ -68,13 +68,15 @@ export interface OpenAiConfig {
 
 export const LLM_DEFAULT_TIMEOUTS = { firstByteMs: 120_000, idleMs: 180_000, timeoutMs: 900_000 }
 
+export type LlmErrorCode = 'context-overflow' | 'param-incompat' | 'content-filter'
+
 /** 请求层错误：retryable 决定外层要不要退避重试，code 标识上下文溢出等可恢复类别 */
 export class LlmError extends Error {
   readonly retryable: boolean
   readonly status?: number
-  readonly code?: 'context-overflow'
+  readonly code?: LlmErrorCode
 
-  constructor(message: string, retryable: boolean, opts?: { status?: number; code?: 'context-overflow' }) {
+  constructor(message: string, retryable: boolean, opts?: { status?: number; code?: LlmErrorCode }) {
     super(message)
     this.name = 'LlmError'
     this.retryable = retryable

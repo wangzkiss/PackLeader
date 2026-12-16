@@ -210,7 +210,7 @@ test('底部胶囊：跑最久的那个调用，全部回来就撤掉', () => {
 
   // read 先回来，胶囊换成还在跑的 shell
   tx.toolEnd('a', { ok: true, ms: 5, content: 'ok', at: 1_005 })
-  assert.equal(tx.activeBottomStatus?.label, '执行 shell')
+  assert.equal((tx.activeBottomStatus as { label: string } | null)?.label, '执行 shell')
   // 合计只算已回来的，不随墙上时间自己跳
   assert.equal(tx.stats(9_999).ms, 5)
   assert.equal(tx.stats(9_999).running, 1)

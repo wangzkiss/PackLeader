@@ -130,7 +130,7 @@ test('fs.edit 预览：和真执行用的是同一套匹配，改完的差异对
   const p = await edit.previewOf!({ path: 'e.ts', old: 'const b = 2', new: 'const b = 3' })
   assert.deepEqual(changes(p?.text ?? ''), ['-const b = 2', '+const b = 3'])
 
-  await edit.run({ root, spillDir: root, maxOutputBytes: 1e6, readFiles: new Set() }, {
+  await edit.run({ root, spillDir: root, maxOutputBytes: 1e6 }, {
     path: 'e.ts',
     old: 'const b = 2',
     new: 'const b = 3',

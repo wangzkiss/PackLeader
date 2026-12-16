@@ -7,7 +7,7 @@ import type {
   ToolRow,
   TurnSegment,
   VerifyItem,
-} from './types'
+} from './types.ts'
 
 export type ProcessEntry =
   | {

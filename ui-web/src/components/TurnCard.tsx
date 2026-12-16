@@ -144,15 +144,6 @@ function TurnCardView({
             </span>
           </span>
         </button>
-        {onFork && (
-          <button
-            className="turn-fork"
-            title={`从第 ${t.turn} 轮分叉出新会话`}
-            onClick={() => onFork(t.turn)}
-          >
-            ⑂ 分叉
-          </button>
-        )}
       </div>
 
       {open && hasTrace && (

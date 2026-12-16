@@ -5219,30 +5219,6 @@ pre,
   min-width: 0;
 }
 
-.turn-fork {
-  flex: 0 0 auto;
-  align-self: center;
-  padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  background: rgba(255, 255, 255, 0.025);
-  color: var(--dim);
-  font-size: 0.8462rem;
-  opacity: 0;
-  transition: opacity 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-}
-
-.turn:hover .turn-fork,
-.turn-fork:focus-visible {
-  opacity: 1;
-}
-
-.turn-fork:hover {
-  color: #dbeafe;
-  border-color: rgba(96, 165, 250, 0.45);
-  background: rgba(59, 130, 246, 0.14);
-}
-
 .composer-wrap {
   position: relative;
   container-type: inline-size;

@@ -18,6 +18,8 @@ const shellHandlers = new Set<(m: Record<string, unknown>) => void>()
 let sender: ((line: string) => void) | null = null
 let ready: Promise<void> = Promise.resolve()
 
+let wsRef: WebSocket | null = null
+
 const wv = (window as unknown as { chrome?: { webview?: WebViewHost } }).chrome?.webview
 if (wv) {
   wv.addEventListener('message', (e) => {
@@ -36,6 +38,7 @@ if (wv) {
   if (url) {
     ready = new Promise((resolve, reject) => {
       const ws = new WebSocket(url)
+      wsRef = ws
       ws.onopen = () => {
         sender = (line) => ws.send(line)
         resolve()
@@ -43,10 +46,36 @@ if (wv) {
       ws.onerror = () => reject(new Error(`连不上开发桥 ${url}`))
       ws.onmessage = (ev) => {
         const text = typeof ev.data === 'string' ? ev.data : String(ev.data)
+        // 开发桥除了转发 host 的输出行，也会以壳消息（带 t 字段、无 cmd 字段）回传
+        // 本地文件读取结果（read-file → file-data），按壳消息派发给 shellHandlers
+        if (text.startsWith('{')) {
+          try {
+            const obj = JSON.parse(text) as Record<string, unknown>
+            if (obj && typeof obj.t === 'string' && obj.cmd === undefined) {
+              for (const h of shellHandlers) h(obj)
+              return
+            }
+          } catch {
+            /* 不是 JSON，按 host 行处理 */
+          }
+        }
         for (const h of handlers) h(text)
       }
     })
   }
+}
+
+/** 浏览器开发模式下把壳消息发给开发桥（桥会自己处理或回传结果） */
+function postShellMessage(msg: Record<string, unknown>): boolean {
+  if (wv) {
+    wv.postMessage(JSON.stringify(msg))
+    return true
+  }
+  if (wsRef && wsRef.readyState === WebSocket.OPEN) {
+    wsRef.send(JSON.stringify(msg))
+    return true
+  }
+  return false
 }
 
 export const hasBridge = (): boolean => Boolean(wv) || Boolean(new URLSearchParams(location.search).get('bridge'))
@@ -99,9 +128,22 @@ export function pickFolder(): void {
   wv?.postMessage(JSON.stringify({ t: 'pick-folder' }))
 }
 
-/** 让壳读本地图片成 base64（虚拟站点访问不到任意路径） */
+/**
+ * 让壳读本地图片成 base64（虚拟站点访问不到任意路径）；浏览器开发模式下由 bridge.mjs 代读。
+ * 桥还没连上时等 ready 再发，否则首屏的历史图片请求会丢掉且不会被重试。
+ */
 export function requestFile(path: string, id: string): void {
-  wv?.postMessage(JSON.stringify({ t: 'read-file', path, id }))
+  if (wv) {
+    wv.postMessage(JSON.stringify({ t: 'read-file', path, id }))
+    return
+  }
+  void ready
+    .then(() => {
+      postShellMessage({ t: 'read-file', path, id })
+    })
+    .catch(() => {
+      /* 桥连不上时静默：缩略图保持占位 */
+    })
 }
 
 /** 打开系统文件选择框（壳实现并把路径用 {t:'files'} 发回来） */

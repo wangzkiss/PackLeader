@@ -6193,3 +6193,49 @@ pre,
   border-radius: 50%;
   background: #4f8cff;
 }
+
+/* ---------- 用户问题气泡左侧快捷操作栏（复制 / 重发 / 编辑 / 分叉） ---------- */
+.user-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.user-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+  flex-shrink: 0;
+}
+.user-row:hover .user-actions,
+.user-row:focus-within .user-actions,
+.user-actions.pinned {
+  opacity: 1;
+}
+.user-act-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0;
+}
+.user-act-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--border);
+}
+.user-act-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.user-act-btn.done {
+  color: #6fd49c;
+}

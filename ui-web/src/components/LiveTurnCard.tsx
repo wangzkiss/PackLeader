@@ -3,7 +3,7 @@ import { buildLiveTimeline } from '../timeline'
 import type { LiveTurn } from '../types'
 import { TodoCard } from './TodoCard'
 import { TurnTimelineFlow } from './TurnTimelineFlow'
-import { stripAttachmentBlock, UserMessageAttachments } from './UserMessageAttachments'
+import { UserBubble } from './UserBubble'
 
 const mmss = (ms: number): string => {
   const s = Math.max(0, Math.floor(ms / 1000))
@@ -24,11 +24,13 @@ const statusText: Record<string, string> = {
 function LiveTurnCardView({
   live,
   onUndoMemory,
+  onEdit,
   fileUrls,
   onPreview,
 }: {
   live: LiveTurn
   onUndoMemory: (ids: string[]) => void
+  onEdit?: (text: string) => void
   fileUrls?: Record<string, string>
   onPreview?: (path: string) => void
 }) {
@@ -98,18 +100,17 @@ function LiveTurnCardView({
     setOpenMap((prev) => ({ ...prev, [id]: !cur }))
   }
 
-  const displayUserText = useMemo(() => stripAttachmentBlock(live.userText), [live.userText])
-
   return (
     <div className={`turn live ${live.status}`}>
-      {(displayUserText.trim() || live.files.length > 0) && (
-        <div className="user-row">
-          <div className="user-bubble">
-            {displayUserText.trim() && <div className="user-text">{displayUserText}</div>}
-            <UserMessageAttachments files={live.files} fileUrls={fileUrls} onPreview={onPreview} />
-          </div>
-        </div>
-      )}
+      <UserBubble
+        text={live.userText}
+        files={live.files}
+        fileUrls={fileUrls}
+        onPreview={onPreview}
+        onEdit={onEdit}
+        turn={live.turn}
+        disabled={running}
+      />
       <button className={`turn-head${processBlocks.length ? '' : ' static'}`} onClick={toggleAll}>
         <span className="turn-status-line">
           <span className={`turn-dot ${running ? 'running' : live.status}`} />

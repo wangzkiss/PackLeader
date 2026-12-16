@@ -1,10 +1,10 @@
 import { memo, useMemo, useState } from 'react'
 import { buildDetailTimeline, buildSummaryTimeline, type TextBlock } from '../timeline'
-import type { LiveFile, RawEvent, SessionTurn, TodoItem } from '../types'
+import type { RawEvent, SessionTurn, TodoItem } from '../types'
 import { Markdown } from './Markdown'
 import { TodoCard } from './TodoCard'
 import { TurnTimelineFlow } from './TurnTimelineFlow'
-import { stripAttachmentBlock, UserMessageAttachments } from './UserMessageAttachments'
+import { UserBubble } from './UserBubble'
 
 const mmss = (ms: number): string => {
   const s = Math.max(0, Math.floor(ms / 1000))
@@ -31,35 +31,15 @@ const statusText = (status: string): string => {
   }
 }
 
-function UserBubble({
-  text,
-  files,
-  fileUrls,
-  onPreview,
-}: {
-  text: string
-  files?: LiveFile[]
-  fileUrls?: Record<string, string>
-  onPreview?: (path: string) => void
-}) {
-  const cleanText = stripAttachmentBlock(text)
-  if (!cleanText.trim() && !(files?.length ?? 0)) return null
-  return (
-    <div className="user-row">
-      <div className="user-bubble">
-        {cleanText.trim() && <div className="user-text">{cleanText}</div>}
-        <UserMessageAttachments files={files} fileUrls={fileUrls} onPreview={onPreview} />
-      </div>
-    </div>
-  )
-}
-
 function TurnCardView({
   t,
   events,
   loading,
   onEnsureDetail,
   onFork,
+  onRetry,
+  onEdit,
+  running,
   fileUrls,
   onPreview,
 }: {
@@ -68,6 +48,9 @@ function TurnCardView({
   loading: boolean
   onEnsureDetail: (turn: number) => void
   onFork?: (turn: number) => void
+  onRetry?: (text: string) => void
+  onEdit?: (text: string) => void
+  running?: boolean
   fileUrls?: Record<string, string>
   onPreview?: (path: string) => void
 }) {
@@ -127,7 +110,17 @@ function TurnCardView({
 
   return (
     <div className="turn">
-      <UserBubble text={t.userText} files={t.files} fileUrls={fileUrls} onPreview={onPreview} />
+      <UserBubble
+        text={t.userText}
+        files={t.files}
+        fileUrls={fileUrls}
+        onPreview={onPreview}
+        onRetry={onRetry}
+        onEdit={onEdit}
+        onFork={onFork ? () => onFork(t.turn) : undefined}
+        turn={t.turn}
+        disabled={running}
+      />
       <div className="turn-head-row">
         <button className={`turn-head${hasTrace ? '' : ' static'}`} onClick={toggleTurn}>
           <span className="turn-status-line">

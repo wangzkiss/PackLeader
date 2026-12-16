@@ -983,7 +983,13 @@ export default function App() {
                       style={{ transform: `translateY(${vi.start}px)` }}
                     >
                       {item.k === 'live' && state.live ? (
-                        <LiveTurnCard live={state.live} onUndoMemory={onUndoMemory} fileUrls={fileUrls} onPreview={setPreview} />
+                        <LiveTurnCard
+                          live={state.live}
+                          onUndoMemory={onUndoMemory}
+                          onEdit={(text) => setComposerDraft({ id: Date.now(), text })}
+                          fileUrls={fileUrls}
+                          onPreview={setPreview}
+                        />
                       ) : (
                         (() => {
                           const t = state.turns.find((x) => x.turn === (item as { turn: number }).turn)
@@ -995,6 +1001,9 @@ export default function App() {
                               loading={loadingTurns.includes(t.turn) && !state.detail[t.turn]}
                               onEnsureDetail={ensureTurnDetail}
                               onFork={onForkTurn}
+                              onRetry={sendText}
+                              onEdit={(text) => setComposerDraft({ id: Date.now(), text })}
+                              running={state.running}
                               fileUrls={fileUrls}
                               onPreview={setPreview}
                             />

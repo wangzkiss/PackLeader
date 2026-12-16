@@ -14,6 +14,7 @@ import {
   type ThemePalette,
 } from '../theme'
 import { FontSettings } from './FontSettings'
+import { Select } from './Select'
 
 function ColorRow({
   label,
@@ -197,17 +198,14 @@ export function GeneralSettingsPanel() {
 
         <div className="gen-row">
           <span className="gen-row-label">字号</span>
-          <select
-            className="gen-select mono"
-            value={cfg.fontSize}
-            onChange={(e) => update({ ...cfg, fontSize: Number(e.target.value) || 13 })}
-          >
-            {FONT_SIZE_OPTIONS.map((sz) => (
-              <option key={sz} value={sz}>
-                {sz}px
-              </option>
-            ))}
-          </select>
+          <Select
+            variant="pill"
+            className="mono"
+            ariaLabel="字号"
+            value={String(cfg.fontSize)}
+            options={FONT_SIZE_OPTIONS.map((sz) => ({ value: String(sz), label: `${sz}px` }))}
+            onChange={(v) => update({ ...cfg, fontSize: Number(v) || 13 })}
+          />
         </div>
       </div>
 
@@ -234,18 +232,16 @@ export function GeneralSettingsPanel() {
                 />
               </svg>
             </button>
-            <select
-              className="gen-select"
+            <Select
+              variant="pill"
+              ariaLabel="主题预设"
               value={presets.some((p) => p.id === palette.preset) ? palette.preset : 'custom'}
-              onChange={(e) => pickPreset(e.target.value)}
-            >
-              {presets.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                </option>
-              ))}
-              {!presets.some((p) => p.id === palette.preset) && <option value="custom">自定义</option>}
-            </select>
+              options={[
+                ...presets.map((p) => ({ value: p.id, label: p.label })),
+                ...(presets.some((p) => p.id === palette.preset) ? [] : [{ value: 'custom', label: '自定义' }]),
+              ]}
+              onChange={(v) => pickPreset(v)}
+            />
           </div>
         </div>
 

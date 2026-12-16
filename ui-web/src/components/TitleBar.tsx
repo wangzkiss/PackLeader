@@ -1,4 +1,5 @@
 import { windowAction } from '../bridge'
+import logoUrl from '../assets/logo.png'
 
 const Gear = () => (
   <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
@@ -72,7 +73,7 @@ export function TitleBar({
   return (
     <header className="titlebar">
       <div className="brand">
-        <span className="brand-logo">P</span>
+        <img className="brand-logo-img" src={logoUrl} alt="PackLeader" />
         <span className="brand-name">PackLeader</span>
         {version && (
           <span

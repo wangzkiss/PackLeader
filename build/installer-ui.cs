@@ -178,13 +178,35 @@ class LogoBox : Control
         BackColor = Theme.Window;
     }
 
+    static Image _logoImg;
+    static bool _logoLoaded;
+    static Image LoadLogo()
+    {
+        if (_logoLoaded) return _logoImg;
+        _logoLoaded = true;
+        try
+        {
+            System.IO.Stream s = typeof(Installer).Assembly.GetManifestResourceStream("logo.png");
+            if (s != null) _logoImg = Image.FromStream(s);
+        }
+        catch { }
+        return _logoImg;
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics g = e.Graphics;
         g.Clear(Theme.ParentColor(this));
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+        Image img = LoadLogo();
+        if (img != null)
+        {
+            g.DrawImage(img, r);
+            return;
+        }
         using (GraphicsPath p = Theme.Round(r, Radius))
         {
             using (LinearGradientBrush b = Theme.BlueBrush(r)) g.FillPath(b, p);

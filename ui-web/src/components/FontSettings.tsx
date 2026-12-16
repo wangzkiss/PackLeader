@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { applyFonts, DEFAULT_FONTS, fontStacks, loadFonts, saveFonts, type FontConfig } from '../font'
+import { Select } from './Select'
 
 const EN_PRESETS = ['Segoe UI Variable Text', 'Segoe UI', 'Roboto', 'Inter', 'Arial', 'Times New Roman', 'Georgia', 'Calibri']
 const ZH_PRESETS = ['Microsoft YaHei UI', 'HarmonyOS Sans SC', 'Noto Sans SC', '等线', 'SimSun']
@@ -31,25 +32,27 @@ function FontRow({ label, hint, value, fallback, presets, sample, previewFamily,
         <span className="font-row-hint">{hint}</span>
       </div>
       <div className="font-row-controls">
-        <select
-          className="settings-input font-select"
+        <Select
+          className="font-select"
           value={selectValue}
-          onChange={(e) => {
-            if (e.target.value === CUSTOM) {
+          ariaLabel={`${label}字体`}
+          options={[
+            ...presets.map((p) => ({
+              value: p,
+              label: p === fallback ? `${p}（默认）` : p,
+              fontFamily: `"${p}", var(--font-sans)`,
+            })),
+            { value: CUSTOM, label: '自定义…' },
+          ]}
+          onChange={(val) => {
+            if (val === CUSTOM) {
               setCustom(true)
               return
             }
             setCustom(false)
-            onChange(e.target.value === fallback ? '' : e.target.value)
+            onChange(val === fallback ? '' : val)
           }}
-        >
-          {presets.map((p) => (
-            <option key={p} value={p}>
-              {p === fallback ? `${p}（默认）` : p}
-            </option>
-          ))}
-          <option value={CUSTOM}>自定义…</option>
-        </select>
+        />
         {custom && (
           <input
             className="settings-input font-custom"

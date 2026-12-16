@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ModelsFetchResult } from '../store'
 import type { CodexCliStatus, Provider } from '../types'
+import { Select } from './Select'
 
 export type ProviderApi = '' | 'openai' | 'openai-responses' | 'anthropic' | 'codex-cli'
 
@@ -729,11 +730,18 @@ export function SettingsPanel({
             />
 
             <div className="settings-label">接口协议</div>
-            <select
-              className="settings-input"
+            <Select
+              ariaLabel="接口协议"
               value={api}
-              onChange={(e) => {
-                const nextApi = e.target.value as ProviderApi
+              options={[
+                { value: '', label: '自动识别（/anthropic 走 Anthropic，/responses 走 Responses，/codex 走 Codex CLI）' },
+                { value: 'openai', label: 'OpenAI 兼容（/chat/completions，不兼容时自动回退 /responses）' },
+                { value: 'openai-responses', label: 'OpenAI Responses（/responses，支持 GPT 思考+工具）' },
+                { value: 'anthropic', label: 'Anthropic 兼容（/v1/messages）' },
+                { value: 'codex-cli', label: 'Codex CLI（调用本机 codex）' },
+              ]}
+              onChange={(val) => {
+                const nextApi = val as ProviderApi
                 draftRef.current.api = nextApi
                 setApi(nextApi)
                 if (nextApi === 'codex-cli') {
@@ -745,13 +753,7 @@ export function SettingsPanel({
                 }
                 scheduleAutoSave(AUTOSAVE_DISCRETE_MS)
               }}
-            >
-              <option value="">自动识别（/anthropic 走 Anthropic，/responses 走 Responses，/codex 走 Codex CLI）</option>
-              <option value="openai">OpenAI 兼容（/chat/completions，不兼容时自动回退 /responses）</option>
-              <option value="openai-responses">OpenAI Responses（/responses，支持 GPT 思考+工具）</option>
-              <option value="anthropic">Anthropic 兼容（/v1/messages）</option>
-              <option value="codex-cli">Codex CLI（调用本机 codex）</option>
-            </select>
+            />
 
             {codexEffective && (
               <div className="codex-card">

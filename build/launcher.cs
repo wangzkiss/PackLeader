@@ -358,6 +358,21 @@ static class Program
             base.OnFormClosed(e);
         }
 
+        static Image _embeddedLogo;
+        static bool _embeddedLogoLoaded;
+        static Image LoadEmbeddedLogo()
+        {
+            if (_embeddedLogoLoaded) return _embeddedLogo;
+            _embeddedLogoLoaded = true;
+            try
+            {
+                Stream s = typeof(SplashForm).Assembly.GetManifestResourceStream("logo.png");
+                if (s != null) _embeddedLogo = Image.FromStream(s);
+            }
+            catch { }
+            return _embeddedLogo;
+        }
+
         static GraphicsPath RoundRect(RectangleF r, float radius)
         {
             GraphicsPath p = new GraphicsPath();
@@ -407,28 +422,35 @@ static class Program
                 g.FillPath(hb, halo);
             }
 
-            // 徽章本体
+            // 徽章本体（优先绘制内嵌的 logo.png，缺省回落蓝色 P 徽章）
             RectangleF badgeRect = new RectangleF(bx, by, bs, bs);
-            using (GraphicsPath bp = RoundRect(badgeRect, 11f))
+            Image logoImg = LoadEmbeddedLogo();
+            if (logoImg != null)
             {
-                using (LinearGradientBrush bb = new LinearGradientBrush(
-                    badgeRect, Color.FromArgb(59, 130, 246), Color.FromArgb(29, 78, 216), 45f))
-                {
-                    g.FillPath(bb, bp);
-                }
-                using (Pen bpen = new Pen(Color.FromArgb(90, 147, 197, 253), 1f))
-                {
-                    g.DrawPath(bpen, bp);
-                }
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(logoImg, badgeRect);
             }
-
-            // 白色 P 字母
-            using (Font pf = new Font("Segoe UI", 24f, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (StringFormat sf = new StringFormat())
+            else
             {
-                sf.Alignment = StringAlignment.Center;
-                sf.LineAlignment = StringAlignment.Center;
-                g.DrawString("P", pf, Brushes.White, new RectangleF(bx, by + 1f, bs, bs), sf);
+                using (GraphicsPath bp = RoundRect(badgeRect, 11f))
+                {
+                    using (LinearGradientBrush bb = new LinearGradientBrush(
+                        badgeRect, Color.FromArgb(59, 130, 246), Color.FromArgb(29, 78, 216), 45f))
+                    {
+                        g.FillPath(bb, bp);
+                    }
+                    using (Pen bpen = new Pen(Color.FromArgb(90, 147, 197, 253), 1f))
+                    {
+                        g.DrawPath(bpen, bp);
+                    }
+                }
+                using (Font pf = new Font("Segoe UI", 24f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.Alignment = StringAlignment.Center;
+                    sf.LineAlignment = StringAlignment.Center;
+                    g.DrawString("P", pf, Brushes.White, new RectangleF(bx, by + 1f, bs, bs), sf);
+                }
             }
 
             // 徽章外围旋转流光弧

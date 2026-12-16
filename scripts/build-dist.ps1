@@ -50,16 +50,24 @@ try {
   Remove-Item $dist -Recurse -Force -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-  # ---------- 1. 图标：蓝色圆角块 + 白色 P（多尺寸 ICO，Explorer 各视图才有图标） ----------
-  # 以前用 Bitmap.GetHicon() + Icon.Save()，只会写出一个 16x16 的帧，大/中图标视图下 EXE 就成了白纸。
-  # 这里按每个尺寸单独绘制（小尺寸重画而不是缩放大图，边缘更干净），再手工拼 ICO 容器（PNG 压缩帧，Vista+ 全支持）。
+  # ---------- 1. 图标：优先从 assets\logo.png 生成多尺寸 32bpp ICO（同时同步到 build\ 和 ui\） ----------
   $icon = Join-Path $root 'build\packleader.ico'
+  $uiIcon = Join-Path $root 'ui\packleader.ico'
+  $logoPng = Join-Path $root 'assets\logo.png'
+  $logoSrcImg = if (Test-Path $logoPng) { [System.Drawing.Image]::FromFile($logoPng) } else { $null }
   function New-PackLeaderIconBitmap([int]$n) {
-    $bmp = New-Object System.Drawing.Bitmap $n, $n
+    $bmp = New-Object System.Drawing.Bitmap $n, $n, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
     $g.Clear([System.Drawing.Color]::Transparent)
+    if ($logoSrcImg) {
+      $g.DrawImage($logoSrcImg, (New-Object System.Drawing.Rectangle 0, 0, $n, $n))
+      $g.Dispose()
+      return $bmp
+    }
+    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
     $pad = [Math]::Max(1, [Math]::Round($n * 8 / 256))
     $r = [Math]::Max(1, [Math]::Round($n * 58 / 256))
     $d = $r * 2
@@ -133,8 +141,11 @@ try {
   }
   foreach ($blob in $iconBlobs) { $bw.Write([byte[]]$blob) }
   $bw.Flush(); $bw.Dispose()
-  [System.IO.File]::WriteAllBytes($icon, $icoStream.ToArray())
+  $icoBytes = $icoStream.ToArray()
+  [System.IO.File]::WriteAllBytes($icon, $icoBytes)
+  [System.IO.File]::WriteAllBytes($uiIcon, $icoBytes)
   $icoStream.Dispose()
+  if ($logoSrcImg) { $logoSrcImg.Dispose() }
 
   # ---------- 2. 负载：只带运行时需要的东西 ----------
   if (Test-Path (Join-Path $root 'version.json')) { Copy-Item (Join-Path $root 'version.json') $stage }
@@ -240,12 +251,18 @@ using System.Reflection;
 [assembly: AssemblyInformationalVersion("$version")]
 "@ | Set-Content -Path $asmInfo -Encoding UTF8
 
-  & $csc /nologo /target:winexe /codepage:65001 /optimize+ /platform:anycpu "/win32icon:$icon" "/out:$stage\PackLeader.exe" (Join-Path $root 'build\launcher.cs') $asmInfo
+  $logoResArg = if (Test-Path $logoPng) { "/resource:$logoPng,logo.png" } else { $null }
+  $launcherArgs = @('/nologo', '/target:winexe', '/codepage:65001', '/optimize+', '/platform:anycpu', "/win32icon:$icon")
+  if ($logoResArg) { $launcherArgs += $logoResArg }
+  $launcherArgs += @("/out:$stage\PackLeader.exe", (Join-Path $root 'build\launcher.cs'), $asmInfo)
+  & $csc @launcherArgs
   if ($LASTEXITCODE -ne 0) { throw '启动器编译失败' }
 
   # 单独编一个不含 payload.bin 的 Uninstall.exe（约 30 KB），装完后不再把几十 MB 安装包自己复制一份当卸载程序
-  & $csc /nologo /target:winexe /codepage:65001 /optimize+ "/win32icon:$icon" "/out:$stage\Uninstall.exe" `
-    (Join-Path $root 'build\installer.cs') (Join-Path $root 'build\installer-ui.cs') $asmInfo
+  $uninstArgs = @('/nologo', '/target:winexe', '/codepage:65001', '/optimize+', "/win32icon:$icon")
+  if ($logoResArg) { $uninstArgs += $logoResArg }
+  $uninstArgs += @("/out:$stage\Uninstall.exe", (Join-Path $root 'build\installer.cs'), (Join-Path $root 'build\installer-ui.cs'), $asmInfo)
+  & $csc @uninstArgs
   if ($LASTEXITCODE -ne 0) { throw '卸载程序编译失败' }
 
   # ---------- 4. 负载打包（PLGZ 流式 GZip 压缩容器） ----------
@@ -298,8 +315,10 @@ using System.Reflection;
   # ---------- 5. 安装包（默认精简包即 PackLeader-Setup-<ver>.exe；-BundleNode 带 -full 后缀） ----------
   $suffix = if ($doBundleNode) { '-full' } else { '' }
   $setup = Join-Path $dist "PackLeader-Setup-$version$suffix.exe"
-  & $csc /nologo /target:winexe /codepage:65001 /optimize+ "/win32icon:$icon" "/resource:$payload,payload.bin" "/out:$setup" `
-    (Join-Path $root 'build\installer.cs') (Join-Path $root 'build\installer-ui.cs') $asmInfo
+  $setupArgs = @('/nologo', '/target:winexe', '/codepage:65001', '/optimize+', "/win32icon:$icon", "/resource:$payload,payload.bin")
+  if ($logoResArg) { $setupArgs += $logoResArg }
+  $setupArgs += @("/out:$setup", (Join-Path $root 'build\installer.cs'), (Join-Path $root 'build\installer-ui.cs'), $asmInfo)
+  & $csc @setupArgs
   Remove-Item $asmInfo -Force -ErrorAction SilentlyContinue
   if ($LASTEXITCODE -ne 0) { throw '安装包编译失败' }
 

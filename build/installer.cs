@@ -10,6 +10,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
@@ -553,6 +554,8 @@ static class Installer
             report(96, autostart ? "设置开机自启…" : "清理开机自启项…");
             SetAutostart(autostart, exe);
 
+            RefreshShellIconCache();
+
             report(100, "完成");
             Log("安装完成");
             return true;
@@ -747,6 +750,31 @@ static class Installer
             scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { icon + ",0" });
             scType.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { "PackLeader 单机 Agent" });
             scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
+        }
+        catch { }
+    }
+
+    [DllImport("shell32.dll")]
+    static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
+    /// <summary>通知 Windows 资源管理器刷新图标缓存，避免覆盖安装同路径 exe 后桌面/开始菜单仍显示旧图标</summary>
+    static void RefreshShellIconCache()
+    {
+        try
+        {
+            // SHCNE_ASSOCCHANGED = 0x08000000, SHCNF_IDLIST = 0x0000
+            SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero);
+        }
+        catch { }
+        try
+        {
+            ProcessStartInfo psi = new ProcessStartInfo("ie4uinit.exe", "-show");
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            using (Process p = Process.Start(psi))
+            {
+                if (p != null) p.WaitForExit(3000);
+            }
         }
         catch { }
     }

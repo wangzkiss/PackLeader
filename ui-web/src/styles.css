@@ -2783,7 +2783,7 @@ pre,
 }
 
 .menu-row.active {
-  background: #232833;
+  background: var(--step);
 }
 
 .menu-row-text {
@@ -6238,4 +6238,536 @@ pre,
 }
 .user-act-btn.done {
   color: #6fd49c;
+}
+
+/* ---------- 通用设置：外观 / 主题配色分组卡片 ---------- */
+.gen-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 6px;
+}
+.gen-group-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  margin-top: 4px;
+}
+.gen-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  overflow: hidden;
+}
+.gen-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--divider);
+  text-align: left;
+}
+.gen-row:last-child {
+  border-bottom: none;
+}
+.gen-row-label {
+  font-size: 13px;
+  color: var(--text);
+}
+.gen-row-muted {
+  font-size: 12.5px;
+  color: var(--dim);
+}
+.gen-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--sunken);
+  gap: 2px;
+}
+.gen-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dim);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.gen-seg-btn.icon {
+  width: 30px;
+  padding: 0;
+}
+.gen-seg-btn:hover {
+  color: var(--text);
+}
+.gen-seg-btn.active {
+  color: var(--text);
+  background: var(--raised);
+  border-color: var(--border-2);
+}
+.gen-select {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--raised);
+  color: var(--text);
+  font-size: 12.5px;
+  outline: none;
+  cursor: pointer;
+}
+.gen-select:focus {
+  border-color: var(--blue);
+}
+.gen-preset-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.gen-icon-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--dim);
+  cursor: pointer;
+}
+.gen-icon-reset:hover {
+  color: var(--text);
+  background: var(--step);
+}
+.gen-color-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--sunken);
+  cursor: pointer;
+}
+.gen-color-swatch {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1px solid var(--border-2);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.gen-color-swatch input[type='color'] {
+  position: absolute;
+  inset: -4px;
+  width: 28px;
+  height: 28px;
+  opacity: 0;
+  cursor: pointer;
+}
+.gen-color-hex {
+  width: 68px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+.gen-preview-toggle {
+  cursor: pointer;
+}
+.gen-preview-toggle:hover .gen-row-muted {
+  color: var(--text);
+}
+.gen-code-preview {
+  padding: 12px 14px;
+  border-top: 1px solid var(--divider);
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+/* ==========================================================================
+ * 主题联动（自定义深色配色 + 浅色模式全组件适配）
+ * 覆盖历史硬编码深色底/浅色字，确保所有弹窗、菜单、Markdown、卡片与控件一致联动
+ * ========================================================================== */
+
+/* 1) 主容器统一跟进动态背景变量（深色自定义配色 & 浅色主题均生效） */
+.settings,
+.menu,
+.ctx-menu,
+.model-dropdown,
+.ask-card,
+.toast,
+.branch-ctx-menu {
+  background: var(--popover);
+  color: var(--text);
+}
+.todo-card,
+.jobs-bar,
+.queued-bar,
+.model-card,
+.model-chip {
+  background: var(--card);
+}
+.settings-input,
+.model-combo,
+.md pre,
+.tool-detail pre {
+  background: var(--sunken);
+  color: var(--text);
+}
+.think-strip {
+  background: var(--raised);
+}
+.menu-row.active {
+  background: var(--step);
+}
+.user-bubble {
+  background: var(--blue);
+}
+.provider-save-btn.primary,
+.settings-foot .save {
+  background: var(--blue);
+  color: #fff;
+}
+.provider-save-btn.primary:hover:not(:disabled),
+.settings-foot .save:hover:not(:disabled) {
+  background: var(--blue-2);
+}
+
+/* 2) 浅色主题完整适配 */
+:root[data-theme='light'] ::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+}
+:root[data-theme='light'] ::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* 顶栏与窗口按钮 */
+:root[data-theme='light'] .brand-name {
+  color: var(--text);
+}
+:root[data-theme='light'] .win-btn {
+  color: var(--text-2);
+}
+:root[data-theme='light'] .win-btn:hover,
+:root[data-theme='light'] .brand-update-btn:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--text);
+}
+:root[data-theme='light'] .brand-update-btn.has-update {
+  color: var(--blue);
+}
+
+/* 侧边栏与会话列表 */
+:root[data-theme='light'] .group-head {
+  color: var(--text);
+}
+:root[data-theme='light'] .group-head:hover {
+  background: rgba(0, 0, 0, 0.05);
+  color: var(--text);
+}
+:root[data-theme='light'] .group-icon,
+:root[data-theme='light'] .group-head.open .group-icon,
+:root[data-theme='light'] .group-head:hover .group-icon,
+:root[data-theme='light'] .group-count,
+:root[data-theme='light'] .group-new-btn {
+  color: var(--dim);
+}
+:root[data-theme='light'] .group-new-btn:hover,
+:root[data-theme='light'] .session-more:hover {
+  background: rgba(0, 0, 0, 0.08);
+  color: var(--text);
+}
+:root[data-theme='light'] .session-title {
+  color: var(--text);
+}
+:root[data-theme='light'] .session-meta,
+:root[data-theme='light'] .session-more {
+  color: var(--faint);
+}
+:root[data-theme='light'] .session-row:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+:root[data-theme='light'] .session-row.active {
+  background: rgba(37, 99, 235, 0.12);
+}
+:root[data-theme='light'] .ctx-menu button {
+  color: var(--text);
+}
+:root[data-theme='light'] .ctx-menu button:hover {
+  background: rgba(0, 0, 0, 0.05);
+}
+:root[data-theme='light'] .ctx-sep,
+:root[data-theme='light'] .menu-sep {
+  background: var(--divider);
+}
+
+/* 对话区：Markdown 正文、标题、表格、代码块、思考过程、工具、待办 */
+:root[data-theme='light'] .md,
+:root[data-theme='light'] .stage-md .md {
+  color: var(--text-2);
+}
+:root[data-theme='light'] .md b,
+:root[data-theme='light'] .md strong,
+:root[data-theme='light'] .md h1,
+:root[data-theme='light'] .md h2,
+:root[data-theme='light'] .md h3,
+:root[data-theme='light'] .md h4,
+:root[data-theme='light'] .md th {
+  color: var(--text);
+}
+:root[data-theme='light'] .md em {
+  color: var(--text-2);
+}
+:root[data-theme='light'] .md li::marker {
+  color: var(--faint);
+}
+:root[data-theme='light'] .md code {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text);
+}
+:root[data-theme='light'] .md code.md-code-ref,
+:root[data-theme='light'] .md a {
+  color: #1d4ed8;
+}
+:root[data-theme='light'] .md a:hover {
+  color: #1e40af;
+}
+:root[data-theme='light'] .md pre,
+:root[data-theme='light'] .tool-detail pre {
+  background: #f1f5f9;
+  border-color: var(--border);
+}
+:root[data-theme='light'] .md pre code {
+  background: transparent;
+  color: #0f172a;
+}
+:root[data-theme='light'] .md blockquote {
+  background: rgba(15, 23, 42, 0.03);
+  color: var(--dim);
+}
+:root[data-theme='light'] .md th {
+  background: rgba(15, 23, 42, 0.04);
+}
+:root[data-theme='light'] .think-head,
+:root[data-theme='light'] .think-icon,
+:root[data-theme='light'] .think-body {
+  color: var(--dim);
+}
+:root[data-theme='light'] .think-head:hover,
+:root[data-theme='light'] .tool-row:hover {
+  background: rgba(0, 0, 0, 0.03);
+}
+:root[data-theme='light'] .think-step {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--dim);
+}
+:root[data-theme='light'] .todo-card {
+  border-color: var(--border);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+:root[data-theme='light'] .todo-head {
+  color: var(--text);
+}
+:root[data-theme='light'] .todo-count,
+:root[data-theme='light'] .todo-mark {
+  color: var(--faint);
+}
+:root[data-theme='light'] .todo-mark.done {
+  color: #16a34a;
+}
+:root[data-theme='light'] .stage-toggle {
+  background: rgba(37, 99, 235, 0.08);
+  color: #1d4ed8;
+}
+:root[data-theme='light'] .memory-card {
+  background: rgba(37, 99, 235, 0.08);
+  color: #1e3a8a;
+}
+:root[data-theme='light'] .memory-card button,
+:root[data-theme='light'] .memory-line,
+:root[data-theme='light'] .turn-stage-badge {
+  color: #1d4ed8;
+}
+:root[data-theme='light'] .think-strip-icon,
+:root[data-theme='light'] .think-strip-text {
+  color: var(--blue);
+}
+
+/* 后台作业条 & 排队消息条 */
+:root[data-theme='light'] .jobs-title,
+:root[data-theme='light'] .jobs-name,
+:root[data-theme='light'] .queued-title,
+:root[data-theme='light'] .queued-text {
+  color: var(--text);
+}
+:root[data-theme='light'] .jobs-count,
+:root[data-theme='light'] .queued-count,
+:root[data-theme='light'] .queued-files-badge {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--text-2);
+}
+:root[data-theme='light'] .jobs-clear:hover,
+:root[data-theme='light'] .jobs-close:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--text);
+}
+
+/* 底部输入区、药丸按钮、分支菜单、模型菜单 */
+:root[data-theme='light'] .pill {
+  background: rgba(0, 0, 0, 0.04);
+  color: var(--text-2);
+}
+:root[data-theme='light'] .pill:hover,
+:root[data-theme='light'] .branch-pill.open {
+  background: rgba(0, 0, 0, 0.08);
+  color: var(--text);
+}
+:root[data-theme='light'] .branch-pill,
+:root[data-theme='light'] .model-pill,
+:root[data-theme='light'] .branch-row.remote {
+  color: var(--text-2);
+}
+:root[data-theme='light'] .branch-cur-main,
+:root[data-theme='light'] .model-hover-tip {
+  color: var(--text);
+}
+:root[data-theme='light'] .branch-current-bar,
+:root[data-theme='light'] .branch-lock-tip,
+:root[data-theme='light'] .branch-act-btn {
+  background: rgba(0, 0, 0, 0.035);
+  color: var(--text-2);
+}
+:root[data-theme='light'] .branch-act-btn:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.08);
+  color: var(--text);
+}
+:root[data-theme='light'] .branch-act-btn.accent,
+:root[data-theme='light'] .branch-row-tag,
+:root[data-theme='light'] .branch-cur-counts .behind,
+:root[data-theme='light'] .menu-check,
+:root[data-theme='light'] .menu-footer {
+  color: #1d4ed8;
+}
+:root[data-theme='light'] .branch-feedback.ok {
+  color: #15803d;
+}
+:root[data-theme='light'] .branch-feedback.warn {
+  color: #b45309;
+}
+:root[data-theme='light'] .branch-feedback.err {
+  color: #b91c1c;
+}
+:root[data-theme='light'] .menu-search,
+:root[data-theme='light'] .menu-row {
+  color: var(--text);
+}
+:root[data-theme='light'] .menu-row:hover,
+:root[data-theme='light'] .menu-footer:hover,
+:root[data-theme='light'] .branch-ctx-item:hover,
+:root[data-theme='light'] .user-act-btn:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.055);
+  color: var(--text);
+}
+
+/* 弹窗、设置、字体、目录、模型表、更新面板、审批卡、用量看板 */
+:root[data-theme='light'] .settings-mask {
+  background: rgba(15, 23, 42, 0.32);
+}
+:root[data-theme='light'] .settings {
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.16);
+}
+:root[data-theme='light'] .settings-sub {
+  color: var(--dim);
+}
+:root[data-theme='light'] .font-preview,
+:root[data-theme='light'] .provider-row,
+:root[data-theme='light'] .provider-editor,
+:root[data-theme='light'] .update-card {
+  background: rgba(15, 23, 42, 0.025);
+}
+:root[data-theme='light'] .update-release-box {
+  background: rgba(15, 23, 42, 0.04);
+}
+:root[data-theme='light'] .update-badge.st-up-to-date {
+  color: #15803d;
+  border-color: rgba(22, 163, 74, 0.35);
+  background: rgba(22, 163, 74, 0.08);
+}
+:root[data-theme='light'] .update-badge.st-available,
+:root[data-theme='light'] .update-badge.st-ready {
+  color: #1d4ed8;
+}
+:root[data-theme='light'] .update-badge.st-error,
+:root[data-theme='light'] .settings-err,
+:root[data-theme='light'] .toast.error,
+:root[data-theme='light'] .folder-error {
+  color: #b91c1c;
+}
+:root[data-theme='light'] .provider-save-btn,
+:root[data-theme='light'] .folder-go-btn,
+:root[data-theme='light'] .folder-chip {
+  background: rgba(0, 0, 0, 0.04);
+  color: var(--text);
+}
+:root[data-theme='light'] .provider-save-btn:hover:not(:disabled),
+:root[data-theme='light'] .folder-go-btn:hover:not(:disabled),
+:root[data-theme='light'] .folder-chip:hover,
+:root[data-theme='light'] .settings-foot .ghost:hover,
+:root[data-theme='light'] .font-reset:hover:not(:disabled),
+:root[data-theme='light'] .settings-close:hover {
+  background: rgba(0, 0, 0, 0.08);
+  color: var(--text);
+}
+:root[data-theme='light'] .provider-row.add,
+:root[data-theme='light'] .provider-cur,
+:root[data-theme='light'] .model-dropdown-fetch,
+:root[data-theme='light'] .provider-save-badge.saving {
+  color: #1d4ed8;
+}
+:root[data-theme='light'] .provider-save-badge.saved {
+  color: #15803d;
+}
+:root[data-theme='light'] .provider-save-badge.dirty {
+  color: #b45309;
+}
+:root[data-theme='light'] .provider-save-badge.invalid {
+  color: #b91c1c;
+}
+:root[data-theme='light'] .model-card-title,
+:root[data-theme='light'] .model-dropdown-item,
+:root[data-theme='light'] .folder-row,
+:root[data-theme='light'] .ask-reason,
+:root[data-theme='light'] .dialog-delete .danger-target {
+  color: var(--text);
+}
+:root[data-theme='light'] .model-dropdown-item:hover,
+:root[data-theme='light'] .folder-row:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--text);
+}
+:root[data-theme='light'] .folder-list,
+:root[data-theme='light'] .ask-detail,
+:root[data-theme='light'] .dialog-delete .danger-foot {
+  background: rgba(15, 23, 42, 0.04);
+}
+:root[data-theme='light'] .ask-tool {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text);
+}
+:root[data-theme='light'] .usage-hover-readout {
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.1);
+  border-color: rgba(37, 99, 235, 0.25);
 }

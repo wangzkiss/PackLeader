@@ -23,7 +23,7 @@ import {
 import { initialState, reducer, type QueuedMessage } from './store'
 import type { HostEvent, Mode, ReasoningEffort, SessionItem, UsageRange, UsageReport } from './types'
 import { TitleBar } from './components/TitleBar'
-import { FontSettings } from './components/FontSettings'
+import { GeneralSettingsPanel } from './components/GeneralSettingsPanel'
 import { UpdatePanel } from './components/UpdatePanel'
 import { Sidebar } from './components/Sidebar'
 import { IndexRail } from './components/IndexRail'
@@ -1151,9 +1151,9 @@ export default function App() {
         <div className="settings-mask" onClick={() => setGeneralOpen(false)}>
           <div className="settings" onClick={(e) => e.stopPropagation()}>
             <div className="settings-title">通用设置</div>
-            <div className="settings-sub">管理界面字体与本机外观偏好，修改后立即生效并自动记住。</div>
+            <div className="settings-sub">管理主题、对比度、字号、配色方案与界面字体，修改后立即生效并自动记住。</div>
             <div className="settings-scroll">
-              <FontSettings />
+              <GeneralSettingsPanel />
             </div>
             <div className="settings-foot">
               <span className="grow" />

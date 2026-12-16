@@ -70,10 +70,14 @@ npm run web:build
 # 编译桌面壳（自动先构建 ui-web，再用 csc.exe 编译 → build/out/PackLeaderDesk.exe）
 npm run desk
 
-# 前端热更新开发（改样式 / 交互时使用）
+# 前端热更新开发：一键起「Vite 前端 + Host 开发桥」并自动打开浏览器
 npm run web
-# 另开终端桥接本地 Host 到浏览器调试
-node ui-web/scripts/bridge.mjs
+# 启动后终端会打印访问地址（形如）：
+#   http://localhost:5173/?bridge=ws://127.0.0.1:4399
+
+# 需要分开控制时也可以各自启动（前端不带 ?bridge= 会显示「没有连上 host」）
+npm run web:ui
+node ui-web/scripts/bridge.mjs --cwd . --data-dir <dir> --session <id>
 ```
 
 ### 2. 从源码启动

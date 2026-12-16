@@ -24,6 +24,8 @@ const port = Number(flag('port', '4399'))
 const cwd = flag('cwd', process.cwd())
 const dataDir = flag('data-dir', '')
 const session = flag('session', '')
+// dev-all.mjs 自己会打印最终访问地址，这里就不重复提示固定的 5173（vite 换端口时会误导）
+const quiet = args.includes('--quiet')
 
 const node = process.execPath
 const entry = join(repo, 'src', 'host.ts')
@@ -46,7 +48,7 @@ const clients = new Set()
 
 const wss = new WebSocketServer({ host: '127.0.0.1', port }, () => {
   console.log(`[bridge] ws://127.0.0.1:${port} → ${entry} (cwd=${cwd})`)
-  console.log(`[bridge] 打开 http://127.0.0.1:5173/?bridge=ws://127.0.0.1:${port}`)
+  if (!quiet) console.log(`[bridge] 打开 http://127.0.0.1:5173/?bridge=ws://127.0.0.1:${port}`)
 })
 
 wss.on('connection', (ws) => {

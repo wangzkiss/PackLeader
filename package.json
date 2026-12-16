@@ -20,7 +20,9 @@
     "dist:full": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -BundleNode",
     "dist:publish": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -Publish",
     "publish:release": "node --disable-warning=ExperimentalWarning scripts/publish-release.ts",
-    "web": "npm --prefix ui-web run dev",
+    "web": "node --disable-warning=ExperimentalWarning ui-web/scripts/dev-all.mjs",
+    "web:ui": "npm --prefix ui-web run dev",
+    "web:bridge": "node ui-web/scripts/bridge.mjs",
     "web:build": "npm --prefix ui-web run build",
     "desk": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desk.ps1"
   },

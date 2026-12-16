@@ -5916,3 +5916,201 @@ pre,
   color: var(--faint);
   font-size: 12.5px;
 }
+
+/* ---------- 设置顶栏切换 & 更新与关于面板 ---------- */
+.settings-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 8px;
+}
+.settings-tab {
+  position: relative;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.settings-tab:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+}
+.settings-tab.active {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--border);
+}
+.settings-tab-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent, #4f8cff);
+  display: inline-block;
+}
+.update-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 0 8px;
+}
+.update-hero-title {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.3;
+}
+.update-hero-sub {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.update-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  background: rgba(255, 255, 255, 0.02);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.update-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.update-app-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.update-app-meta {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.update-badge {
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.update-badge.st-available,
+.update-badge.st-ready {
+  color: #7eb2ff;
+  border-color: rgba(79, 140, 255, 0.45);
+  background: rgba(79, 140, 255, 0.12);
+}
+.update-badge.st-up-to-date {
+  color: #6fd49c;
+  border-color: rgba(111, 212, 156, 0.35);
+  background: rgba(111, 212, 156, 0.1);
+}
+.update-badge.st-error {
+  color: #ff8b8b;
+  border-color: rgba(255, 110, 110, 0.4);
+  background: rgba(255, 110, 110, 0.1);
+}
+.update-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.update-progress-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.update-progress-fill {
+  height: 100%;
+  background: var(--accent, #4f8cff);
+  transition: width 0.15s linear;
+}
+.update-progress-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.update-release-box {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: rgba(0, 0, 0, 0.22);
+}
+.update-release-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.update-release-size,
+.update-release-date {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.update-release-notes {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--text);
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+.update-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.update-mode-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.update-mode-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.update-mode-item.active {
+  border-color: rgba(79, 140, 255, 0.55);
+  background: rgba(79, 140, 255, 0.08);
+}
+.update-mode-item input {
+  margin-top: 3px;
+}
+.update-mode-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.update-mode-desc {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.update-feed-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.update-feed-row .settings-input {
+  flex: 1;
+}

@@ -14,6 +14,15 @@ import { join } from 'node:path'
 import type { Mode } from './types.ts'
 import { cleanSkills, mergeSkills, type SkillState } from './skills.ts'
 import { cleanMcpServers, type McpServersMap } from './mcp.ts'
+import { DEFAULT_UPDATE_FEED_URL, type UpdateMode } from './updater.ts'
+
+export const UPDATE_MODES = ['auto', 'notify', 'manual'] as const
+export interface UpdateSettings {
+  /** 更新源清单地址（指向 latest.json） */
+  feedUrl?: string
+  /** auto=自动下载就绪 / notify=自动检查并提醒（默认）/ manual=仅手动检查 */
+  mode?: UpdateMode
+}
 
 /** 三档权限；config.json 里写坏了就当没写 */
 export const MODES = ['read-only', 'guarded', 'full'] as const
@@ -92,6 +101,8 @@ export interface Settings {
   vision?: boolean
   /** 性能日志：见 PERF_MODES；缺省＝basic */
   perf?: PerfMode
+  /** 自动更新配置（更新源地址 + 更新方式） */
+  update?: UpdateSettings
   /**
    * 日志目录：工具调用日志、性能日志、界面运行日志都往这一处落。
    * 留空＝默认 ~/.packleader/logs（环境变量 PL_LOGS 优先于这里的值）。
@@ -213,6 +224,15 @@ function coerce(raw: unknown): Settings {
   if (skills) out.skills = skills
   const mcpServers = cleanMcpServers(obj.mcpServers)
   if (mcpServers) out.mcpServers = mcpServers
+  if (obj.update && typeof obj.update === 'object' && !Array.isArray(obj.update)) {
+    const u = obj.update as Record<string, unknown>
+    const upd: UpdateSettings = {}
+    if (typeof u.feedUrl === 'string' && u.feedUrl.trim()) upd.feedUrl = u.feedUrl.trim()
+    if (typeof u.mode === 'string' && (UPDATE_MODES as readonly string[]).includes(u.mode)) {
+      upd.mode = u.mode as UpdateMode
+    }
+    if (upd.feedUrl || upd.mode) out.update = upd
+  }
   return out
 }
 
@@ -480,6 +500,20 @@ export async function saveSettings(
     if (cleaned) merged.mcpServers = cleaned
     else delete merged.mcpServers
   }
+  // 自动更新配置：增量合并 feedUrl / mode
+  if (patch.update !== undefined) {
+    const nextUpdate: UpdateSettings = { ...(merged.update ?? {}) }
+    if (patch.update.feedUrl !== undefined) {
+      const u = patch.update.feedUrl.trim()
+      if (u) nextUpdate.feedUrl = u
+      else delete nextUpdate.feedUrl
+    }
+    if (patch.update.mode !== undefined && (UPDATE_MODES as readonly string[]).includes(patch.update.mode)) {
+      nextUpdate.mode = patch.update.mode
+    }
+    if (nextUpdate.feedUrl || nextUpdate.mode) merged.update = nextUpdate
+    else delete merged.update
+  }
   // 当前供应商：只接列表里存在的 id（界面传错了不至于让下次启动没供应商可用）
   if (patch.activeProvider !== undefined) {
     const { list } = providersOf(merged)
@@ -514,4 +548,12 @@ export function maskKey(key: string): string {
   if (!key) return ''
   if (key.length <= 8) return '****'
   return `${key.slice(0, 4)}…${key.slice(-4)}`
+}
+
+/** 读取生效的自动更新配置（未配置时回落到默认更新源与 notify 模式） */
+export function updateSettingsOf(s: Settings | undefined): { feedUrl: string; mode: UpdateMode } {
+  const feedUrl = s?.update?.feedUrl?.trim() || DEFAULT_UPDATE_FEED_URL
+  const rawMode = s?.update?.mode
+  const mode: UpdateMode = rawMode && (UPDATE_MODES as readonly string[]).includes(rawMode) ? rawMode : 'notify'
+  return { feedUrl, mode }
 }

@@ -18,6 +18,8 @@
     "typecheck": "tsc --noEmit",
     "dist": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1",
     "dist:lite": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -NoBundleNode",
+    "dist:publish": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -Publish",
+    "publish:release": "node --disable-warning=ExperimentalWarning scripts/publish-release.ts",
     "web": "npm --prefix ui-web run dev",
     "web:build": "npm --prefix ui-web run build",
     "desk": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desk.ps1"

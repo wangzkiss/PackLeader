@@ -1105,12 +1105,17 @@ export default function App() {
           logsDir={state.logsDir}
           version={state.version}
           nodeVersion={state.nodeVersion}
+          update={state.update}
           onSave={saveSettings}
           onToggleVision={(nextVision) =>
             void sendCmd({ cmd: 'config-active', id: state.activeProvider, vision: nextVision, silent: true })
           }
           onCheckCodex={() => void sendCmd({ cmd: 'codex-status' })}
           onInstallCodex={() => void sendCmd({ cmd: 'codex-install' })}
+          onCheckUpdate={() => void sendCmd({ cmd: 'update-check' })}
+          onDownloadUpdate={() => void sendCmd({ cmd: 'update-download' })}
+          onInstallUpdate={() => void sendCmd({ cmd: 'update-install', silent: true })}
+          onSaveUpdateConfig={(cfg) => void sendCmd({ cmd: 'update-config', feedUrl: cfg.feedUrl, mode: cfg.mode })}
           onSelect={(id) => void sendCmd({ cmd: 'provider-use', id })}
           onRemove={(id) => void sendCmd({ cmd: 'provider-remove', id })}
           onNeedModels={(req) =>

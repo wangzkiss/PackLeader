@@ -19,6 +19,7 @@ import type {
   TodoItem,
   ToolImage,
   ToolRow,
+  UpdateState,
   Usage,
   VerifyItem,
 } from './types'
@@ -125,6 +126,8 @@ export interface State {
   mcpConfigJson: string
   /** 后台作业快照（shell background / 超时转后台） */
   jobs: JobItem[]
+  /** 自动更新状态（ready.update / update 事件） */
+  update: UpdateState
   /** 下一条消息要带的附件（路径由壳给，界面只显示文件名） */
   pendingFiles: PendingFile[]
   /** 每个会话的待发送消息队列（运行中按 Enter 入队，轮次结束后自动发送，也可点 → 立即插话） */
@@ -207,6 +210,17 @@ export const initialState = (): State => ({
   settings: { baseURL: '', apiKey: '', model: '' },
   skills: [],
   jobs: [],
+  update: {
+    currentVersion: '',
+    feedUrl: 'http://47.119.57.113:9000/packleader/latest.json',
+    mode: 'notify',
+    status: 'idle',
+    latest: null,
+    downloadedPath: '',
+    progress: null,
+    error: '',
+    checkedAt: 0,
+  },
   mcpServers: [],
   mcpConfigJson: '{\n  "mcpServers": {}\n}',
   pendingFiles: [],
@@ -407,6 +421,7 @@ const applyEvent = (s: State, e: HostEvent): State => {
         openTurns: changed ? [] : s.openTurns,
         historyNonce: s.historyNonce + 1,
         settings: { baseURL, apiKey: '', model: String(e.model ?? '') },
+        update: e.update ? (e.update as UpdateState) : s.update,
       }
     }
     case 'sessions': {
@@ -887,6 +902,10 @@ const applyEvent = (s: State, e: HostEvent): State => {
     case 'jobs': {
       const jobs = (Array.isArray(e.jobs) ? e.jobs : s.jobs) as JobItem[]
       return { ...next, jobs }
+    }
+    case 'update': {
+      const update = (e.update ? (e.update as UpdateState) : s.update)
+      return { ...next, update }
     }
     case 'notice':
       return toast(next, 'info', String(e.text ?? ''))

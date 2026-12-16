@@ -84,6 +84,21 @@ static class Installer
         if (silent)
         {
             bool ok = Run(true, delegate(int pct, string msg) { if (msg != null) Console.WriteLine(msg); });
+            if (ok && (Has(args, "/launch") || Has(args, "--relaunch")))
+            {
+                try
+                {
+                    string exe = Path.Combine(TargetDir, "PackLeader.exe");
+                    if (File.Exists(exe))
+                    {
+                        ProcessStartInfo psi = new ProcessStartInfo(exe);
+                        psi.WorkingDirectory = TargetDir;
+                        psi.UseShellExecute = true;
+                        Process.Start(psi);
+                    }
+                }
+                catch { }
+            }
             return ok ? 0 : 1;
         }
         Application.EnableVisualStyles();

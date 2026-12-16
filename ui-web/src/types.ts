@@ -369,3 +369,28 @@ export interface UsageReport {
   recent: UsageRecentRow[]
   generatedAt: number
 }
+
+export type UpdateMode = 'auto' | 'notify' | 'manual'
+
+export interface UpdateManifest {
+  version: string
+  publishedAt?: string
+  notes?: string
+  url: string
+  fileName?: string
+  size?: number
+  sha256?: string
+  portableUrl?: string
+}
+
+export interface UpdateState {
+  currentVersion: string
+  feedUrl: string
+  mode: UpdateMode
+  status: 'idle' | 'checking' | 'available' | 'up-to-date' | 'downloading' | 'ready' | 'installing' | 'error'
+  latest: UpdateManifest | null
+  downloadedPath: string
+  progress: { downloaded: number; total: number; percent: number } | null
+  error: string
+  checkedAt: number
+}

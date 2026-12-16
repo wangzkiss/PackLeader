@@ -29,3 +29,5 @@ __pycache__/
 
 # 外部工具的本地产物（配置/缓存），不进版本库
 .workbuddy/
+# 发布脚本本机凭据（含 MinIO 密钥，绝不入库）
+.publish.local.json

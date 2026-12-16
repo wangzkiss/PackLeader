@@ -38,6 +38,7 @@ import {
   reasoningExtraBody,
   REASONING_LEVELS,
   saveSettings,
+  updateSettingsOf,
   visionFrom,
 } from './core/settings.ts'
 import type { PerfMode, Provider, ReasoningEffort } from './core/settings.ts'
@@ -62,6 +63,7 @@ import { JobManager } from './tools/jobs.ts'
 import type { Audit } from './core/audit.ts'
 import { PREVIEW_CHARS, TurnTimeline } from './core/timeline.ts'
 import { APP_VERSION } from './core/version.ts'
+import { checkForUpdate, downloadUpdate, launchInstaller, type DownloadProgress, type UpdateManifest, type UpdateMode } from './core/updater.ts'
 import {
   HostApprover,
   HostAsker,
@@ -138,6 +140,99 @@ async function main(): Promise<void> {
   let mcpServers: McpServersMap | undefined = saved.mcpServers
   registerMcpSecrets(mcpServers)
   let hostReady = false
+  // ---------- 自动更新状态与操作 ----------
+  const initUpd = updateSettingsOf(saved)
+  interface HostUpdateState {
+    currentVersion: string
+    feedUrl: string
+    mode: UpdateMode
+    status: 'idle' | 'checking' | 'available' | 'up-to-date' | 'downloading' | 'ready' | 'installing' | 'error'
+    latest: UpdateManifest | null
+    downloadedPath: string
+    progress: DownloadProgress | null
+    error: string
+    checkedAt: number
+  }
+  const updateState: HostUpdateState = {
+    currentVersion: APP_VERSION,
+    feedUrl: initUpd.feedUrl,
+    mode: initUpd.mode,
+    status: 'idle',
+    latest: null,
+    downloadedPath: '',
+    progress: null,
+    error: '',
+    checkedAt: 0,
+  }
+  let updateDownloadCtrl: AbortController | null = null
+  const pushUpdateState = (): void => {
+    if (hostReady) send({ type: 'update', update: { ...updateState } })
+  }
+  const runUpdateDownload = async (): Promise<void> => {
+    if (!updateState.latest) {
+      updateState.status = 'error'
+      updateState.error = '尚未检测到可用版本，请先检查更新'
+      pushUpdateState()
+      return
+    }
+    if (updateState.status === 'downloading') return
+    updateDownloadCtrl?.abort()
+    const ctrl = new AbortController()
+    updateDownloadCtrl = ctrl
+    updateState.status = 'downloading'
+    updateState.error = ''
+    updateState.progress = { downloaded: 0, total: updateState.latest.size ?? 0, percent: 0 }
+    pushUpdateState()
+    try {
+      const dl = await downloadUpdate(
+        updateState.latest,
+        opts.dataDir,
+        (prog) => {
+          updateState.progress = prog
+          pushUpdateState()
+        },
+        ctrl.signal,
+      )
+      updateState.downloadedPath = dl.path
+      updateState.status = 'ready'
+      updateState.progress = { downloaded: dl.size, total: dl.size, percent: 100 }
+      pushUpdateState()
+      send({ type: 'notice', text: `PackLeader v${updateState.latest.version} 已下载就绪，可在「设置 → 更新与关于」中立即安装` })
+    } catch (e) {
+      updateState.status = 'error'
+      updateState.error = (e as Error).message
+      pushUpdateState()
+    } finally {
+      if (updateDownloadCtrl === ctrl) updateDownloadCtrl = null
+    }
+  }
+  const runUpdateCheck = async (manual = false): Promise<void> => {
+    if (updateState.status === 'checking' || updateState.status === 'downloading') return
+    updateState.status = 'checking'
+    updateState.error = ''
+    pushUpdateState()
+    try {
+      const r = await checkForUpdate(updateState.feedUrl, APP_VERSION)
+      updateState.latest = r.latest
+      updateState.checkedAt = r.checkedAt
+      if (r.hasUpdate) {
+        updateState.status = 'available'
+        pushUpdateState()
+        if (!manual && updateState.mode === 'auto') {
+          void runUpdateDownload()
+        } else if (!manual && updateState.mode === 'notify') {
+          send({ type: 'notice', text: `发现新版本 PackLeader v${r.latest.version}，可在「设置 → 更新与关于」中更新` })
+        }
+      } else {
+        updateState.status = 'up-to-date'
+        pushUpdateState()
+      }
+    } catch (e) {
+      updateState.status = manual ? 'error' : 'idle'
+      updateState.error = manual ? (e as Error).message : ''
+      pushUpdateState()
+    }
+  }
   const checkpoints = new Checkpoints(join(opts.dataDir, 'ckpt'))
   // 记忆按工作目录分文件；切 cwd 时要重建，否则会往上一个仓库的记忆文件里写
   let memory = new MemoryStore(opts.dataDir, opts.root)
@@ -910,6 +1005,7 @@ async function main(): Promise<void> {
       pendingQuestion: asker.lastFor(session.id) ?? null,
       // 后台作业快照：界面上一条作业条，能看状态/终止
       jobs: jobManager.summaries(session.id),
+      update: { ...updateState },
     }
   }
 
@@ -971,6 +1067,12 @@ async function main(): Promise<void> {
 
   send(state())
   hostReady = true
+  if (updateState.mode !== 'manual' && !process.env.PL_NO_AUTO_UPDATE) {
+    const t = setTimeout(() => {
+      void runUpdateCheck(false)
+    }, 4000)
+    t.unref()
+  }
   perf.point('ready', { ms: Date.now() - bootT0, events: session.events.length, tools: tools.all().length })
   if (mcpServers && Object.keys(mcpServers).length > 0) {
     // 后台异步连接已配置的 MCP 服务，避免阻塞主窗口首屏渲染
@@ -2174,6 +2276,48 @@ async function main(): Promise<void> {
           send({ type: 'notice', text: turn ? `已从第 ${turn} 轮分叉出新会话` : '已分叉出新会话' })
         } catch (e) {
           send({ type: 'error', message: `分叉会话失败：${(e as Error).message}` })
+        }
+        break
+      }
+      case 'update-check': {
+        void runUpdateCheck(true)
+        break
+      }
+      case 'update-download': {
+        void runUpdateDownload()
+        break
+      }
+      case 'update-install': {
+        if (!updateState.downloadedPath) {
+          send({ type: 'error', message: '安装包尚未下载完成，请先下载更新' })
+          break
+        }
+        try {
+          updateState.status = 'installing'
+          pushUpdateState()
+          launchInstaller(updateState.downloadedPath, { silent: cmd.silent !== false })
+          send({ type: 'notice', text: '正在启动更新安装程序，PackLeader 将自动关闭并重启到新版本…' })
+        } catch (e) {
+          updateState.status = 'error'
+          updateState.error = `启动安装程序失败：${(e as Error).message}`
+          pushUpdateState()
+          send({ type: 'error', message: updateState.error })
+        }
+        break
+      }
+      case 'update-config': {
+        try {
+          const patchUpdate: { feedUrl?: string; mode?: UpdateMode } = {}
+          if (typeof cmd.feedUrl === 'string') patchUpdate.feedUrl = cmd.feedUrl
+          if (cmd.mode === 'auto' || cmd.mode === 'notify' || cmd.mode === 'manual') patchUpdate.mode = cmd.mode
+          const merged = await saveSettings(opts.dataDir, { update: patchUpdate })
+          const effUpd = updateSettingsOf(merged)
+          updateState.feedUrl = effUpd.feedUrl
+          updateState.mode = effUpd.mode
+          pushUpdateState()
+          send({ type: 'notice', text: '更新设置已保存' })
+        } catch (e) {
+          send({ type: 'error', message: `保存更新设置失败：${(e as Error).message}` })
         }
         break
       }

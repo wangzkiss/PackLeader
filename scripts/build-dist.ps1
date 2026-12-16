@@ -6,7 +6,11 @@ param(
   [switch]$SkipDesk,
   [switch]$NoBundleNode,
   [string]$NodePath = '',
-  [switch]$IncludeWebView2
+  [switch]$IncludeWebView2,
+  [switch]$Publish,
+  [string]$ReleaseNotes = '',
+  [string]$PublishEndpoint = '',
+  [string]$PublishBucket = ''
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -301,6 +305,19 @@ using System.Reflection;
   Write-Host ('  {0,-38} {1,8:N2} MB  ({2} 个文件，压缩率 {3:N1}%)' -f 'stage/（解压后占用）', ($totalBytes / 1MB), $files.Count, $ratio)
   if ($bundledNodeVer) {
     Write-Host ("  内置运行时：Node.js {0}（目标机免装 Node / Python）" -f $bundledNodeVer)
+  }
+
+  # ---------- 8. 可选：发布到文件服务器（MinIO / S3） ----------
+  if ($Publish) {
+    Write-Host ''
+    Write-Host '正在发布安装包到更新服务器...'
+    $pubNode = if ($resolvedNode) { $resolvedNode } else { 'node' }
+    $pubArgs = @('--disable-warning=ExperimentalWarning', (Join-Path $root 'scripts\publish-release.ts'), '--dist', $dist)
+    if ($ReleaseNotes) { $pubArgs += @('--notes', $ReleaseNotes) }
+    if ($PublishEndpoint) { $pubArgs += @('--endpoint', $PublishEndpoint) }
+    if ($PublishBucket) { $pubArgs += @('--bucket', $PublishBucket) }
+    & $pubNode @pubArgs
+    if ($LASTEXITCODE -ne 0) { throw '发布安装包失败（publish-release.ts）' }
   }
 }
 finally {

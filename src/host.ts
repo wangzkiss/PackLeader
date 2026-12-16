@@ -485,6 +485,7 @@ async function main(): Promise<void> {
   interface ActiveRun {
     sessionId: string
     session: Session
+    root: string
     agent: Agent
     memory: MemoryStore
     controller: AbortController
@@ -1131,6 +1132,7 @@ async function main(): Promise<void> {
     const run: ActiveRun = {
       sessionId: sid,
       session: targetSession,
+      root: sessRoot,
       agent: undefined as unknown as Agent,
       memory: turnMemory,
       controller: runController,
@@ -2102,7 +2104,7 @@ async function main(): Promise<void> {
         handleGitCommand(cmd, {
           root: opts.root,
           mode: policy.mode,
-          hasActiveRuns: activeRuns.size > 0,
+          activeRunRoots: [...activeRuns.values()].map((r) => r.root),
           send,
         })
         break

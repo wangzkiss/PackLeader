@@ -4,7 +4,8 @@
  */
 
 import { execFile } from 'node:child_process'
-import { resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { dirname, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { Mode } from '../core/types.ts'
 import type { SendEvent } from './protocol.ts'
@@ -21,8 +22,39 @@ let activeReadController: AbortController | null = null
 export interface GitHandlerDeps {
   root: string
   mode: Mode
-  hasActiveRuns: boolean
+  /** 正在运行中的会话各自的工作目录；只阻止与当前仓库重叠的写操作（switch/pull），其他项目独立放行 */
+  activeRunRoots?: string[]
+  /** 兼容旧调用方（未传 activeRunRoots 时回退） */
+  hasActiveRuns?: boolean
   send: SendEvent
+}
+
+function normPath(p: string): string {
+  const r = resolve(p)
+  return process.platform === 'win32' ? r.toLowerCase() : r
+}
+
+function findGitRoot(dir: string): string | null {
+  let cur = resolve(dir)
+  for (;;) {
+    if (existsSync(join(cur, '.git'))) return cur
+    const parent = dirname(cur)
+    if (parent === cur) return null
+    cur = parent
+  }
+}
+
+/** 判断两个工作目录是否属于同一个 Git 仓库（或存在父子目录包含关系） */
+export function sharesGitWorkspace(dirA: string, dirB: string): boolean {
+  const na = normPath(dirA)
+  const nb = normPath(dirB)
+  if (na === nb) return true
+  const ga = findGitRoot(dirA)
+  const gb = findGitRoot(dirB)
+  if (ga && gb) return normPath(ga) === normPath(gb)
+  const pa = na.endsWith(sep) ? na : na + sep
+  const pb = nb.endsWith(sep) ? nb : nb + sep
+  return na.startsWith(pb) || nb.startsWith(pa)
 }
 
 export interface ParsedGitStatus {
@@ -236,7 +268,10 @@ export function handleGitCommand(cmd: Record<string, unknown>, deps: GitHandlerD
         }
       } else if (action === 'git-switch') {
         if (deps.mode === 'read-only') throw new Error('只读模式下不允许切换分支')
-        if (deps.hasActiveRuns) throw new Error('有任务正在运行，请等待当前轮次结束后再切换分支')
+        const blocked = deps.activeRunRoots
+          ? deps.activeRunRoots.some((r) => sharesGitWorkspace(r, targetRoot))
+          : Boolean(deps.hasActiveRuns)
+        if (blocked) throw new Error('当前工作目录（同一仓库）有对话正在运行，请等待该轮结束后再切换分支')
         const want = typeof cmd.branch === 'string' ? cmd.branch.trim() : ''
         if (!want) throw new Error('未指定目标分支')
         if (cmd.remote === true) {
@@ -256,7 +291,10 @@ export function handleGitCommand(cmd: Record<string, unknown>, deps: GitHandlerD
         }
       } else if (action === 'git-pull') {
         if (deps.mode === 'read-only') throw new Error('只读模式下不允许拉取代码')
-        if (deps.hasActiveRuns) throw new Error('有任务正在运行，请等待当前轮次结束后再拉取')
+        const blocked = deps.activeRunRoots
+          ? deps.activeRunRoots.some((r) => sharesGitWorkspace(r, targetRoot))
+          : Boolean(deps.hasActiveRuns)
+        if (blocked) throw new Error('当前工作目录（同一仓库）有对话正在运行，请等待该轮结束后再拉取')
         const curBranch = await runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], { readOnly: true })
           .then((r) => r.stdout)
           .catch(() => '')

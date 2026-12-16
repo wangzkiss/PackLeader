@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { handleGitCommand, parsePorcelainV2Status } from '../src/host/git.ts'
+import { handleGitCommand, parsePorcelainV2Status, sharesGitWorkspace } from '../src/host/git.ts'
 
 test('git: parsePorcelainV2Status 解析正常分支、上游领先落后与脏文件数', () => {
   const out = [
@@ -71,4 +71,46 @@ test('git: handleGitCommand 支持 summaryOnly 轻量模式与完整分支列表
   assert.equal(full.current, 'main')
   assert.ok(Array.isArray(full.branches) && full.branches.includes('main') && full.branches.includes('feat-1'))
   assert.equal(full.dirtyCount, 1)
+})
+
+test('git: 仅在同仓库/同工作目录有运行中对话时锁定 switch/pull，其他目录独立放行', async () => {
+  const repoA = await mkdtemp(join(tmpdir(), 'pl-git-a-'))
+  const repoB = await mkdtemp(join(tmpdir(), 'pl-git-b-'))
+  for (const dir of [repoA, repoB]) {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir, stdio: 'ignore' })
+    await writeFile(join(dir, 'a.txt'), 'hello\n', 'utf8')
+    execFileSync('git', ['add', 'a.txt'], { cwd: dir, stdio: 'ignore' })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'ignore' })
+    execFileSync('git', ['branch', 'feat-1'], { cwd: dir, stdio: 'ignore' })
+  }
+  const subA = join(repoA, 'packages', 'sub')
+  await mkdir(subA, { recursive: true })
+
+  assert.equal(sharesGitWorkspace(repoA, repoA), true)
+  assert.equal(sharesGitWorkspace(repoA, subA), true)
+  assert.equal(sharesGitWorkspace(repoA, repoB), false)
+
+  const ask = (root: string, activeRunRoots: string[], cmd: Record<string, unknown>) =>
+    new Promise<Record<string, unknown>>((resolve) => {
+      handleGitCommand(cmd, {
+        root,
+        mode: 'guarded',
+        activeRunRoots,
+        send: (ev) => resolve(ev),
+      })
+    })
+
+  // repoB 有运行中的对话，不应阻止 repoA 切换分支
+  const okSwitch = await ask(repoA, [repoB], { cmd: 'git-switch', cwd: repoA, branch: 'feat-1', requestId: 10 })
+  assert.equal(okSwitch.error, undefined)
+  assert.equal(okSwitch.current, 'feat-1')
+
+  // repoA 的子目录有运行中的对话（同仓库），应阻止 repoA 切换分支与拉取
+  const blockedSwitch = await ask(repoA, [subA], { cmd: 'git-switch', cwd: repoA, branch: 'main', requestId: 11 })
+  assert.match(String(blockedSwitch.error ?? ''), /同一仓库|正在运行/)
+
+  const blockedPull = await ask(repoA, [subA], { cmd: 'git-pull', cwd: repoA, requestId: 12 })
+  assert.match(String(blockedPull.error ?? ''), /同一仓库|正在运行/)
 })

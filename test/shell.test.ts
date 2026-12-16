@@ -71,10 +71,12 @@ test('shell: 工具超时不再抛 timeoutMs is not defined，且保留已有 st
     // 输出一旦超限就会落 spill 文件——写进项目根的话，并发跑测试会互相踩同一个目录，
     // 还会往仓库里留垃圾（之前排查就发现过根目录多出来的临时文件）
     { root: process.cwd(), spillDir: await mkdtemp(join(tmpdir(), 'pl-shell-spill-')), maxOutputBytes: 65536 },
-    { command: cmd, timeout_ms: 450 },
+    // 超时给宽一点：并发跑测试/机器繁忙时 PowerShell 冷启动本身就可能超过半秒，
+    // 那样命令还没来得及写出 partial 就被杀了，测的就不是「保留已有 stdout」了
+    { command: cmd, timeout_ms: 1500 },
   )
   assert.match(out.content, /partial-before-timeout/, '超时前的输出必须保留，不能被异常吞掉')
-  assert.match(out.content, /命令超时被终止：超过 450ms/)
+  assert.match(out.content, /命令超时被终止：超过 1500ms/)
 })
 
 test('shell: 子进程环境注入 PYTHONIOENCODING=utf-8 与 PYTHONUTF8=1', async () => {

@@ -444,10 +444,17 @@ export class Session {
    */
   static async remove(dataDir: string, id: string): Promise<void> {
     assertSessionId(id)
-    await rm(join(dataDir, 'sessions', id), { recursive: true, force: true })
-    await rm(join(dataDir, 'ckpt', id), { recursive: true, force: true })
+    const dir = join(dataDir, 'sessions', id)
+    // 先摘掉 session.jsonl：内存里可能还有该会话实例挂着 800ms 的索引落盘定时器
+    // （append 后 scheduleIndexSave），saveIndex() 会先 stat 这个文件，文件不在就直接返回，
+    // 否则它会在 rm 递归删目录的当口写出 index.json.tmp，Windows 上 rmdir 就会报 ENOTEMPTY
+    await rm(join(dir, 'session.jsonl'), { force: true }).catch(() => undefined)
+    // Windows 上目录里刚有文件被删/被杀软扫描时 rm 可能短暂 ENOTEMPTY/EBUSY，重试几次再放弃
+    const opts = { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }
+    await rm(dir, opts)
+    await rm(join(dataDir, 'ckpt', id), opts)
     // 附件也归会话：留着就是孤儿文件，用户还会以为"删干净了"
-    await rm(join(dataDir, 'files', id), { recursive: true, force: true })
+    await rm(join(dataDir, 'files', id), opts)
   }
 
   /**
@@ -689,9 +696,19 @@ export class Session {
     if (!st) return
     const mst = await statOrNull(join(this.dir, 'meta.json'))
     const parts = this.idx ?? buildIndexParts(this.events, this.meta)
+    // 以磁盘上的 meta.json 为准：setMeta() 是静态方法，改不到内存里这个实例的 this.meta；
+    // 它写完之后这边排队中的定时落盘如果拿旧内存覆盖回去，index.json 里的自定义标题
+    // 会被悄悄改回自动标题（list() 之后就读到旧名字）
+    const metaNow = await readMeta(this.dir)
+    this.meta = metaNow
+    const custom = (metaNow.title ?? '').trim()
+    const group = (metaNow.group ?? '').trim()
     const next: SessionIndex = {
       ...parts,
       v: 1,
+      title: custom || autoTitle(parts.firstUser ?? ''),
+      group,
+      visible: parts.questions.length > 0 || Boolean(custom) || Boolean(group),
       size: st.size,
       mtimeMs: st.mtimeMs,
       metaSig: mst ? `${mst.size}:${mst.mtimeMs}` : 'none',

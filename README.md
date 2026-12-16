@@ -147,7 +147,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -Incl
 | `dist/PackLeader-Setup-0.1.4-full.exe` | ~33.8 MB | 自包含版安装包（内置 Node.js 运行时），离线环境免装 Node / Python |
 | `dist/PackLeader-0.1.4-portable-full.zip` | ~33.7 MB | 自包含版便携包 |
 
-打包脚本会自动剥离 `ssh2` 原生模块的无用编译残留（`obj/`、`*.pdb`、`*.lib`、`*.sln` 等）与临时备份文件，并单独编译轻量化 `Uninstall.exe`（~73 KB）。
+打包脚本会自动剥离 `ssh2` 原生模块的无用编译残留（`obj/`、`*.pdb`、`*.lib`、`*.sln` 等）与临时备份文件，并单独编译轻量化 `Uninstall.exe`（~0.6 MB，不含 payload）。
 
 ### 3. 安装与卸载命令
 

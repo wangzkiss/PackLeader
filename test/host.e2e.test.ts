@@ -77,7 +77,10 @@ class HostProc {
 
   async close(): Promise<void> {
     this.child.stdin.end()
-    await new Promise((r) => this.child.on('close', r))
+    // 等 exit 而不是 close：close 要等 stdout/stderr 管道全部关闭，后台作业（如 ping -n 60）
+    // 若在 host 退出时还握着继承的管道，host 早已退出这里却会卡到子进程自然结束
+    if (this.child.exitCode !== null || this.child.signalCode !== null) return
+    await new Promise((r) => this.child.on('exit', r))
   }
 }
 

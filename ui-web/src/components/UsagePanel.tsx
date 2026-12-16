@@ -264,15 +264,13 @@ export function UsagePanel({ report, loading, range, month, onQuery, onOpenSessi
 
               {/* 按时段柱状图 */}
               <section className="usage-section">
-                <div className="usage-section-head">
+                <div className="usage-section-head usage-chart-head">
                   <span className="usage-section-title">按时段</span>
-                  {hovered && (
-                    <span className="usage-hover-readout mono">
-                      {hovered.key} · 合计 {fmtCn(hovered.tokens)}（输入 {fmtCn(hovered.inputUncached)} / 缓存读{' '}
-                      {fmtCn(hovered.cacheRead)} / 输出 {fmtCn(hovered.completion)}）· {hovered.requests} 次 ·{' '}
-                      {fmtRmb(hovered.costRmb)}
-                    </span>
-                  )}
+                  <span className={`usage-hover-readout mono${hovered ? '' : ' empty'}`} aria-live="polite">
+                    {hovered
+                      ? `${hovered.key} · 合计 ${fmtCn(hovered.tokens)}（输入 ${fmtCn(hovered.inputUncached)} / 缓存读 ${fmtCn(hovered.cacheRead)} / 输出 ${fmtCn(hovered.completion)}）· ${hovered.requests} 次 · ${fmtRmb(hovered.costRmb)}`
+                      : '\u00A0'}
+                  </span>
                 </div>
                 {report && report.buckets.length > 0 ? (
                   <div className="usage-chart-wrap" onMouseLeave={() => setHovered(null)}>

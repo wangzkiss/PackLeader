@@ -2,11 +2,11 @@
 
 轻量单机 Agent：读文件、跑命令、改代码、连外部工具（MCP / 内置技能），带审批 diff 预览、审计、写前快照撤销、断线续跑与跨会话记忆。
 
-- **零构建后端**：Node.js ≥ 22.18 原生运行 TypeScript，无需打包器即可直接跑 CLI 与 Host；唯一的第三方运行时依赖 `ssh2` 已随 `server-ops` 技能内嵌。
+- **零构建后端**：Node.js ≥ 22.18 原生运行 TypeScript，无需打包器即可直接跑 CLI 与 Host；唯一的 npm 运行时依赖 `ssh2` 已随 `server-ops` 技能内嵌（`dbx` 技能另需全局安装 `@dbx-app/mcp-server`，见下文）。
 - **双前端**：命令行（单次执行 / 交互 REPL / 审计 / 撤销 / 性能报告）+ 原生桌面窗口（C# .NET Framework 4.8 + Edge WebView2 + React，无边框黑曜石主题，冷启动约 0.5s，不监听本地端口）。
-- **工具与扩展**：33 个内置工具 + 6 个零 Python 依赖的内置技能插件 + **通用 MCP（Model Context Protocol）多服务支持**（兼容标准 `mcpServers` JSON）。
+- **工具与扩展**：28 个内置工具 + 7 个零 Python 依赖的内置技能插件 + **通用 MCP（Model Context Protocol）多服务支持**（兼容标准 `mcpServers` JSON）。
 - **多会话并发与隔离**：支持多个对话同时运行，每个对话独立记住工作目录、模型与思考等级，互不干扰。
-- **自包含分发**：`npm run dist` 默认内置 Node.js 运行时，产出自解压安装包（~33.8 MB）与便携版 zip，目标机免装 Node / Python 开箱即用。
+- **自包含分发**：`npm run dist` 产出精简自解压安装包（~2.6 MB，安装时自动检测/静默下载 Node.js）；`npm run dist:full` 内置 Node.js 运行时（~33.8 MB，离线环境免装 Node / Python 开箱即用）。
 
 ---
 
@@ -18,17 +18,18 @@
 |---|---|
 | 运行源码（CLI / Host） | **Node.js ≥ 22.18**（支持原生运行 `.ts` 与 `node:sqlite`） |
 | 开发 / 编译桌面端与前端 | Windows 10/11、**.NET Framework 4.8**（系统自带 `csc.exe`）、**Edge WebView2 运行时**（系统自带）、Node.js ≥ 22.18 |
-| 使用最终安装包（自包含版） | 仅需 Windows 10/11 + WebView2 运行时（**免装 Node.js / Python**） |
+| 使用最终安装包（精简版，默认） | Windows 10/11 + WebView2 运行时；Node.js ≥ 22.18（缺失时安装器自动静默下载） |
+| 使用最终安装包（自包含版 `-full`） | 仅需 Windows 10/11 + WebView2 运行时（**免装 Node.js / Python**） |
 
 ### 2. 下载代码
 
 ```bash
 # HTTPS 克隆
-git clone -b 2.0 https://github.com/wangzkiss/PackLeader.git
+git clone -b 2.1 https://github.com/wangzkiss/PackLeader.git
 cd PackLeader
 
 # 或使用 SSH 克隆
-git clone -b 2.0 git@github.com:wangzkiss/PackLeader.git
+git clone -b 2.1 git@github.com:wangzkiss/PackLeader.git
 cd PackLeader
 ```
 
@@ -39,6 +40,12 @@ cd PackLeader
 
 ```bash
 npm --prefix ui-web install
+```
+
+- **`dbx` 技能（可选）**：需全局安装 DBX MCP 服务，连接配置在 DBX 桌面端维护：
+
+```bash
+npm install -g @dbx-app/mcp-server
 ```
 
 ---
@@ -111,11 +118,11 @@ PackLeader 全部使用 Windows 系统自带的 `.NET Framework 4.8`（`csc.exe`
 打包前确保已安装前端依赖（`npm --prefix ui-web install`）：
 
 ```powershell
-# 标准自包含打包（默认内置当前机器的 Node.js 到 runtime\node.exe，目标机免装 Node / Python）
+# 精简打包（默认，不内置 Node.js；安装时自动检测系统 Node.js 22.18+，缺失则静默下载官方最新版）
 npm run dist
 
-# 精简打包（不含 Node.js，目标机需已安装 Node >= 22.18）
-npm run dist:lite
+# 自包含打包（内置当前机器的 Node.js 到 runtime\node.exe，离线环境目标机免装 Node / Python）
+npm run dist:full
 ```
 
 `scripts/build-dist.ps1` 支持以下进阶参数：
@@ -124,8 +131,8 @@ npm run dist:lite
 # 跳过前端与桌面壳重编译（仅改了后端 .ts 时快速重打包）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -SkipDesk
 
-# 指定要内置的 node.exe 路径
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -NodePath "C:\Program Files\nodejs\node.exe"
+# 指定要内置的 node.exe 路径（配 -BundleNode 使用）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -BundleNode -NodePath "C:\Program Files\nodejs\node.exe"
 
 # 一并附带 WebView2 引导安装器（离线/精简版 Windows 环境可选）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -IncludeWebView2
@@ -133,19 +140,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -Incl
 
 ### 2. 打包产物（位于 `dist/`）
 
-| 产物 | 典型大小（自包含版） | 说明 |
+| 产物 | 典型大小 | 说明 |
 |---|---|---|
-| `dist/PackLeader-Setup-0.1.0.exe` | ~33.8 MB | 图形自解压安装包（PLGZ 流式 GZip 压缩），支持快捷方式、开机自启、覆盖升级、应用和功能卸载 |
-| `dist/PackLeader-0.1.0-portable.zip` | ~33.7 MB | 便携版，解压后双击 `PackLeader.exe` 即可运行 |
+| `dist/PackLeader-Setup-0.1.4.exe` | ~2.6 MB | 精简版图形自解压安装包（PLGZ 流式 GZip 压缩），支持快捷方式、开机自启、覆盖升级、应用和功能卸载 |
+| `dist/PackLeader-0.1.4-portable.zip` | ~2.1 MB | 精简版便携包，解压后双击 `PackLeader.exe` 即可运行（需系统已装 Node.js ≥ 22.18） |
+| `dist/PackLeader-Setup-0.1.4-full.exe` | ~33.8 MB | 自包含版安装包（内置 Node.js 运行时），离线环境免装 Node / Python |
+| `dist/PackLeader-0.1.4-portable-full.zip` | ~33.7 MB | 自包含版便携包 |
 
 打包脚本会自动剥离 `ssh2` 原生模块的无用编译残留（`obj/`、`*.pdb`、`*.lib`、`*.sln` 等）与临时备份文件，并单独编译轻量化 `Uninstall.exe`（~73 KB）。
 
 ### 3. 安装与卸载命令
 
 ```powershell
-dist\PackLeader-Setup-0.1.0.exe                  # 图形界面安装（默认装到 %LOCALAPPDATA%\Programs\PackLeader）
-dist\PackLeader-Setup-0.1.0.exe /S               # 静默安装
-dist\PackLeader-Setup-0.1.0.exe --uninstall /S   # 静默卸载（默认保留 ~/.packleader 下的会话与配置）
+dist\PackLeader-Setup-0.1.4.exe                  # 图形界面安装（默认装到 %LOCALAPPDATA%\Programs\PackLeader）
+dist\PackLeader-Setup-0.1.4.exe /S               # 静默安装
+dist\PackLeader-Setup-0.1.4.exe --uninstall /S   # 静默卸载（默认保留 ~/.packleader 下的会话与配置）
 ```
 
 卸载时默认保留历史会话与 `config.json`；在卸载界面勾选「同时删除会话记录和配置」（或加 `--purge`）才会清理数据目录。
@@ -154,7 +163,7 @@ dist\PackLeader-Setup-0.1.0.exe --uninstall /S   # 静默卸载（默认保留 ~
 
 ## 四、核心功能
 
-### 1. 工具体系（33 内置 + 6 内置技能 + 无限外部 MCP）
+### 1. 工具体系（28 内置 + 7 内置技能 + 无限外部 MCP）
 
 | 类别 | 工具 |
 |---|---|
@@ -164,7 +173,7 @@ dist\PackLeader-Setup-0.1.0.exe --uninstall /S   # 静默卸载（默认保留 ~
 | 网络（1） | `web_fetch`（抓取 http(s) 页面并转纯文本，带标题与截断） |
 | 视觉（2） | `screenshot`（窗口/整屏截图，支持先点击再截）、`view_image`（将图片交回多模态模型） |
 | 协作与记忆（4） | `todo_write`（执行方案进度卡）、`ask`（向用户发起列表选项提问）、`remember`（按工作目录持久化长期记忆，支持撤销）、`subagent`（把独立调研任务委派给子会话，只回结论，不占父会话上下文） |
-| 内置技能（6） | `archery`（生产库只读查询）、`jumpserver`（堡垒机命令执行）、`eo`（Jenkins + GitLab 发版部署）、`devops`（Redmine 问题查询流转）、`server-ops`（开发/测试服务器 SSH）、`dbx`（开发/测试库访问） |
+| 内置技能（7） | `archery`（生产库只读查询）、`jumpserver`（堡垒机命令执行）、`eo`（Jenkins + GitLab 发版部署）、`devops`（Redmine 问题查询流转）、`server-ops`（开发/测试服务器 SSH）、`dbx`（开发/测试库访问）、`knowledge`（本地 Markdown 知识库查阅） |
 | 外部 MCP（动态） | 已连接的外部 MCP 服务工具自动注册为 `mcp__<服务名>__<工具名>` |
 
 - 只读工具同批并发执行，写类工具串行独占执行，结果按模型调用顺序落盘。
@@ -257,6 +266,8 @@ dist\PackLeader-Setup-0.1.0.exe --uninstall /S   # 静默卸载（默认保留 ~
 ├─ ckpt/                            # 写前文件快照
 ├─ memory/                          # 按工作目录隔离的长期记忆
 ├─ skills/                          # 物化的内置技能脚本与本地凭据
+├─ knowledge/                       # 知识库导入的 Markdown 文档
+├─ jobs/                            # 后台作业的完整输出日志
 ├─ files/ & shots/ & mcp-images/    # 对话附件、截图与 MCP 返回图片
 ├─ spill/                           # 被截断的超长工具输出原文
 └─ logs/                            # 工具调用流水与性能诊断日志

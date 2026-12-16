@@ -1,6 +1,6 @@
 {
   "name": "packleader",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "轻量单机 Agent：会读文件、会跑命令、会改代码，有审批、有审计、能撤销、能续跑。零依赖，Node 原生跑 TypeScript。",
   "type": "module",
@@ -17,7 +17,7 @@
     "demo": "node --disable-warning=ExperimentalWarning scripts/demo.ts",
     "typecheck": "tsc --noEmit",
     "dist": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1",
-    "dist:lite": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -NoBundleNode",
+    "dist:full": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -BundleNode",
     "dist:publish": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -Publish",
     "publish:release": "node --disable-warning=ExperimentalWarning scripts/publish-release.ts",
     "web": "npm --prefix ui-web run dev",

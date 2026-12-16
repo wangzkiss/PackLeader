@@ -473,7 +473,9 @@ class SetupForm : DarkForm
         bool bundledNode = Installer.HasBundledNode();
         string runtimeNote = bundledNode
             ? "已内置 Node.js 运行时，无需预装 Node / Python，开箱即用"
-            : "精简安装包：需要系统已安装 Node.js 22.18 或更新版本";
+            : (Installer.FindInstalledNode() != null
+                ? "已检测到系统 Node.js 22.18+，精简包将直接安装"
+                : "精简安装包：未检测到 Node.js 22.18+，安装时将自动静默下载官方版");
         card.Controls.Add(Theme.Txt(runtimeNote,
             20, 84, 524, 18, Theme.Ui(8.6f), bundledNode ? Theme.Good : Theme.TextFaint));
 
@@ -513,7 +515,7 @@ class SetupForm : DarkForm
         _go.Click += delegate { if (_done) Close(); else StartInstall(); };
         Controls.Add(_go);
 
-        Controls.Add(Theme.Txt(bundledNode ? "内置 Node.js 运行时 · 免装 Node / Python" : "安装包不含 Node 运行时，需要 Node 22.18+",
+        Controls.Add(Theme.Txt(bundledNode ? "内置 Node.js 运行时 · 免装 Node / Python" : "精简安装包 · 缺少 Node.js 时自动静默下载官方版",
             28, 352, 308, 18, Theme.Ui(8.6f), Theme.TextFaint));
     }
 

@@ -1,9 +1,11 @@
-﻿# 构建发包：原生启动器 exe + 自解压安装包 + 便携 zip。
+﻿# 构建发包：原生启动器 exe + 自解压精简安装包（+ 便携 zip）。
 # 全部用 in-box 的 csc.exe（.NET Framework 4.8），不依赖额外打包工具。
-# 默认把当前机器的 Node.js（>=22.18）随包内置到 runtime\node.exe，目标机免装 Node / Python 开箱即用；
-# 若只需精简包（目标机已装 Node 22.18+），传 -NoBundleNode（或跑 npm run dist:lite）。
+# 默认构建精简安装包（不内置 node.exe，大幅缩小体积）；安装时自动检测系统 Node.js 22.18+，
+# 缺失则自动静默下载官方最新版 Node.js 后再安装本软件。
+# 如需离线全量包，可显式传 -BundleNode。
 param(
   [switch]$SkipDesk,
+  [switch]$BundleNode,
   [switch]$NoBundleNode,
   [string]$NodePath = '',
   [switch]$IncludeWebView2,
@@ -162,11 +164,12 @@ try {
     Copy-Item $webDist $stageWeb -Recurse -Force
   }
 
-  # ---------- 2.5 内置运行时（Node.js + 可选 WebView2 引导器） ----------
+  # ---------- 2.5 内置运行时（默认精简包不含 Node；仅显式 -BundleNode 时内置） ----------
   [byte]$payloadFlags = 0
   $bundledNodeVer = $null
-  if (-not $NoBundleNode) {
-    $resolvedNode = $NodePath
+  $resolvedNode = $NodePath
+  $doBundleNode = $BundleNode -and (-not $NoBundleNode)
+  if ($doBundleNode) {
     if (-not $resolvedNode) {
       $cmd = Get-Command node -ErrorAction SilentlyContinue
       if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source)) { $resolvedNode = $cmd.Source }
@@ -175,7 +178,7 @@ try {
       $resolvedNode = 'C:\Program Files\nodejs\node.exe'
     }
     if (-not $resolvedNode -or -not (Test-Path $resolvedNode)) {
-      throw '未找到可内置的 node.exe，请安装 Node.js >= 22.18，或用 -NodePath 指定路径，或传 -NoBundleNode 构建精简包。'
+      throw '未找到可内置的 node.exe，请安装 Node.js >= 22.18，或用 -NodePath 指定路径。'
     }
     $bundledNodeVer = (& $resolvedNode -v).Trim()
     $m = [regex]::Match($bundledNodeVer, '^v?(\d+)\.(\d+)')
@@ -187,7 +190,7 @@ try {
     Copy-Item $resolvedNode (Join-Path $stageRuntime 'node.exe') -Force
     $payloadFlags = $payloadFlags -bor 1
   } else {
-    Write-Host '模式：精简包（-NoBundleNode，不含 Node 运行时）'
+    Write-Host '模式：精简安装包（不含 Node 运行时，安装时自动检测并按需静默下载官方 Node.js）'
   }
 
   if ($IncludeWebView2) {
@@ -292,8 +295,8 @@ using System.Reflection;
     $fsPayload.Dispose()
   }
 
-  # ---------- 5. 安装包 ----------
-  $suffix = if ($NoBundleNode) { '-lite' } else { '' }
+  # ---------- 5. 安装包（默认精简包即 PackLeader-Setup-<ver>.exe；-BundleNode 带 -full 后缀） ----------
+  $suffix = if ($doBundleNode) { '-full' } else { '' }
   $setup = Join-Path $dist "PackLeader-Setup-$version$suffix.exe"
   & $csc /nologo /target:winexe /codepage:65001 /optimize+ "/win32icon:$icon" "/resource:$payload,payload.bin" "/out:$setup" `
     (Join-Path $root 'build\installer.cs') (Join-Path $root 'build\installer-ui.cs') $asmInfo

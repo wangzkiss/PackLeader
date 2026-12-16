@@ -174,21 +174,19 @@ async function main(): Promise<void> {
   const notes = String(flags.notes || process.env.PL_RELEASE_NOTES || verCfg?.notes || '').trim()
   const cfg = loadConfig(flags)
 
-  const fullSetup = join(distDir, `PackLeader-Setup-${version}.exe`)
-  const liteSetup = join(distDir, `PackLeader-Setup-${version}-lite.exe`)
-  const fullZip = join(distDir, `PackLeader-${version}-portable.zip`)
-  const liteZip = join(distDir, `PackLeader-${version}-portable-lite.zip`)
-
-  const primarySetup = existsSync(fullSetup) ? fullSetup : existsSync(liteSetup) ? liteSetup : ''
+  // 每次发布只上传精简安装包（PackLeader-Setup-<ver>.exe）与 latest.json，不上传便携 zip 或全量包
+  const slimSetup = join(distDir, `PackLeader-Setup-${version}.exe`)
+  const legacyLite = join(distDir, `PackLeader-Setup-${version}-lite.exe`)
+  const primarySetup = existsSync(slimSetup) ? slimSetup : existsSync(legacyLite) ? legacyLite : ''
   if (!primarySetup) {
-    throw new Error(`在 ${distDir} 中找不到安装包（PackLeader-Setup-${version}.exe 或 -lite.exe），请先运行 npm run dist`)
+    throw new Error(`在 ${distDir} 中找不到精简安装包（PackLeader-Setup-${version}.exe），请先运行 npm run dist`)
   }
 
   if (!dryRun && (!cfg.accessKey || !cfg.secretKey)) {
     throw new Error('缺少发布凭据：请设置环境变量 PL_RELEASE_ACCESS_KEY / PL_RELEASE_SECRET_KEY 或配置 .publish.local.json')
   }
 
-  console.log(`准备发布 PackLeader v${version} -> ${cfg.endpoint}/${cfg.bucket}${dryRun ? ' (dry-run)' : ''}`)
+  console.log(`准备发布 PackLeader v${version} 精简安装包 -> ${cfg.endpoint}/${cfg.bucket}${dryRun ? ' (dry-run)' : ''}`)
 
   const primaryName = basename(primarySetup)
   const primaryKey = `releases/${version}/${primaryName}`
@@ -218,28 +216,6 @@ async function main(): Promise<void> {
     fileName: primaryName,
     size: primaryInfo.size,
     sha256: primaryInfo.sha256,
-  }
-
-  // 若同时构建了 lite 安装包或便携 zip，一并上传记录进 manifest
-  if (primarySetup === fullSetup && existsSync(liteSetup)) {
-    const k = `releases/${version}/${basename(liteSetup)}`
-    const info = dryRun
-      ? { size: statSync(liteSetup).size, sha256: sha256Hex(readFileSync(liteSetup)), url: `${cfg.publicBaseUrl}/${cfg.bucket}/${k}` }
-      : await uploadFile(cfg, k, liteSetup, 'application/vnd.microsoft.portable-executable')
-    manifest.liteUrl = info.url
-    manifest.liteSha256 = info.sha256
-    manifest.liteSize = info.size
-  }
-
-  const zipPath = existsSync(fullZip) ? fullZip : existsSync(liteZip) ? liteZip : ''
-  if (zipPath) {
-    const k = `releases/${version}/${basename(zipPath)}`
-    const info = dryRun
-      ? { size: statSync(zipPath).size, sha256: sha256Hex(readFileSync(zipPath)), url: `${cfg.publicBaseUrl}/${cfg.bucket}/${k}` }
-      : await uploadFile(cfg, k, zipPath, 'application/zip')
-    manifest.portableUrl = info.url
-    manifest.portableSha256 = info.sha256
-    manifest.portableSize = info.size
   }
 
   const manifestBuf = Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8')

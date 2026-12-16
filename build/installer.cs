@@ -8,8 +8,10 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -135,6 +137,218 @@ static class Installer
     public static bool HasBundledNode()
     {
         return (PayloadFlags() & FlagBundledNode) != 0;
+    }
+
+    // ---------------------------------------------------------------- Node.js 环境检测与静默官方安装
+    const int MinNodeMajor = 22;
+    const int MinNodeMinor = 18;
+
+    public static string FindInstalledNode()
+    {
+        List<string> candidates = new List<string>();
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (!string.IsNullOrEmpty(pf)) candidates.Add(Path.Combine(pf, @"nodejs\node.exe"));
+        string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        if (!string.IsNullOrEmpty(pf86)) candidates.Add(Path.Combine(pf86, @"nodejs\node.exe"));
+        string lad = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrEmpty(lad)) candidates.Add(Path.Combine(lad, @"Programs\nodejs\node.exe"));
+        string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (string dir in pathEnv.Split(';'))
+        {
+            if (string.IsNullOrWhiteSpace(dir)) continue;
+            try { candidates.Add(Path.Combine(dir.Trim().Trim('"'), "node.exe")); } catch { }
+        }
+        foreach (string c in candidates)
+        {
+            if (!File.Exists(c)) continue;
+            string ver = ReadNodeVersion(c);
+            if (IsNodeVersionOk(ver)) return c;
+        }
+        return null;
+    }
+
+    static string ReadNodeVersion(string nodeExe)
+    {
+        try
+        {
+            ProcessStartInfo psi = new ProcessStartInfo(nodeExe, "-v");
+            psi.UseShellExecute = false;
+            psi.RedirectStandardOutput = true;
+            psi.CreateNoWindow = true;
+            using (Process p = Process.Start(psi))
+            {
+                if (p == null) return null;
+                string output = p.StandardOutput.ReadToEnd().Trim();
+                p.WaitForExit(5000);
+                return output;
+            }
+        }
+        catch { return null; }
+    }
+
+    static bool IsNodeVersionOk(string ver)
+    {
+        if (string.IsNullOrEmpty(ver)) return false;
+        Match m = Regex.Match(ver, @"^v?(\d+)\.(\d+)");
+        if (!m.Success) return false;
+        int major = int.Parse(m.Groups[1].Value);
+        int minor = int.Parse(m.Groups[2].Value);
+        return major > MinNodeMajor || (major == MinNodeMajor && minor >= MinNodeMinor);
+    }
+
+    static bool EnsureNodeRuntime(Action<int, string> report)
+    {
+        if (HasBundledNode()) return true;
+        string existing = FindInstalledNode();
+        if (existing != null)
+        {
+            Log("检测到已安装满足要求的 Node.js: " + existing);
+            return true;
+        }
+
+        Log("未检测到 Node.js >= 22.18，准备自动静默下载官方最新版…");
+        report(3, "未检测到 Node.js 22.18+，正在获取官方最新版本…");
+        try
+        {
+            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
+        }
+        catch { }
+
+        string arch = "x64";
+        string procArch = (Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE") ?? "").ToUpperInvariant();
+        if (procArch.Contains("ARM64")) arch = "arm64";
+        else if (!Environment.Is64BitOperatingSystem) arch = "x86";
+
+        string[] bases = new string[]
+        {
+            "https://nodejs.org/dist",
+            "https://npmmirror.com/mirrors/node"
+        };
+
+        string chosenBase = null;
+        string versionTag = null;
+        foreach (string b in bases)
+        {
+            try
+            {
+                using (WebClient wc = new WebClient())
+                {
+                    wc.Encoding = Encoding.UTF8;
+                    wc.Headers.Add("User-Agent", "PackLeader-Installer/1.0");
+                    string json = wc.DownloadString(b + "/index.json");
+                    // 优先找最新官方 LTS（且 >= 22.18）
+                    MatchCollection matches = Regex.Matches(json, "\"version\"\\s*:\\s*\"(v\\d+\\.\\d+\\.\\d+)\"[^\\}]*?\"lts\"\\s*:\\s*\"[^\"]+\"");
+                    foreach (Match mm in matches)
+                    {
+                        string v = mm.Groups[1].Value;
+                        if (IsNodeVersionOk(v))
+                        {
+                            versionTag = v;
+                            chosenBase = b;
+                            break;
+                        }
+                    }
+                    if (versionTag == null)
+                    {
+                        Match mAny = Regex.Match(json, "\"version\"\\s*:\\s*\"(v\\d+\\.\\d+\\.\\d+)\"");
+                        if (mAny.Success && IsNodeVersionOk(mAny.Groups[1].Value))
+                        {
+                            versionTag = mAny.Groups[1].Value;
+                            chosenBase = b;
+                        }
+                    }
+                    if (versionTag != null) break;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("从 " + b + " 获取 Node 版本清单失败: " + ex.Message);
+            }
+        }
+
+        if (versionTag == null || chosenBase == null)
+        {
+            throw new InvalidOperationException("无法获取 Node.js 官方版本清单，请检查网络连接或手动安装 Node.js 22.18+（https://nodejs.org/）");
+        }
+
+        string msiName = "node-" + versionTag + "-" + arch + ".msi";
+        string msiUrl = chosenBase + "/" + versionTag + "/" + msiName;
+        string msiPath = Path.Combine(Path.GetTempPath(), "PackLeader-" + msiName);
+        Log("下载官方 Node.js 安装包: " + msiUrl);
+
+        try
+        {
+            report(5, "正在下载官方 Node.js " + versionTag + "…");
+            DownloadFileWithProgress(msiUrl, msiPath, delegate(int dlPct)
+            {
+                int uiPct = 5 + (int)(dlPct * 0.25); // 5% -> 30%
+                report(uiPct, "正在下载官方 Node.js " + versionTag + " (" + dlPct + "%)…");
+            });
+
+            report(32, "正在静默安装 Node.js " + versionTag + "（请稍候）…");
+            Log("执行静默安装: msiexec /i " + msiPath + " /qn /norestart");
+            ProcessStartInfo psi = new ProcessStartInfo("msiexec.exe", "/i \"" + msiPath + "\" /qn /norestart");
+            psi.UseShellExecute = true;
+            psi.Verb = "runas";
+            psi.WindowStyle = ProcessWindowStyle.Hidden;
+            using (Process p = Process.Start(psi))
+            {
+                if (p == null) throw new InvalidOperationException("无法启动 msiexec.exe 安装 Node.js");
+                if (!p.WaitForExit(300000))
+                {
+                    try { p.Kill(); } catch { }
+                    throw new InvalidOperationException("静默安装 Node.js 超时（超过 5 分钟）");
+                }
+                Log("msiexec 退出码: " + p.ExitCode);
+                if (p.ExitCode != 0 && p.ExitCode != 3010)
+                {
+                    throw new InvalidOperationException("静默安装 Node.js 失败（msiexec 退出码 " + p.ExitCode + "），请手动安装 Node.js 22.18+");
+                }
+            }
+
+            if (FindInstalledNode() == null)
+            {
+                Log("msiexec 完成但未在常见路径找到 node.exe，继续完成 PackLeader 安装");
+            }
+            return true;
+        }
+        finally
+        {
+            try { if (File.Exists(msiPath)) File.Delete(msiPath); } catch { }
+        }
+    }
+
+    static void DownloadFileWithProgress(string url, string destPath, Action<int> onPct)
+    {
+        HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+        req.UserAgent = "PackLeader-Installer/1.0";
+        req.Timeout = 30000;
+        req.ReadWriteTimeout = 60000;
+        using (HttpWebResponse res = (HttpWebResponse)req.GetResponse())
+        using (Stream src = res.GetResponseStream())
+        using (FileStream dst = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
+        {
+            long total = res.ContentLength;
+            long readTotal = 0;
+            int lastPct = -1;
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = src.Read(buf, 0, buf.Length)) > 0)
+            {
+                dst.Write(buf, 0, n);
+                readTotal += n;
+                if (total > 0)
+                {
+                    int pct = (int)(readTotal * 100L / total);
+                    if (pct > 100) pct = 100;
+                    if (pct != lastPct)
+                    {
+                        lastPct = pct;
+                        onPct(pct);
+                    }
+                }
+            }
+        }
     }
 
     public static bool IsWebView2Installed()
@@ -285,7 +499,10 @@ static class Installer
         try
         {
             Log("开始安装 -> " + TargetDir + " desktop=" + desktop + " autostart=" + autostart);
-            report(2, "关闭旧进程并准备目录…");
+            report(2, "检查 Node.js 运行环境…");
+            EnsureNodeRuntime(report);
+
+            report(35, "关闭旧进程并准备目录…");
             // 覆盖安装时，旧的 PackLeader / PackLeaderDesk / 内置 runtime\node.exe 可能还开着。
             // 必须先停掉，否则覆盖写入 runtime\node.exe 或 WebView2 DLL 会报文件占用。
             CloseRunningInstances();

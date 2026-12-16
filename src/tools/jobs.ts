@@ -169,6 +169,21 @@ export class JobManager {
   }
 
   /**
+   * 进程退出前调用：把所有还在跑的作业全部终止（跨会话），避免 shell 子进程成孤儿继续跑。
+   * 只杀不摘记录——进程马上要退出了，没必要再推一次快照。
+   */
+  killAll(): number {
+    let n = 0
+    for (const j of this.list(true)) {
+      if (j.status === 'running') {
+        this.kill(j.id)
+        n++
+      }
+    }
+    return n
+  }
+
+  /**
    * 会话被删除时调用：先把它还在跑的作业全部终止，再把记录摘掉。
    * 不然作业进程会成为孤儿继续跑，而界面上再也看不到它、点不到「终止」。
    */

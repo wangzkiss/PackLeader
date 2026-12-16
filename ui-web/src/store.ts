@@ -690,10 +690,12 @@ const applyEvent = (s: State, e: HostEvent): State => {
     case 'turn-end': {
       const sid = String(e.session ?? s.sessionId)
       const runningSessions = dropRunning(next.runningSessions, sid)
+      // running 表示「当前正在看的这个会话有没有在跑」：别的会话还在跑时不能因为这条 turn-end 就置 false
+      const runningHere = Boolean(s.sessionId) && runningSessions.includes(s.sessionId)
       if (!s.live) {
         return {
           ...next,
-          running: false,
+          running: runningHere,
           runningSessions,
           runningSession: runningSessions[0] ?? null,
           runningStep: 0,
@@ -706,7 +708,7 @@ const applyEvent = (s: State, e: HostEvent): State => {
       return {
         ...next,
         live: { ...s.live, status, ms: Number(e.ms ?? 0), text: s.live.text || String(e.text ?? ''), steps },
-        running: false,
+        running: runningHere,
         runningSessions,
         runningSession: runningSessions[0] ?? null,
         runningStep: 0,

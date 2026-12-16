@@ -86,6 +86,23 @@ test('checkpoint: 超大文件被跳过而不是拖垮撤销', async () => {
   assert.deepEqual(r.skipped, [big])
 })
 
+test('checkpoint: 只保留最近 keepTurns 轮快照，更早的目录被清理', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pl-ckpt-'))
+  const { readdir } = await import('node:fs/promises')
+  const file = join(root, 'n.txt')
+  await writeFile(file, 'v0', 'utf8')
+  const ck = new Checkpoints(join(root, '.ckpt'), 2, 2) // 只留最近 2 轮
+
+  for (let turn = 1; turn <= 4; turn++) {
+    await ck.snapshot('s-6', { turn, step: 1, callId: `c${turn}`, cwd: root }, [file])
+  }
+  const dirs = (await readdir(join(root, '.ckpt', 's-6'))).sort()
+  assert.deepEqual(dirs.map((d) => d.split('-')[0]), ['3', '4'])
+  // 最近两轮仍可正常撤销
+  const r = await ck.undo('s-6', 4)
+  assert.equal(r.restored.length, 1)
+})
+
 test('snapshot 复制失败时标 skipped=true，undo 绝不能误删真实存在的原文件', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pl-ckpt-'))
   const realFile = join(root, 'important.txt')

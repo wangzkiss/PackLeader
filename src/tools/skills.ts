@@ -512,7 +512,9 @@ export function createSkillTools(opts: {
         else {
           const p = needString(args, 'path')
           const n = optNumber(args, 'lines') ?? 200
-          command = `tail -n ${Math.max(1, Math.min(5000, Math.round(n)))} ${p}`
+          // 路径可能是含空格/特殊字符的文件名：用单引号转义（POSIX shell），不转义会被拆词或注入
+          const quoted = `'${p.replace(/'/g, `'\\''`)}'`
+          command = `tail -n ${Math.max(1, Math.min(5000, Math.round(n)))} ${quoted}`
         }
 
         const allow = args.allowMutating === true

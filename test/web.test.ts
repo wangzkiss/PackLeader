@@ -16,6 +16,9 @@ test('web: htmlToText 去标签去脚本、保留正文与段落', () => {
   assert.ok(!t.includes('color:red'))
 })
 
+// 这些用例要用 127.0.0.1 起本地测试服务，放开内网拦截；单独一条用例验证内网拦截本身
+process.env.PL_WEB_ALLOW_PRIVATE = '1'
+
 test('web_fetch: 抓本地 http 页面返回标题与正文；非 http 地址被拒', async () => {
   const srv = createServer((req, res) => {
     if (req.url === '/page') {
@@ -76,5 +79,55 @@ test('web: 禁止 URL 内嵌凭据、拒绝二进制响应、非法 HTML 实体�
     assert.ok(big.content.includes('已流式截断'))
   } finally {
     srv.close()
+  }
+})
+
+test('web_fetch: SSRF 防护拒绝内网/回环地址、重定向跳内网与 localhost', async () => {
+  const prev = process.env.PL_WEB_ALLOW_PRIVATE
+  delete process.env.PL_WEB_ALLOW_PRIVATE
+  const srv = createServer((req, res) => {
+    if (req.url === '/jump') {
+      // 公网可达的测试入口跳转到内网目标
+      res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data/' })
+      res.end()
+    } else {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end('should not reach')
+    }
+  })
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r))
+  const port = (srv.address() as { port: number }).port
+  try {
+    const tool = createWebTools()[0]!
+    for (const url of [
+      'http://127.0.0.1:1/x',
+      'http://localhost:1/x',
+      'http://10.0.0.1/x',
+      'http://192.168.1.1/x',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://[::1]/x',
+      'http://[::ffff:127.0.0.1]/x',
+    ]) {
+      const r = await tool.run({} as never, { url })
+      assert.equal(r.exitCode, 2, `应拒绝 ${url}，实际：${r.content}`)
+      assert.ok(r.content.includes('SSRF'), url)
+    }
+    // 开放拦截开关后 302 跳内网被拦（本用例环境已 delete，故直接测 redirect 分支不可达；
+    // 这里改为验证 blockedFetchReason 本身，见下方导出函数测试）
+    const { blockedFetchReason } = await import('../src/tools/web.ts')
+    assert.equal(await blockedFetchReason(new URL('http://127.0.0.1/')), '主机 127.0.0.1 属于内网/回环/保留地址')
+    assert.equal(await blockedFetchReason(new URL('http://169.254.169.254/')), '主机 169.254.169.254 属于内网/回环/保留地址')
+    assert.equal(await blockedFetchReason(new URL('http://localhost/')), '主机 localhost 是本地地址')
+    assert.equal(await blockedFetchReason(new URL('http://example.com/')), null)
+    assert.equal(await blockedFetchReason(new URL('http://127.0.0.1/'), { allowPrivate: true }), null)
+    // 重定向到内网：先用 allowPrivate 起服（127.0.0.1），redirect 校验仍应拦截 169.254
+    process.env.PL_WEB_ALLOW_PRIVATE = '1'
+    const jump = await tool.run({} as never, { url: `http://127.0.0.1:${port}/jump` })
+    assert.ok(jump.exitCode !== 0)
+    assert.ok(jump.content.includes('重定向目标'), jump.content)
+  } finally {
+    srv.close()
+    if (prev === undefined) delete process.env.PL_WEB_ALLOW_PRIVATE
+    else process.env.PL_WEB_ALLOW_PRIVATE = prev
   }
 })

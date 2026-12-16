@@ -2604,6 +2604,8 @@ async function main(): Promise<void> {
   asker.rejectAll()
   await opChain.catch(() => {})
   await Promise.allSettled([...activeRuns.values()].map((r) => r.promise).filter(Boolean))
+  // 后台作业里还在跑的 shell 子进程也要一并杀掉，不然进程退出后它们成孤儿继续跑
+  jobManager.killAll()
   flushDeltas()
   await session.flushIndex().catch(() => {})
   perf.summary({ uptime_ms: Date.now() - bootT0 })

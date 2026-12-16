@@ -42,10 +42,13 @@ export async function sha256File(path: string): Promise<string> {
 export class Checkpoints {
   readonly root: string
   readonly maxFileMB: number
+  /** 每个会话最多保留最近多少轮快照（更早的目录自动清理，防止磁盘线性增长） */
+  readonly keepTurns: number
 
-  constructor(root: string, maxFileMB = 2) {
+  constructor(root: string, maxFileMB = 2, keepTurns = 10) {
     this.root = root
     this.maxFileMB = maxFileMB
+    this.keepTurns = Math.max(1, keepTurns)
   }
 
   private dirOf(sessionId: string, m: { turn: number; step: number; callId: string }): string {
@@ -97,7 +100,32 @@ export class Checkpoints {
       manifest.files.push(entry)
     }
     await writeFile(join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+    // 清理较老的轮次快照（只保留最近 keepTurns 轮），避免每次写文件都留一份永久占盘
+    await this.prune(sessionId, meta.turn).catch(() => undefined)
     return manifest
+  }
+
+  /** 删除该会话里早于「最近 keepTurns 轮」的快照目录；按 manifest 的 turn 号判断 */
+  private async prune(sessionId: string, currentTurn: number): Promise<void> {
+    const cutoff = currentTurn - this.keepTurns
+    if (cutoff <= 0) return
+    const dir = join(this.root, sessionId)
+    const names = await readdir(dir).catch(() => [] as string[])
+    for (const name of names) {
+      let turn = Number(name.split('-')[0])
+      if (!Number.isFinite(turn)) {
+        try {
+          const m = JSON.parse(await readFile(join(dir, name, 'manifest.json'), 'utf8')) as Manifest
+          turn = m.turn
+        } catch {
+          continue
+        }
+      }
+      // 保留 [currentTurn - keepTurns + 1, currentTurn] 这 keepTurns 轮，更早的删掉
+      if (!Number.isFinite(turn) || turn <= cutoff) {
+        await rm(join(dir, name), { recursive: true, force: true }).catch(() => undefined)
+      }
+    }
   }
 
   /** 工具执行之后调用：记录写后 sha，供冲突检测 */

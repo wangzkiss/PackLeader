@@ -1223,14 +1223,18 @@ async function main(): Promise<void> {
           })
           run.turnPerf = null
         }
-        send({
-          type: 'turn-end',
-          session: sid,
-          reason: r.reason,
-          ms: Date.now() - t0,
-          text: r.text,
-          stats: run.timeline.stats(),
-        })
+        // 只有「还是这一轮」才发 turn-end：兜底强制收尾后同会话可能已发起新一轮，
+        // 旧 run 迟到的 turn-end 会把新一轮的运行态清掉
+        if (activeRuns.get(sid) === run) {
+          send({
+            type: 'turn-end',
+            session: sid,
+            reason: r.reason,
+            ms: Date.now() - t0,
+            text: r.text,
+            stats: run.timeline.stats(),
+          })
+        }
       } catch (e) {
         if (run.turnPerf) {
           perf.span('turn', Date.now() - run.turnPerf.t0, {
@@ -1241,15 +1245,17 @@ async function main(): Promise<void> {
           })
           run.turnPerf = null
         }
-        send({ type: 'error', session: sid, message: (e as Error).message })
-        send({
-          type: 'turn-end',
-          session: sid,
-          reason: 'error',
-          ms: Date.now() - t0,
-          text: '',
-          stats: run.timeline.stats(),
-        })
+        if (activeRuns.get(sid) === run) {
+          send({ type: 'error', session: sid, message: (e as Error).message })
+          send({
+            type: 'turn-end',
+            session: sid,
+            reason: 'error',
+            ms: Date.now() - t0,
+            text: '',
+            stats: run.timeline.stats(),
+          })
+        }
       } finally {
         // 只有「还是这一轮」才清状态：兜底强制收尾后同会话可能已发起新一轮
         if (activeRuns.get(sid) === run) {
@@ -1904,6 +1910,7 @@ async function main(): Promise<void> {
         } else {
           if (url) p.baseURL = url
           if (key) p.apiKey = key
+          else if (cmd.clearApiKey === true) p.apiKey = ''
           if (model) p.model = model
           if (typeof cmd.name === 'string') p.name = cmd.name.trim()
           if (Object.prototype.hasOwnProperty.call(cmd, 'api')) {
@@ -1983,6 +1990,7 @@ async function main(): Promise<void> {
         const hasProviders = Array.isArray(cmd.providers)
         const formUrl = String(cmd.baseURL ?? '').trim()
         const formKey = String(cmd.apiKey ?? '').trim()
+        const clearApiKey = cmd.clearApiKey === true
         const formModel = String(cmd.model ?? '').trim()
         const wantId = String(cmd.activeProvider ?? '').trim()
         // verify 允许被"清空成自动识别"，所以单独判断有没有传这个字段
@@ -2006,6 +2014,7 @@ async function main(): Promise<void> {
         if (picked && hasProviders) {
           if (formUrl) picked.baseURL = formUrl
           if (formKey) picked.apiKey = formKey
+          else if (clearApiKey) picked.apiKey = ''
           if (formModel) picked.model = formModel
           if (hasContextWindow) {
             if (Number.isSafeInteger(Number(cmd.contextWindow)) && Number(cmd.contextWindow) > 0) {
@@ -2028,8 +2037,8 @@ async function main(): Promise<void> {
           picked = { id: `p-${Date.now().toString(36)}`, name: '', baseURL: formUrl, apiKey: formKey, model: formModel }
           incoming = [picked]
         }
-        if (!picked.apiKey) {
-          // Key 留空＝保持原值；新填的那家留空也允许：有的端点不校验鉴权（本地 llama.cpp、免鉴权网关），
+        if (!picked.apiKey && !clearApiKey) {
+          // Key 留空＝保持原值（显式 clearApiKey 时清空）；新填的那家留空也允许：有的端点不校验鉴权（本地 llama.cpp、免鉴权网关），
           // 以空的 apiKey 存下去，请求时就不带 authorization 头
           const prev = providerList.find((p) => p.id === picked!.id)
           if (prev?.apiKey) picked.apiKey = prev.apiKey
@@ -2615,13 +2624,26 @@ async function main(): Promise<void> {
     }
   }
 
-  // GUI 关掉（stdin 结束）时：中断所有在跑的轮次，把所有悬着的审批/提问拒掉，再退出
+  // GUI 关掉（stdin 结束）时：中断所有在跑的轮次，先清掉后台作业，把所有悬着的审批/提问拒掉，限时等待收尾后退出
   for (const r of activeRuns.values()) r.controller.abort()
   approver.rejectAll()
   asker.rejectAll()
-  await opChain.catch(() => {})
-  await Promise.allSettled([...activeRuns.values()].map((r) => r.promise).filter(Boolean))
-  // 后台作业里还在跑的 shell 子进程也要一并杀掉，不然进程退出后它们成孤儿继续跑
+  // 先杀后台作业子进程，防止它们阻塞退出或变成孤儿进程继续跑
+  jobManager.killAll()
+  const drain = Promise.allSettled([
+    opChain.catch(() => {}),
+    ...[...activeRuns.values()].map((r) => r.promise).filter(Boolean),
+  ])
+  let exitTimer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    drain,
+    new Promise<void>((ok) => {
+      exitTimer = setTimeout(ok, 3_000)
+      exitTimer.unref?.()
+    }),
+  ])
+  if (exitTimer) clearTimeout(exitTimer)
+  // 兜底再清一次，防止收尾瞬间又拉起子作业
   jobManager.killAll()
   flushDeltas()
   await session.flushIndex().catch(() => {})

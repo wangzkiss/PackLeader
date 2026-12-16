@@ -3842,6 +3842,12 @@ pre,
   gap: 6px;
 }
 
+.settings-key-row {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+
 .mini-btn {
   padding: 0 12px;
   border: 1px solid rgba(255, 255, 255, 0.2);

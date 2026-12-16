@@ -53,3 +53,19 @@ test('读不限域：read 权限一律放行（排障要看全局配置和依赖
     assert.equal(p.gate('read', 'C:\\Users\\me\\.ssh\\id_rsa'), 'allow', `${mode} 档读应放行`)
   }
 })
+
+test('Windows 删除命令、拆分 flag 与多行 DELETE WHERE 边界准确', () => {
+  assert.ok(dangerOf('Remove-Item -Recurse -Force C:\\tmp'))
+  assert.ok(dangerOf('rd /s /q D:\\data'))
+  assert.ok(dangerOf('del /f /s /q C:\\x'))
+  assert.ok(dangerOf('rm -r -f /'))
+  assert.ok(dangerOf('DELETE FROM "s"."t";'))
+  // 多行 SQL 带 WHERE 不误报
+  assert.equal(dangerOf('DELETE FROM users\nWHERE id = 1;'), null)
+  // 路径里带 /s/ 不误判成开关
+  assert.equal(dangerOf('del foo/s/bar.txt'), null)
+  // 工作区内 .. 开头文件名不误判越界
+  const p = new Policy('C:\\work', 'guarded')
+  assert.equal(p.inside('C:\\work\\..env'), true)
+  assert.equal(p.inside('C:\\work\\..\\outside'), false)
+})

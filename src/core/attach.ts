@@ -72,9 +72,21 @@ export async function ingestFiles(
     const name = basename(src) || `file-${i}`
     const st = await stat(src).catch(() => null)
     if (!st || !st.isFile()) continue
-    // 同名文件不覆盖：加序号，保证同一轮里两个 a.txt 都还在
-    const dest = join(destDir, `${String(i).padStart(2, '0')}-${name}`)
-    await copyFile(src, dest).catch(() => undefined)
+    // 同名文件不覆盖：加序号，保证同一轮里两个 a.txt 都还在；
+    // 跨轮也会撞（第 2 轮再拖一个 a.txt 会落到同一个 01-a.txt），所以落盘前探测存在就递增加号
+    let n = i
+    let dest = join(destDir, `${String(n).padStart(2, '0')}-${name}`)
+    while (await stat(dest).then(() => true).catch(() => false)) {
+      n++
+      dest = join(destDir, `${String(n).padStart(2, '0')}-${name}`)
+    }
+    try {
+      await copyFile(src, dest)
+    } catch {
+      // 复制失败不能假装已保存（路径不存在却显示「已保存到…」）：跳过并明确告知
+      lines.push(`- ${name} — 复制失败，已跳过（源文件：${src}）`)
+      continue
+    }
     const mime = mimeOf(name)
     const att: Attachment = { name, path: dest, bytes: st.size, mime }
 

@@ -118,6 +118,9 @@ test('web_fetch: SSRF 防护拒绝内网/回环地址、重定向跳内网与 lo
     assert.equal(await blockedFetchReason(new URL('http://127.0.0.1/')), '主机 127.0.0.1 属于内网/回环/保留地址')
     assert.equal(await blockedFetchReason(new URL('http://169.254.169.254/')), '主机 169.254.169.254 属于内网/回环/保留地址')
     assert.equal(await blockedFetchReason(new URL('http://localhost/')), '主机 localhost 是本地地址')
+    assert.ok(await blockedFetchReason(new URL('http://[64:ff9b::7f00:1]/')), 'NAT64 内嵌回环应被拒')
+    assert.ok(await blockedFetchReason(new URL('http://[2002:7f00:1::]/')), '6to4 内嵌回环应被拒')
+    assert.ok(await blockedFetchReason(new URL('http://[2001:0::80ff:fffe]/')), 'Teredo 内嵌 127.0.0.1 应被拒')
     assert.equal(await blockedFetchReason(new URL('http://example.com/')), null)
     assert.equal(await blockedFetchReason(new URL('http://127.0.0.1/'), { allowPrivate: true }), null)
     // 重定向到内网：先用 allowPrivate 起服（127.0.0.1），redirect 校验仍应拦截 169.254

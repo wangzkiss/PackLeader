@@ -146,11 +146,13 @@ function resolveConfig(flags: Record<string, string | boolean>): Config {
       env('DEEPSEEK_API_KEY') ??
       env('OPENAI_API_KEY') ??
       '',
+    // 优先级与 apiKey 对齐：显式参数 > config.json 里配过的端点 > 第三方环境变量。
+    // 否则机器上装了别家工具设了 DEEPSEEK_BASE_URL 时，Key 取的是 config.json、端点却取环境变量，直接错配。
     baseURL:
       str(flags, 'base-url') ??
       env('PL_BASE_URL') ??
-      env('DEEPSEEK_BASE_URL') ??
       providerUrl ??
+      env('DEEPSEEK_BASE_URL') ??
       'https://api.deepseek.com/v1',
     baseExplicit: Boolean(str(flags, 'base-url') || env('PL_BASE_URL') || env('DEEPSEEK_BASE_URL') || providerUrl),
     model: str(flags, 'model') ?? env('PL_MODEL') ?? providerModel ?? 'deepseek-chat',

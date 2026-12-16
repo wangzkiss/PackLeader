@@ -3,7 +3,9 @@
  * 不需要 API key；给模型补上「查网页」这一块（之前只能靠 shell 跑 curl，Windows 引号编码都是坑）。
  */
 import { lookup } from 'node:dns/promises'
-import { isIP } from 'node:net'
+import { request as httpRequest, type IncomingMessage } from 'node:http'
+import { request as httpsRequest } from 'node:https'
+import { isIP, type LookupFunction } from 'node:net'
 import type { Tool } from '../core/tools.ts'
 
 const MAX_BYTES = 200_000
@@ -77,36 +79,92 @@ function isBinaryContentType(ctype: string): boolean {
   )
 }
 
-/** 流式读取响应体，达到 maxBytes 立刻取消读取，避免遇到大文件把整份响应全拉进内存导致 OOM */
-async function readBodyCapped(res: Response, maxBytes: number): Promise<{ buf: Buffer; truncatedBytes: boolean }> {
-  const body = res.body
-  if (!body) {
-    const ab = await res.arrayBuffer()
-    const raw = Buffer.from(ab)
-    return raw.length > maxBytes ? { buf: raw.subarray(0, maxBytes), truncatedBytes: true } : { buf: raw, truncatedBytes: false }
+/** 简化响应：node:http 的 IncomingMessage 包一层，字段和原先 fetch 的 Response 用法对齐 */
+interface SimpleResponse {
+  status: number
+  statusText: string
+  url: string
+  headers: Record<string, string | undefined>
+  body: IncomingMessage
+}
+
+interface PinnedAddress {
+  address: string
+  family: 4 | 6
+}
+
+/** 自定义 lookup：连接时只用已校验过的地址列表，不再二次解析（防 DNS rebinding），同时保留双栈回落能力 */
+function pinnedLookupFor(addresses: PinnedAddress[]): LookupFunction {
+  // 优先选 IPv4（避免国内 Windows 无 IPv6 出口时单选 IPv6 连不上），all:true 时返回全部已校验地址供 Happy Eyeballs 回落
+  const ordered = [...addresses].sort((a, b) => a.family - b.family)
+  const first = ordered[0]!
+  const fn = (
+    _hostname: string,
+    options: { all?: boolean } | undefined,
+    callback: (err: Error | null, addr: string | Array<{ address: string; family: number }>, fam?: number) => void,
+  ): void => {
+    if (options && options.all) callback(null, ordered.map((x) => ({ address: x.address, family: x.family })))
+    else callback(null, first.address, first.family)
   }
-  const reader = body.getReader()
+  return fn as unknown as LookupFunction
+}
+
+/** 用 node:http/https 发一次 GET 请求；pinned 有值时固定用已校验地址连接 */
+function requestWithPinnedAddress(u: URL, pinned: PinnedAddress[] | undefined, signal: AbortSignal): Promise<SimpleResponse> {
+  return new Promise((resolve, reject) => {
+    const isHttps = u.protocol === 'https:'
+    const host = u.hostname.replace(/^\[|\]$/g, '')
+    const opts = {
+      method: 'GET',
+      hostname: host,
+      port: u.port || (isHttps ? 443 : 80),
+      path: `${u.pathname}${u.search}`,
+      headers: { 'user-agent': 'Mozilla/5.0 (compatible; PackLeader/1.0)', accept: 'text/html,application/json,text/plain,*/*' },
+      ...(pinned?.length ? { lookup: pinnedLookupFor(pinned) } : {}),
+      signal,
+    }
+    const req = (isHttps ? httpsRequest : httpRequest)(opts, (res) => {
+      const headers: Record<string, string | undefined> = {}
+      for (const [k, v] of Object.entries(res.headers)) {
+        headers[k.toLowerCase()] = Array.isArray(v) ? v[0] : v
+      }
+      resolve({
+        status: res.statusCode ?? 0,
+        statusText: res.statusMessage ?? '',
+        url: u.toString(),
+        headers,
+        body: res,
+      })
+    })
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+/** 流式读取响应体，达到 maxBytes 立刻停止，避免遇到大文件把整份响应全拉进内存导致 OOM */
+async function readBodyCapped(res: SimpleResponse, maxBytes: number, signal?: AbortSignal): Promise<{ buf: Buffer; truncatedBytes: boolean }> {
   const chunks: Buffer[] = []
   let total = 0
   let truncatedBytes = false
   try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!value || value.byteLength === 0) continue
+    for await (const chunk of res.body) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array)
+      if (buf.length === 0) continue
       const remaining = maxBytes - total
-      if (value.byteLength > remaining) {
-        if (remaining > 0) chunks.push(Buffer.from(value.buffer, value.byteOffset, remaining))
+      if (buf.length > remaining) {
+        if (remaining > 0) chunks.push(buf.subarray(0, remaining))
         total = maxBytes
         truncatedBytes = true
-        await reader.cancel().catch(() => {})
+        res.body.destroy()
         break
       }
-      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
-      total += value.byteLength
+      chunks.push(buf)
+      total += buf.length
     }
-  } finally {
-    reader.releaseLock()
+  } catch (e) {
+    // 超时或主动中止必须往外抛，不能当成正常读完返回 exitCode: 0
+    if (signal?.aborted) throw e
+    /* 其余对端中途断开：把已读到的部分照常返回，由外层决定怎么报 */
   }
   return { buf: Buffer.concat(chunks, total), truncatedBytes }
 }
@@ -198,6 +256,23 @@ function isBlockedIPv6(ip: string): boolean {
     const v4 = `${groups[6]! >> 8}.${groups[6]! & 0xff}.${groups[7]! >> 8}.${groups[7]! & 0xff}`
     return isBlockedIPv4(v4)
   }
+  // 内嵌 IPv4 的转换/隧道段：NAT64 64:ff9b::/96、6to4 2002::/16、Teredo 2001:0::/32
+  // 这些地址看起来是公网 IPv6，实际连接会落到内嵌的 IPv4 上，全部按内嵌地址判断
+  if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) {
+    const v4 = `${groups[6]! >> 8}.${groups[6]! & 0xff}.${groups[7]! >> 8}.${groups[7]! & 0xff}`
+    return isBlockedIPv4(v4)
+  }
+  if (groups[0] === 0x2002) {
+    const v4 = `${groups[1]! >> 8}.${groups[1]! & 0xff}.${groups[2]! >> 8}.${groups[2]! & 0xff}`
+    return isBlockedIPv4(v4)
+  }
+  if (groups[0] === 0x2001 && groups[1] === 0x0000) {
+    // Teredo 客户端 IPv4 在最后 32 位，且按位取反
+    const a = ~groups[6]! & 0xffff
+    const b = ~groups[7]! & 0xffff
+    const v4 = `${a >> 8}.${a & 0xff}.${b >> 8}.${b & 0xff}`
+    return isBlockedIPv4(v4)
+  }
   if (groups.every((g) => g === 0)) return true // 未指定 ::
   if (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1) return true // 回环 ::1
   if ((groups[0]! & 0xfe00) === 0xfc00) return true // ULA fc00::/7
@@ -222,28 +297,43 @@ function isLocalHostname(host: string): boolean {
   )
 }
 
+/** 校验结果：拒绝原因 / 已校验可用的白名单地址列表（固定给连接用，防 DNS rebinding） */
+interface FetchCheck {
+  deny: string | null
+  /** 实际连接要用的已校验 IP 列表，空 = 交给默认解析 */
+  addresses?: PinnedAddress[]
+}
+
+async function checkFetch(u: URL, opts: { allowPrivate?: boolean } = {}): Promise<FetchCheck> {
+  if (opts.allowPrivate) return { deny: null }
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (!host) return { deny: '缺少主机名' }
+  const literal = isIP(host)
+  if (literal && isBlockedIp(host)) return { deny: `主机 ${host} 属于内网/回环/保留地址` }
+  if (isLocalHostname(host)) return { deny: `主机 ${host} 是本地地址` }
+  if (literal) return { deny: null, addresses: [{ address: host, family: literal === 6 ? 6 : 4 }] }
+  try {
+    const addrs = await lookup(host, { all: true })
+    const bad = addrs.find((a) => isBlockedIp(a.address))
+    if (bad) return { deny: `主机 ${host} 解析到内网/回环/保留地址 ${bad.address}` }
+    // 所有解析结果都已校验；连接时固定用这组地址，防止再解析一次时 DNS 反悔（rebinding）
+    return {
+      deny: null,
+      addresses: addrs.map((a) => ({ address: a.address, family: a.family === 6 ? 6 : 4 })),
+    }
+  } catch {
+    /* 解析失败交给实际连接自己报错 */
+    return { deny: null }
+  }
+}
+
 /**
  * 检查一个 URL 是否允许抓取；返回拒绝原因，null 表示放行。
  * 字面量 IP 与 DNS 解析结果都做校验，防止域名指向内网绕过。
  * 放行本机调试开关：环境变量 PL_WEB_ALLOW_PRIVATE=1。
  */
 export async function blockedFetchReason(u: URL, opts: { allowPrivate?: boolean } = {}): Promise<string | null> {
-  if (opts.allowPrivate) return null
-  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  if (!host) return '缺少主机名'
-  const literal = isIP(host)
-  if (literal && isBlockedIp(host)) return `主机 ${host} 属于内网/回环/保留地址`
-  if (isLocalHostname(host)) return `主机 ${host} 是本地地址`
-  if (!literal) {
-    try {
-      const addrs = await lookup(host, { all: true })
-      const bad = addrs.find((a) => isBlockedIp(a.address))
-      if (bad) return `主机 ${host} 解析到内网/回环/保留地址 ${bad.address}`
-    } catch {
-      /* 解析失败交给 fetch 自己报错 */
-    }
-  }
-  return null
+  return (await checkFetch(u, opts)).deny
 }
 
 export function createWebTools(): Tool[] {
@@ -284,22 +374,19 @@ export function createWebTools(): Tool[] {
         ctx.signal?.addEventListener('abort', onAbort)
         const allowPrivate = process.env.PL_WEB_ALLOW_PRIVATE === '1'
         try {
-          const deny = await blockedFetchReason(parsed, { allowPrivate })
-          if (deny) return { content: `[拒绝抓取] ${deny}（SSRF 防护；确需访问时设环境变量 PL_WEB_ALLOW_PRIVATE=1）`, exitCode: 2 }
+          const first = await checkFetch(parsed, { allowPrivate })
+          if (first.deny) return { content: `[拒绝抓取] ${first.deny}（SSRF 防护；确需访问时设环境变量 PL_WEB_ALLOW_PRIVATE=1）`, exitCode: 2 }
 
           // 手工跟随重定向（最多 5 跳），每一跳都重新做内网校验，防「公网 302 跳内网」绕过
           let current = parsed
-          let res!: Response
-          for (let hop = 0; hop <= 5; hop++) {
-            res = await fetch(current.toString(), {
-              redirect: 'manual',
-              signal: ac.signal,
-              headers: { 'user-agent': 'Mozilla/5.0 (compatible; PackLeader/1.0)', accept: 'text/html,application/json,text/plain,*/*' },
-            })
-            const loc = res.headers.get('location')
+          let pinned = first.addresses
+          let res!: SimpleResponse
+          for (let hop = 1; ; hop++) {
+            res = await requestWithPinnedAddress(current, pinned, ac.signal)
+            const loc = res.headers['location']
             if (res.status >= 300 && res.status < 400 && loc) {
-              await res.body?.cancel().catch(() => {})
-              if (hop === 5) return { content: `[抓取失败] ${raw}：重定向次数超过上限（5）`, exitCode: 1 }
+              res.body.destroy()
+              if (hop > 5) return { content: `[抓取失败] ${raw}：重定向次数超过上限（5）`, exitCode: 1 }
               let nextUrl: URL
               try {
                 nextUrl = new URL(loc, current)
@@ -309,24 +396,26 @@ export function createWebTools(): Tool[] {
               if (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') {
                 return { content: `[拒绝抓取] 重定向到非 http(s) 地址：${nextUrl.toString()}`, exitCode: 2 }
               }
-              // 调试开关只放行「入口地址」本身；重定向目标始终受检，防「先放行再跳内网」
-              const hopDeny = await blockedFetchReason(nextUrl)
-              if (hopDeny) return { content: `[拒绝抓取] 重定向目标 ${hopDeny}（SSRF 防护）`, exitCode: 2 }
+              // 调试开关只放行「入口地址」本身；重定向目标始终受检（不传 allowPrivate），
+              // 防止「先放行本机、再 302 跳到内网」把开关变成万能钥匙
+              const hopCheck = await checkFetch(nextUrl)
+              if (hopCheck.deny) return { content: `[拒绝抓取] 重定向目标 ${hopCheck.deny}（SSRF 防护）`, exitCode: 2 }
               current = nextUrl
+              pinned = hopCheck.addresses
               continue
             }
             break
           }
-          const ctype = (res.headers.get('content-type') ?? '').toLowerCase()
+          const ctype = (res.headers['content-type'] ?? '').toLowerCase()
           if (isBinaryContentType(ctype)) {
-            await res.body?.cancel().catch(() => {})
-            const len = res.headers.get('content-length')
+            res.body.destroy()
+            const len = res.headers['content-length']
             return {
               content: `HTTP ${res.status} · ${res.url}\n[不支持的二进制内容] Content-Type=${ctype}${len ? ` (${len} bytes)` : ''}，web_fetch 仅支持文本/HTML/JSON 页面。`,
               exitCode: 1,
             }
           }
-          const { buf, truncatedBytes } = await readBodyCapped(res, MAX_BYTES)
+          const { buf, truncatedBytes } = await readBodyCapped(res, MAX_BYTES, ac.signal)
           const body = decodeBody(buf, ctype)
           const isHtml = ctype.includes('html') || /^\s*<(!doctype|html)/i.test(body)
           const title = isHtml ? pickTitle(body) : ''

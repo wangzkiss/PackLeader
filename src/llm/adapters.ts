@@ -310,7 +310,12 @@ const openAiChatAdapter: HttpProtocolAdapter = {
         const idx = typeof tc.index === 'number' ? tc.index : 0
         const cur = acc.pending.get(idx) ?? { id: '', name: '', args: '' }
         if (tc.id) cur.id = tc.id
-        if (tc.function?.name) cur.name += tc.function.name
+        // 正常的 stream 会把 name 分片传来（要拼）；有的 OpenAI 兼容网关每个 delta 都重复带完整 name
+        // （直接累加会拼成 readread）——内容与已累积的完全一样才去重，其余照常拼接
+        if (tc.function?.name) {
+          if (!cur.name) cur.name = tc.function.name
+          else if (cur.name !== tc.function.name) cur.name += tc.function.name
+        }
         if (tc.function?.arguments) cur.args += tc.function.arguments
         acc.pending.set(idx, cur)
       }

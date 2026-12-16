@@ -8,9 +8,9 @@
  * 审计库只是投影，随时可由这些 jsonl 重建（见 core/audit.ts rebuild）。
  */
 
-import { appendFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFile, cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { readFileSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import type { EventInput, SessionEvent } from './events.ts'
 import type { ImagePart, LlmMessage } from './types.ts'
 import { collectPrunedToolMap, frameCompactedSummary } from './compact.ts'
@@ -474,14 +474,39 @@ export class Session {
     const dir = join(dataDir, 'sessions', newId)
     await mkdir(dir, { recursive: true })
     const prefix = src.events.slice(0, cut)
+    // 附件目录按会话隔离：不分叉的话旧路径指向原会话，删掉原会话后分叉会话的图片就静默消失。
+    // 复制整份 files/<src> 到 files/<newId>，并把事件里记录的绝对路径改写到新目录。
+    const srcFiles = join(dataDir, 'files', sourceId)
+    const dstFiles = join(dataDir, 'files', newId)
+    const filesCopied = await cp(srcFiles, dstFiles, { recursive: true }).then(() => true).catch(() => false)
+    const rebasePath = (p: string): string =>
+      filesCopied && (p === srcFiles || p.startsWith(`${srcFiles}${sep}`)) ? dstFiles + p.slice(srcFiles.length) : p
     const copied: SessionEvent[] = []
     let seq = 0
     for (const ev of prefix) {
       seq++
       if (ev.kind === 'session/start') {
         copied.push({ ...ev, seq, id: newId })
+      } else if (ev.kind === 'user/message' && ev.files?.length) {
+        copied.push({ ...ev, seq, files: ev.files.map((f) => ({ ...f, path: rebasePath(f.path) })) })
+      } else if (ev.kind === 'tool/result' && ev.images?.length) {
+        copied.push({ ...ev, seq, images: ev.images.map((img) => ({ ...img, path: rebasePath(img.path) })) })
       } else {
         copied.push({ ...ev, seq })
+      }
+    }
+    // 撤销快照同样按会话 id 存放：不复制的话分叉会话点撤销永远提示「没有可撤销改动」。
+    // 指定了 upToTurn 时只保留该轮及之前的快照（分叉后的历史里没有后面的轮次）。
+    const srcCkpt = join(dataDir, 'ckpt', sourceId)
+    const dstCkpt = join(dataDir, 'ckpt', newId)
+    const ckptCopied = await cp(srcCkpt, dstCkpt, { recursive: true }).then(() => true).catch(() => false)
+    if (ckptCopied && typeof upToTurn === 'number' && upToTurn > 0) {
+      const dirs = await readdir(dstCkpt).catch(() => [] as string[])
+      for (const d of dirs) {
+        const turn = Number(d.split('-')[0])
+        if (Number.isFinite(turn) && turn > upToTurn) {
+          await rm(join(dstCkpt, d), { recursive: true, force: true }).catch(() => undefined)
+        }
       }
     }
     const rawTitle = src.title()
@@ -733,7 +758,8 @@ export class Session {
     let lastSnapshotBeforeSummary: Extract<SessionEvent, { kind: 'context/snapshot' }> | undefined
     let hasSnapshotAfterSummary = false
     for (const e of this.events) {
-      if (e.kind === 'compaction/summary') lastSummary = e
+      // 只认 throughSeq 上界以内的摘要（与下方 snapshot 的过滤口径一致）
+      if (e.kind === 'compaction/summary' && (maxSeq === undefined || e.seq <= maxSeq)) lastSummary = e
     }
     if (lastSummary) {
       for (const e of this.events) {

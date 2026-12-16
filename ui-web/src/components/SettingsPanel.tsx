@@ -12,6 +12,8 @@ export interface SettingsSave {
   baseURL: string
   api: ProviderApi
   apiKey: string
+  /** 显式清空已保存的 Key（Key 输入框留空 = 保持原值，没法表达「清掉」） */
+  clearApiKey?: boolean
   model: string
   models: string[]
   modelContextWindows: Record<string, number>
@@ -143,6 +145,7 @@ export function SettingsPanel({
   const [baseURL, setBaseURL] = useState('')
   const [api, setApi] = useState<ProviderApi>('')
   const [apiKey, setApiKey] = useState('')
+  const [clearKey, setClearKey] = useState(false)
   const [model, setModel] = useState('')
   const [mdRows, setMdRows] = useState<ModelDraftRow[]>(() =>
     rowsFromProvider(providers.find((x) => x.id === (activeProvider || providers[0]?.id))),
@@ -202,6 +205,7 @@ export function SettingsPanel({
     baseURL,
     api,
     apiKey,
+    clearKey,
     model,
     mdRows,
     useVision,
@@ -215,6 +219,7 @@ export function SettingsPanel({
     baseURL,
     api,
     apiKey,
+    clearKey,
     model,
     mdRows,
     useVision,
@@ -258,6 +263,7 @@ export function SettingsPanel({
         baseURL: trimmedUrl,
         api: draft.api,
         apiKey: draft.apiKey,
+        ...(draft.clearKey ? { clearApiKey: true } : {}),
         model: defaultModel,
         models: tableModels,
         modelContextWindows: overrides,
@@ -332,6 +338,7 @@ export function SettingsPanel({
     activeFetchReqRef.current = 0
     inFlightSaveRef.current = null
     pendingFlushRef.current = false
+    setClearKey(false)
     setFetching(false)
     setFetchLeftSecs(0)
     setFetchErr('')
@@ -405,6 +412,12 @@ export function SettingsPanel({
       }
     }
   }, [configSavedNonce, lastConfigRequestId, activeProvider, providers])
+
+  // 保存回执到了就复位「清除 Key」标志：否则之后任何自动保存都会重复带 clearApiKey
+  useEffect(() => {
+    draftRef.current.clearKey = false
+    setClearKey(false)
+  }, [configSavedNonce])
 
   useEffect(() => {
     if (saveStatus !== 'saving') return
@@ -829,18 +842,47 @@ export function SettingsPanel({
             )}
 
             <div className="settings-label">API Key</div>
-            <input
-              className="settings-input mono"
-              type="password"
-              value={apiKey}
-              placeholder={isNew ? '端点不校验鉴权时可以留空' : masked ? `已设置（${masked}）；留空表示保持不变` : '还没有设置 Key；留空表示不带鉴权头'}
-              onChange={(e) => {
-                draftRef.current.apiKey = e.target.value
-                setApiKey(e.target.value)
-                scheduleAutoSave(AUTOSAVE_TYPING_MS)
-              }}
-              onBlur={handleFieldBlur}
-            />
+            <div className="settings-key-row">
+              <input
+                className="settings-input mono grow"
+                type="password"
+                value={apiKey}
+                placeholder={
+                  clearKey
+                    ? '保存后将清空已保存的 Key'
+                    : isNew
+                      ? '端点不校验鉴权时可以留空'
+                      : masked
+                        ? `已设置（${masked}）；留空表示保持不变`
+                        : '还没有设置 Key；留空表示不带鉴权头'
+                }
+                onChange={(e) => {
+                  draftRef.current.apiKey = e.target.value
+                  draftRef.current.clearKey = false
+                  setApiKey(e.target.value)
+                  if (clearKey) setClearKey(false)
+                  scheduleAutoSave(AUTOSAVE_TYPING_MS)
+                }}
+                onBlur={handleFieldBlur}
+              />
+              {!isNew && masked && (
+                <button
+                  type="button"
+                  className="mini-btn"
+                  disabled={clearKey}
+                  title="清空已保存的 API Key（换成免鉴权端点时用）"
+                  onClick={() => {
+                    draftRef.current.apiKey = ''
+                    draftRef.current.clearKey = true
+                    setApiKey('')
+                    setClearKey(true)
+                    scheduleAutoSave(AUTOSAVE_DISCRETE_MS)
+                  }}
+                >
+                  {clearKey ? '将清除' : '清除'}
+                </button>
+              )}
+            </div>
 
             <div className="settings-label">默认模型</div>
             <div className="model-combo-wrap" onClick={(e) => e.stopPropagation()}>

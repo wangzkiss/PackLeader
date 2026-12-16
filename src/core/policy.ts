@@ -4,7 +4,7 @@
  * 这是「防手滑」不是「防恶意」——真正的隔离要换沙箱后端（见 DESIGN.md §10）。
  */
 
-import { isAbsolute, relative, resolve } from 'node:path'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { Mode, Permission } from './types.ts'
 
 export type Gate = 'allow' | 'ask' | 'deny'
@@ -20,11 +20,19 @@ export interface DangerHit {
  * 这不是沙箱，只是让「npm test」和「rm -rf /」在审批卡上长得不一样。
  */
 const DANGERS: Array<{ re: RegExp; why: string }> = [
-  { re: /\brm\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r)\b/, why: '递归强制删除（rm -rf）' },
+  // rm 的递归 + 强制：-rf 写在一起，或拆成 -r -f / --recursive --force 都要认
+  {
+    re: /\brm\b(?=[^\n;|&]*(?:\s-[a-zA-Z]*r[a-zA-Z]*\b|\s--recursive\b))(?=[^\n;|&]*(?:\s-[a-zA-Z]*f[a-zA-Z]*\b|\s--force\b))[^\n;|&]*/i,
+    why: '递归强制删除（rm -rf）',
+  },
   { re: /\brm\s+(?:-[a-zA-Z]*r[a-zA-Z]*\s+)+(?:\/|~|\*|\.\.?)/, why: '递归删除关键路径' },
+  // Windows：PowerShell 的 Remove-Item 递归/强制、CMD 的 rd/rmdir /s、del /f /s /q
+  { re: /\bRemove-Item\b[^\n;|&]*(?:-Recurse\b|-Force\b|-r\b|-fo\b)/i, why: '递归/强制删除文件（Remove-Item）' },
+  { re: /\b(?:rd|rmdir)\b[^\n;|&]*\s\/s\b/i, why: '递归删除目录（rd /s）' },
+  { re: /\bdel\b[^\n;|&]*\s\/[fsq]\b/i, why: '强制/递归删除文件（del /f /s）' },
   { re: /\bgit\s+(?:reset\s+--hard|push\s+(?:-f|--force)\b|clean\s+-[a-zA-Z]*[fd])/, why: '不可逆的 git 操作（丢本地改动或覆写远端）' },
   { re: /\b(?:DROP|TRUNCATE)\s+(?:TABLE|DATABASE|SCHEMA)\b/i, why: '删表 / 删库' },
-  { re: /\bDELETE\s+FROM\s+\w+\s*(?:;|$)/i, why: '无条件 DELETE（没有 WHERE）' },
+  { re: /\bDELETE\s+FROM\b(?![^;]*\bWHERE\b)/i, why: '无条件 DELETE（没有 WHERE）' },
   { re: /\b(?:mkfs|diskpart|bcdedit|format\s+[a-zA-Z]:)/i, why: '改磁盘 / 引导' },
   { re: /\bdd\s+if=/i, why: 'dd 写裸设备' },
   { re: /\b(?:curl|wget|iwr|Invoke-WebRequest)\b[^\n|]*\|\s*(?:sh|bash|zsh|iex|powershell)\b/i, why: '下载内容直接执行' },
@@ -69,7 +77,8 @@ export class Policy {
   /** 是否在 workspace 内（含等于） */
   inside(abs: string): boolean {
     const rel = relative(this.root, abs)
-    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+    // 只有 '..' 本身或以 '..\' 开头的相对路径才是越界：'..env' 这种合法名字不能误判
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
   }
 
   /**

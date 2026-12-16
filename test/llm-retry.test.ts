@@ -223,3 +223,35 @@ test('流式已吐字后网络中断：不再从头重试，避免界面重复�
     await srv.close()
   }
 })
+
+test('SSE 跨分块 CRLF（\\r 与 \\n 拆在相邻 chunk）仍按帧流式回调，且重复工具名不拼重', async () => {
+  const srv = await serve((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const frame1 = `data: ${JSON.stringify({ choices: [{ delta: { content: 'A', tool_calls: [{ index: 0, id: 'c1', function: { name: 'read', arguments: '{"p":' } }] } }] })}\r\n\r\n`
+    const frame2 = `data: ${JSON.stringify({ choices: [{ delta: { content: 'B', tool_calls: [{ index: 0, function: { name: 'read', arguments: '"x"}' } }] }, finish_reason: 'tool_calls' }] })}\r\n\r\n`
+    const payload = `${frame1}${frame2}data: [DONE]\r\n\r\n`
+    // 逐字节推送，确保 \r 与 \n 必然落在不同 chunk
+    let i = 0
+    const push = () => {
+      if (i >= payload.length) {
+        res.end()
+        return
+      }
+      res.write(payload.slice(i, i + 1))
+      i++
+      setImmediate(push)
+    }
+    push()
+  })
+  const streamed: string[] = []
+  const client = new OpenAiClient({ baseURL: srv.url, apiKey: 'sk-t', model: 'm', retries: 0 })
+  try {
+    const r = await client.chat({ messages, tools: [], onText: (c) => streamed.push(c) })
+    assert.deepEqual(streamed, ['A', 'B'])
+    assert.equal(r.toolCalls.length, 1)
+    assert.equal(r.toolCalls[0]!.name, 'read')
+    assert.deepEqual(r.toolCalls[0]!.args, { p: 'x' })
+  } finally {
+    await srv.close()
+  }
+})

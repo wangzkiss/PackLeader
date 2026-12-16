@@ -169,3 +169,37 @@ test('attach: 删会话时附件目录一起删（不留孤儿文件）', async 
   assert.equal(existsSync(join(data, 'files', s.id)), false)
   assert.equal(existsSync(join(data, 'sessions', s.id)), false)
 })
+
+test('attach: 跨轮同名文件递增加号不覆盖，fork 同步复制附件并改写 user/tool 图片路径', async () => {
+  const { data, src } = await sandbox()
+  const f = join(src, 'dup.png')
+  await writeFile(f, PNG)
+
+  const s = await Session.create(data, { cwd: data, model: 'm', baseURL: 'u', mode: 'guarded', version: '0' })
+  const r1 = await ingestFiles(data, s.id, [f], { vision: true })
+  const r2 = await ingestFiles(data, s.id, [f], { vision: true })
+  assert.notEqual(r1.attachments[0]!.path, r2.attachments[0]!.path)
+  assert.ok(existsSync(r1.attachments[0]!.path))
+  assert.ok(existsSync(r2.attachments[0]!.path))
+
+  await s.append({ kind: 'turn/start', turn: 1 })
+  await s.append({ kind: 'user/message', text: '看图', files: r1.attachments })
+  await s.append({
+    kind: 'tool/result',
+    callId: 'c1',
+    name: 'view_image',
+    ok: true,
+    content: '已看图',
+    ms: 1,
+    images: [{ path: r1.attachments[0]!.path, mime: 'image/png' }],
+  })
+
+  const forked = await Session.fork(data, s.id)
+  await Session.remove(data, s.id)
+  // 原会话删除后，分叉会话里的附件与 tool/result.images 仍可读
+  const userEv = forked.events.find((e) => e.kind === 'user/message')!
+  const toolEv = forked.events.find((e) => e.kind === 'tool/result')!
+  assert.ok(userEv.kind === 'user/message' && userEv.files?.[0]!.path.includes(join('files', forked.id)))
+  assert.ok(toolEv.kind === 'tool/result' && toolEv.images?.[0]!.path.includes(join('files', forked.id)))
+  assert.ok(existsSync(toolEv.kind === 'tool/result' ? toolEv.images![0]!.path : ''))
+})

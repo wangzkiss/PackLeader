@@ -402,7 +402,11 @@ export class OpenAiClient {
         const { value, done: eof } = await reader.read()
         if (eof) break
         resetIdle()
-        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+        buffer += decoder.decode(value, { stream: true })
+        // CRLF 归一化必须在拼接后的 buffer 上做：按 chunk 替换的话，\r 和 \n 被 TCP
+        // 分包切到两个 chunk 时永远拼不回换行，indexOf('\n\n') 整个流都找不到分隔符，
+        // 事件全堆到 EOF 才被消费（界面看起来卡住、结束瞬间全部冒出）
+        buffer = buffer.replace(/\r\n/g, '\n')
         let sep = buffer.indexOf('\n\n')
         while (sep !== -1) {
           const raw = buffer.slice(0, sep)

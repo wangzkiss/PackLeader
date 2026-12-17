@@ -174,7 +174,7 @@ dist\PackLeader-Setup-0.1.4.exe --uninstall /S   # 静默卸载（默认保留 ~
 | 文件（12） | `read`（支持 `offset`/`limit`、`ranges` 多段读与读缓存）、`write`、`edit`（唯一命中校验与行/列级报错提示）、`glob`、`grep`（带时间预算）、`list`、`find`、`outline`、`stat`、`hash`、`move`、`remove` |
 | 运行时（6） | `shell`、`logtail`（自动识别 UTF-8 / UTF-16 / GBK）、`processlist`、`netprobe`、`sysstat`、`waitfor` |
 | 后台作业（3） | `job_output`（按字节游标增量读，支持 `wait_ms` / `until_exit`）、`job_list`（列出本进程的作业）、`job_kill`（杀整棵进程树）。`shell` 传 `background: true` 立刻返回作业号；前台命令超时也不杀进程，自动转后台继续跑 |
-| 网络（1） | `web_fetch`（抓取 http(s) 页面并转纯文本，带标题与截断） |
+| 网络（1） | `web_fetch`（抓取 http(s) 页面并转纯文本，带标题与截断；内置 SSRF 防护，拒绝内网/保留地址，重定向逐跳复检） |
 | 视觉（2） | `screenshot`（窗口/整屏截图，支持先点击再截）、`view_image`（将图片交回多模态模型） |
 | 协作与记忆（4） | `todo_write`（执行方案进度卡）、`ask`（向用户发起列表选项提问）、`remember`（按工作目录持久化长期记忆，支持撤销）、`subagent`（把独立调研任务委派给子会话，只回结论，不占父会话上下文） |
 | 内置技能（7） | `archery`（生产库只读查询）、`jumpserver`（堡垒机命令执行）、`eo`（Jenkins + GitLab 发版部署）、`devops`（Redmine 问题查询流转）、`server-ops`（开发/测试服务器 SSH）、`dbx`（开发/测试库访问）、`knowledge`（本地 Markdown 知识库查阅） |

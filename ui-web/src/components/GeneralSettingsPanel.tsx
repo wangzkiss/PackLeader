@@ -15,6 +15,8 @@ import {
 } from '../theme'
 import { FontSettings } from './FontSettings'
 import { Select } from './Select'
+import { WebPluginSettings } from './WebPluginSettings'
+import type { WebPluginItem } from '../webPlugins'
 
 function ColorRow({
   label,
@@ -68,7 +70,19 @@ function ColorRow({
   )
 }
 
-export function GeneralSettingsPanel() {
+export function GeneralSettingsPanel({
+  webPlugins,
+  webPluginOpenIds,
+  onWebPluginsChange,
+  onToggleWebPlugin,
+  onDestroyWebPlugin,
+}: {
+  webPlugins?: WebPluginItem[]
+  webPluginOpenIds?: string[]
+  onWebPluginsChange?: (next: WebPluginItem[]) => void
+  onToggleWebPlugin?: (item: WebPluginItem) => void
+  onDestroyWebPlugin?: (id: string) => void
+} = {}) {
   const [cfg, setCfg] = useState<AppearanceConfig>(() => loadAppearance())
   const [codePreviewOpen, setCodePreviewOpen] = useState(false)
 
@@ -298,6 +312,17 @@ export function GeneralSettingsPanel() {
 
       {/* 界面字体（西文 / 中文 / 等宽） */}
       <FontSettings />
+
+      {/* 通用悬浮网页小插件 */}
+      {webPlugins && onWebPluginsChange && onToggleWebPlugin && onDestroyWebPlugin && (
+        <WebPluginSettings
+          plugins={webPlugins}
+          openIds={webPluginOpenIds ?? []}
+          onChange={onWebPluginsChange}
+          onToggleOpen={onToggleWebPlugin}
+          onDestroyPlugin={onDestroyWebPlugin}
+        />
+      )}
     </div>
   )
 }

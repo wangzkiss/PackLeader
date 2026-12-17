@@ -3,15 +3,18 @@ import type { ClipboardEvent, DragEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { createStickController, type StickController } from './stick'
 import {
+  closeWebPlugin,
   hasBridge,
   hasWebView,
   notifyWebReady,
   onHostLine,
   onShellMessage,
+  openWebPlugin,
   pasteImage,
   pickFiles,
   pickImages,
   pickKnowledge,
+  queryWebPluginState,
   reportPerf,
   requestFile,
   sendCmd,
@@ -20,6 +23,7 @@ import {
   windowResize,
   type ResizeEdge,
 } from './bridge'
+import { loadWebPlugins, saveWebPlugins, type WebPluginItem } from './webPlugins'
 import { initialState, reducer, type QueuedMessage } from './store'
 import type { HostEvent, Mode, ReasoningEffort, SessionItem, UsageRange, UsageReport } from './types'
 import { TitleBar } from './components/TitleBar'
@@ -37,6 +41,7 @@ import { UsagePanel } from './components/UsagePanel'
 import type { SettingsSave } from './components/SettingsPanel'
 import { SessionDialog } from './components/SessionDialog'
 import { FolderPickerDialog, type DirListing } from './components/FolderPickerDialog'
+import { FileViewerPane, type FsTreeEntry, type ViewedFile } from './components/FileViewerPane'
 import { ContextCard, ModeMenu, ModelMenu, ReasoningMenu } from './components/Menus'
 import { isImageAttachment } from './components/UserMessageAttachments'
 
@@ -117,6 +122,17 @@ export default function App() {
   const [dirLoading, setDirLoading] = useState(false)
   const [generalOpen, setGeneralOpen] = useState(false)
   const [updateOpen, setUpdateOpen] = useState(false)
+  const [webPlugins, setWebPlugins] = useState<WebPluginItem[]>(() => loadWebPlugins())
+  const [webPluginOpenIds, setWebPluginOpenIds] = useState<string[]>([])
+  const [viewerOpen, setViewerOpen] = useState(false)
+  const [viewerFile, setViewerFile] = useState<ViewedFile | null>(null)
+  const [viewerLoading, setViewerLoading] = useState(false)
+  const [viewerHighlight, setViewerHighlight] = useState<{ start: number; end: number } | null>(null)
+  const [treeCache, setTreeCache] = useState<Record<string, FsTreeEntry[]>>({})
+  const [viewerW, setViewerW] = useState(() => {
+    const v = Number(localStorage.getItem('pl.viewer.w'))
+    return Number.isFinite(v) && v >= 320 ? v : 500
+  })
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [fileUrls, setFileUrls] = useState<Record<string, string>>({})
   const [preview, setPreview] = useState<string | null>(null)
@@ -150,6 +166,30 @@ export default function App() {
       try {
         e = JSON.parse(line) as HostEvent
       } catch {
+        return
+      }
+      if (e.type === 'fs-tree') {
+        if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
+        const dir = String(e.dir ?? '')
+        if (dir && Array.isArray(e.entries)) {
+          setTreeCache((prev) => ({ ...prev, [dir]: e.entries as FsTreeEntry[] }))
+        }
+        return
+      }
+      if (e.type === 'fs-read') {
+        if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
+        setViewerLoading(false)
+        setViewerFile({
+          path: String(e.path ?? ''),
+          relPath: String(e.relPath ?? e.path ?? ''),
+          name: String(e.name ?? ''),
+          ext: String(e.ext ?? ''),
+          size: typeof e.size === 'number' ? e.size : undefined,
+          mtimeMs: typeof e.mtimeMs === 'number' ? e.mtimeMs : undefined,
+          content: typeof e.content === 'string' ? e.content : '',
+          binary: Boolean(e.binary),
+          error: typeof e.error === 'string' && e.error ? e.error : undefined,
+        })
         return
       }
       if (e.type === 'dirs-listed') {
@@ -199,6 +239,10 @@ export default function App() {
       }
     })
     const offShell = onShellMessage((m) => {
+      if (m.t === 'web-plugin-state' && Array.isArray(m.openIds)) {
+        setWebPluginOpenIds((m.openIds as unknown[]).map(String))
+        return
+      }
       if (m.t === 'files' && Array.isArray(m.paths)) {
         const paths = (m.paths as unknown[]).map(String).filter(Boolean)
         if (paths.length) {
@@ -874,6 +918,49 @@ export default function App() {
 
   const RESIZE_EDGES: ResizeEdge[] = ['top', 'bottom', 'left', 'right', 'topleft', 'topright', 'bottomleft', 'bottomright']
 
+  const requestFsDir = useCallback((dir: string) => {
+    void sendCmd({ cmd: 'fs-tree', dir, requestId: ++reqRef.current })
+  }, [])
+
+  const openViewerFile = useCallback((path: string, line?: number, endLine?: number) => {
+    setViewerOpen(true)
+    setViewerLoading(true)
+    setViewerHighlight(line && line > 0 ? { start: line, end: Math.max(line, endLine ?? line) } : null)
+    void sendCmd({ cmd: 'fs-read', path, requestId: ++reqRef.current })
+  }, [])
+
+  useEffect(() => {
+    const onOpenFileEv = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ path?: string; line?: number; endLine?: number }>).detail
+      if (detail?.path) openViewerFile(detail.path, detail.line, detail.endLine)
+    }
+    window.addEventListener('pl:open-file', onOpenFileEv)
+    return () => window.removeEventListener('pl:open-file', onOpenFileEv)
+  }, [openViewerFile])
+
+  // 切换工作目录时清空旧目录树缓存
+  useEffect(() => {
+    setTreeCache({})
+  }, [state.cwd])
+
+  const startViewerResize = (e: React.MouseEvent) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startW = viewerW
+    const onMove = (me: MouseEvent) => {
+      const maxW = Math.max(360, Math.floor(window.innerWidth * 0.68))
+      const next = Math.max(320, Math.min(maxW, startW + (startX - me.clientX)))
+      setViewerW(next)
+      localStorage.setItem('pl.viewer.w', String(next))
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
   return (
     <div className="app" onDragOver={onDragOver} onDrop={onDrop} onPaste={onPaste}>
       {hasWebView() &&
@@ -907,6 +994,23 @@ export default function App() {
             cmd: 'query-usage',
             range: usageRange,
             ...(usageRange === 'month' && usageMonth ? { month: usageMonth } : {}),
+          })
+        }}
+        webPlugins={webPlugins}
+        webPluginOpenIds={webPluginOpenIds}
+        onToggleWebPlugin={(item) => openWebPlugin(item, 'toggle')}
+        onManageWebPlugins={() => {
+          queryWebPluginState()
+          setGeneralOpen(true)
+        }}
+        viewerOpen={viewerOpen}
+        onToggleViewer={() => {
+          setViewerOpen((v) => {
+            const next = !v
+            if (next && state.cwd && !treeCache[state.cwd]) {
+              requestFsDir(state.cwd)
+            }
+            return next
           })
         }}
       />
@@ -1064,6 +1168,26 @@ export default function App() {
             />
           </div>
         </main>
+        {viewerOpen && (
+          <>
+            <div className="fv-splitter" onMouseDown={startViewerResize} title="拖动调整代码查看器宽度" />
+            <div className="fv-wrap" style={{ width: viewerW }}>
+              <FileViewerPane
+                cwd={state.cwd}
+                file={viewerFile}
+                loading={viewerLoading}
+                highlightRange={viewerHighlight}
+                treeCache={treeCache}
+                onRequestDir={requestFsDir}
+                onOpenFile={(p) => openViewerFile(p)}
+                onRefresh={() => {
+                  if (viewerFile?.path) openViewerFile(viewerFile.path, viewerHighlight?.start, viewerHighlight?.end)
+                }}
+                onClose={() => setViewerOpen(false)}
+              />
+            </div>
+          </>
+        )}
       </div>
 
       {menu?.kind === 'model' && (
@@ -1142,7 +1266,16 @@ export default function App() {
             <div className="settings-title">通用设置</div>
             <div className="settings-sub">管理主题、对比度、字号、配色方案与界面字体，修改后立即生效并自动记住。</div>
             <div className="settings-scroll">
-              <GeneralSettingsPanel />
+              <GeneralSettingsPanel
+                webPlugins={webPlugins}
+                webPluginOpenIds={webPluginOpenIds}
+                onWebPluginsChange={(next) => {
+                  setWebPlugins(next)
+                  saveWebPlugins(next)
+                }}
+                onToggleWebPlugin={(item) => openWebPlugin(item, 'toggle')}
+                onDestroyWebPlugin={(id) => closeWebPlugin(id, true)}
+              />
             </div>
             <div className="settings-foot">
               <span className="grow" />

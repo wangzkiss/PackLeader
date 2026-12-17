@@ -74,6 +74,7 @@ import {
 import { handleGitCommand } from './host/git.ts'
 import { handleListModels } from './host/models.ts'
 import { handleListDirs } from './host/dirs.ts'
+import { handleFsRead, handleFsTree } from './host/files.ts'
 
 export { summarizeCall }
 
@@ -1327,7 +1328,7 @@ async function main(): Promise<void> {
   }
 
   // 紧急控制命令绕过串行队列立即执行，防止 stopSessionTurn / Session.open / rebuild-readmodel 等长耗时操作阻塞 stdin
-  const FAST_CMDS = new Set(['abort', 'approve', 'answer', 'job-kill', 'job-clear', 'ping'])
+  const FAST_CMDS = new Set(['abort', 'approve', 'answer', 'job-kill', 'job-clear', 'ping', 'fs-tree', 'fs-read'])
   const handleCommand = async (cmd: Record<string, unknown>): Promise<void> => {
     switch (cmd.cmd) {
       case 'task': {
@@ -2130,6 +2131,14 @@ async function main(): Promise<void> {
       }
       case 'list-dirs': {
         await handleListDirs(cmd, opts.root, send)
+        break
+      }
+      case 'fs-tree': {
+        await handleFsTree(cmd, opts.root, send)
+        break
+      }
+      case 'fs-read': {
+        await handleFsRead(cmd, opts.root, send)
         break
       }
       case 'query-usage': {

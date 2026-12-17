@@ -1,5 +1,7 @@
+import { useEffect, useRef, useState } from 'react'
 import { windowAction } from '../bridge'
 import logoUrl from '../assets/logo.png'
+import type { WebPluginItem } from '../webPlugins'
 
 const Gear = () => (
   <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
@@ -56,6 +58,12 @@ export function TitleBar({
   onUpdate,
   onSkills,
   onUsage,
+  webPlugins,
+  webPluginOpenIds,
+  onToggleWebPlugin,
+  onManageWebPlugins,
+  viewerOpen,
+  onToggleViewer,
 }: {
   title: string
   version?: string
@@ -69,7 +77,47 @@ export function TitleBar({
   onUpdate: () => void
   onSkills: () => void
   onUsage: () => void
+  webPlugins?: WebPluginItem[]
+  webPluginOpenIds?: string[]
+  onToggleWebPlugin?: (item: WebPluginItem) => void
+  onManageWebPlugins?: () => void
+  viewerOpen?: boolean
+  onToggleViewer?: () => void
 }) {
+  const [wpMenuOpen, setWpMenuOpen] = useState(false)
+  const wpWrapRef = useRef<HTMLDivElement>(null)
+  const plugins = webPlugins ?? []
+  const openIds = webPluginOpenIds ?? []
+
+  useEffect(() => {
+    if (!wpMenuOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (wpWrapRef.current && !wpWrapRef.current.contains(e.target as Node)) {
+        setWpMenuOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setWpMenuOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [wpMenuOpen])
+
+  const onWebPluginBtnClick = () => {
+    if (plugins.length === 1 && onToggleWebPlugin) {
+      onToggleWebPlugin(plugins[0]!)
+      return
+    }
+    if (plugins.length === 0 && onManageWebPlugins) {
+      onManageWebPlugins()
+      return
+    }
+    setWpMenuOpen((v) => !v)
+  }
   return (
     <header className="titlebar">
       <div className="brand">
@@ -115,6 +163,72 @@ export function TitleBar({
             />
           </svg>
         </button>
+        <button
+          className={`win-btn gear-btn${viewerOpen ? ' active' : ''}`}
+          title={viewerOpen ? '收起右侧代码/Markdown查看器' : '打开右侧代码/Markdown查看器'}
+          onClick={onToggleViewer}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+            <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="1.8" stroke="currentColor" strokeWidth="1.35" />
+            <path d="M9.5 2.5v11" stroke="currentColor" strokeWidth="1.35" />
+            <path d="M4.2 6.2 5.8 8 4.2 9.8" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+        <div className="wp-trigger-wrap" ref={wpWrapRef}>
+          <button
+            className={`win-btn gear-btn wp-trigger-btn${openIds.length > 0 ? ' active' : ''}`}
+            title={
+              plugins.length === 1
+                ? `${plugins[0]!.name}（点击打开/隐藏，右键管理网页插件）`
+                : '悬浮网页小插件（点击选择或管理）'
+            }
+            onClick={onWebPluginBtnClick}
+            onContextMenu={(e) => {
+              e.preventDefault()
+              setWpMenuOpen((v) => !v)
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+              <rect x="4" y="1.75" width="8" height="12.5" rx="1.8" stroke="currentColor" strokeWidth="1.4" />
+              <path d="M6.8 11.8h2.4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+            {openIds.length > 0 && <span className="wp-trigger-dot" aria-hidden />}
+          </button>
+          {wpMenuOpen && (
+            <div className="wp-popover" role="menu">
+              <div className="wp-popover-head">悬浮网页插件</div>
+              {plugins.map((p) => {
+                const isOpen = openIds.includes(p.id)
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`wp-popover-item${isOpen ? ' open' : ''}`}
+                    onClick={() => {
+                      setWpMenuOpen(false)
+                      onToggleWebPlugin?.(p)
+                    }}
+                  >
+                    <span className={`wp-dot${isOpen ? ' on' : ''}`} />
+                    <span className="wp-popover-name">{p.name}</span>
+                    <span className="wp-popover-tag">{p.mobile ? '移动' : '桌面'}</span>
+                  </button>
+                )
+              })}
+              <div className="wp-popover-sep" />
+              <button
+                type="button"
+                className="wp-popover-item manage"
+                onClick={() => {
+                  setWpMenuOpen(false)
+                  onManageWebPlugins?.()
+                }}
+              >
+                管理网页插件…
+              </button>
+            </div>
+          )}
+        </div>
         <button className="win-btn gear-btn" title="插件与 MCP 服务" onClick={onSkills}>
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
             <path

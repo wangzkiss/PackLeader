@@ -117,6 +117,7 @@ namespace PackLeader
         private bool _closing;
         private bool _revealed;
         private System.Windows.Forms.Timer _revealFallback;
+        private WebPluginManager _webPlugins;
 
         public DeskForm(Options opt)
         {
@@ -711,6 +712,7 @@ namespace PackLeader
                 if (t == "read-file") { ReadFileForUi(line); return; }
                 if (t == "window") { WindowAction(line); return; }
                 if (t == "zoom") { HandleZoomMessage(line); return; }
+                if (t == "web-plugin") { HandleWebPluginMessage(line); return; }
                 if (t == "perf") { ReadPerf(line); return; }
             }
 
@@ -937,6 +939,78 @@ namespace PackLeader
                 }
             }
             catch { }
+        }
+
+        private void HandleWebPluginMessage(string json)
+        {
+            try
+            {
+                if (_webPlugins == null)
+                {
+                    _webPlugins = new WebPluginManager(_opt.DataDir, Icon, PostWebPluginState);
+                }
+                string act = JsonField(json, "action") ?? "toggle";
+                string id = JsonField(json, "id");
+                if (act == "close-all")
+                {
+                    _webPlugins.CloseAll();
+                    PostWebPluginState(_webPlugins.VisibleIds());
+                    return;
+                }
+                if (act == "close")
+                {
+                    bool destroy = json.IndexOf("\"destroy\":true", StringComparison.Ordinal) >= 0;
+                    _webPlugins.ClosePlugin(id, destroy);
+                    return;
+                }
+                if (act == "query")
+                {
+                    PostWebPluginState(_webPlugins.VisibleIds());
+                    return;
+                }
+                WebPluginSpec spec = new WebPluginSpec
+                {
+                    Id = id,
+                    Name = JsonField(json, "name") ?? "网页插件",
+                    Url = JsonField(json, "url"),
+                    Mobile = json.IndexOf("\"mobile\":false", StringComparison.Ordinal) < 0,
+                    Width = JsonIntField(json, "width", 390),
+                    Height = JsonIntField(json, "height", 760),
+                };
+                _webPlugins.OpenOrToggle(spec, act == "toggle");
+            }
+            catch (Exception ex) { Log("web-plugin: " + ex.Message); }
+        }
+
+        private void PostWebPluginState(List<string> openIds)
+        {
+            if (_web == null || _web.CoreWebView2 == null) return;
+            StringBuilder b = new StringBuilder();
+            b.Append("{\"t\":\"web-plugin-state\",\"openIds\":[");
+            if (openIds != null)
+            {
+                for (int i = 0; i < openIds.Count; i++)
+                {
+                    if (i > 0) b.Append(',');
+                    b.Append(SimpleJson.Quote(openIds[i]));
+                }
+            }
+            b.Append("]}");
+            try { _web.CoreWebView2.PostWebMessageAsJson(b.ToString()); } catch { }
+        }
+
+        private static int JsonIntField(string json, string key, int fallback)
+        {
+            string needle = "\"" + key + "\":";
+            int i = json.IndexOf(needle, StringComparison.Ordinal);
+            if (i < 0) return fallback;
+            int start = i + needle.Length;
+            while (start < json.Length && json[start] == ' ') start++;
+            int end = start;
+            if (end < json.Length && json[end] == '-') end++;
+            while (end < json.Length && char.IsDigit(json[end])) end++;
+            int v;
+            return end > start && int.TryParse(json.Substring(start, end - start), out v) ? v : fallback;
         }
 
         private static string JsonField(string json, string key)
@@ -1175,6 +1249,7 @@ namespace PackLeader
                 }
             }
             catch { }
+            try { if (_webPlugins != null) _webPlugins.CloseAll(); } catch { }
             try { if (_web != null) _web.Dispose(); } catch { }
             try { if (_revealFallback != null) { _revealFallback.Stop(); _revealFallback.Dispose(); _revealFallback = null; } } catch { }
             try { if (_resTimer != null) _resTimer.Stop(); } catch { }

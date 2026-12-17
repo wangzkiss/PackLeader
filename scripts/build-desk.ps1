@@ -50,6 +50,7 @@ $refs = @(
 $refArgs = $refs | ForEach-Object { if ($_.Contains('\')) { "/r:`"$_`"" } else { "/r:$_" } }
 
 $src = Join-Path $root 'build\desk.cs'
+$pluginSrc = Join-Path $root 'build\web-plugin.cs'
 $exe = Join-Path $out 'PackLeaderDesk.exe'
 $icon = Join-Path $root 'ui\packleader.ico'
 $appVer = (Get-Content (Join-Path $root 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
@@ -70,6 +71,7 @@ $cscArgs = @('/nologo', '/target:winexe', '/codepage:65001', '/platform:x64', '/
 if (Test-Path $icon) { $cscArgs += "/win32icon:$icon" }
 $cscArgs += $refArgs
 $cscArgs += $src
+if (Test-Path $pluginSrc) { $cscArgs += $pluginSrc }
 $cscArgs += $asmInfo
 & $csc @cscArgs
 Remove-Item $asmInfo -Force -ErrorAction SilentlyContinue

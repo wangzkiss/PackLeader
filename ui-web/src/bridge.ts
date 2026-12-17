@@ -186,3 +186,48 @@ export function reportPerf(fps: number, jank: number): void {
 export function notifyWebReady(): void {
   if (wv) wv.postMessage(JSON.stringify({ t: 'web-ready' }))
 }
+
+export interface WebPluginLaunchSpec {
+  id: string
+  name: string
+  url: string
+  mobile: boolean
+  width?: number
+  height?: number
+}
+
+/** 在桌面壳打开或切换独立悬浮 WebView2 网页小插件（非 WebView2 时回退到浏览器小窗） */
+export function openWebPlugin(spec: WebPluginLaunchSpec, action: 'toggle' | 'open' = 'toggle'): void {
+  if (wv) {
+    wv.postMessage(
+      JSON.stringify({
+        t: 'web-plugin',
+        action,
+        id: spec.id,
+        name: spec.name,
+        url: spec.url,
+        mobile: spec.mobile,
+        width: spec.width ?? (spec.mobile ? 390 : 960),
+        height: spec.height ?? (spec.mobile ? 760 : 680),
+      }),
+    )
+    return
+  }
+  const w = spec.width ?? (spec.mobile ? 390 : 960)
+  const h = spec.height ?? (spec.mobile ? 760 : 680)
+  window.open(spec.url, `pl_web_plugin_${spec.id}`, `width=${w},height=${h},resizable=yes,scrollbars=yes`)
+}
+
+/** 隐藏或销毁指定悬浮网页小插件窗口 */
+export function closeWebPlugin(id: string, destroy = false): void {
+  if (wv) {
+    wv.postMessage(JSON.stringify({ t: 'web-plugin', action: 'close', id, destroy }))
+  }
+}
+
+/** 主动向桌面壳查询当前已展开的网页小插件 id 列表 */
+export function queryWebPluginState(): void {
+  if (wv) {
+    wv.postMessage(JSON.stringify({ t: 'web-plugin', action: 'query' }))
+  }
+}

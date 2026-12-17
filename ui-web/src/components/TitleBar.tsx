@@ -163,17 +163,6 @@ export function TitleBar({
             />
           </svg>
         </button>
-        <button
-          className={`win-btn gear-btn${viewerOpen ? ' active' : ''}`}
-          title={viewerOpen ? '收起右侧代码/Markdown查看器' : '打开右侧代码/Markdown查看器'}
-          onClick={onToggleViewer}
-        >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
-            <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="1.8" stroke="currentColor" strokeWidth="1.35" />
-            <path d="M9.5 2.5v11" stroke="currentColor" strokeWidth="1.35" />
-            <path d="M4.2 6.2 5.8 8 4.2 9.8" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
         <div className="wp-trigger-wrap" ref={wpWrapRef}>
           <button
             className={`win-btn gear-btn wp-trigger-btn${openIds.length > 0 ? ' active' : ''}`}
@@ -238,6 +227,17 @@ export function TitleBar({
               strokeLinecap="round"
               strokeLinejoin="round"
             />
+          </svg>
+        </button>
+        <button
+          className={`win-btn gear-btn${viewerOpen ? ' active' : ''}`}
+          title={viewerOpen ? '收起右侧代码/Markdown查看器' : '打开右侧代码/Markdown查看器'}
+          onClick={onToggleViewer}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+            <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="1.8" stroke="currentColor" strokeWidth="1.35" />
+            <path d="M9.5 2.5v11" stroke="currentColor" strokeWidth="1.35" />
+            <path d="M4.2 6.2 5.8 8 4.2 9.8" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </button>
         <button className="win-btn" title="最小化" onClick={() => windowAction('minimize')}>

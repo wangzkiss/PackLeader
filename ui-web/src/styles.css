@@ -7733,3 +7733,52 @@ pre,
 :root[data-theme='light'] .tok-tag { color: #2563eb; }
 :root[data-theme='light'] .tok-attr { color: #0369a1; }
 :root[data-theme='light'] .tok-op { color: #475569; }
+
+
+/* 对话内可点击打开的文件徽章 / 文件链接 */
+.md .md-file-link,
+.md .md-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px 1px 6px;
+  margin: 0 2px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  line-height: 1.45;
+  color: #7cc4ff;
+  background: rgba(59, 130, 246, 0.13);
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  text-decoration: none;
+  cursor: pointer;
+  vertical-align: baseline;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.md .md-file-link:hover,
+.md .md-file-chip:hover {
+  background: rgba(59, 130, 246, 0.24);
+  border-color: rgba(96, 165, 250, 0.55);
+  color: #bae6fd;
+  text-decoration: none;
+}
+
+.md .md-file-ico {
+  flex-shrink: 0;
+  opacity: 0.9;
+}
+
+:root[data-theme='light'] .md .md-file-link,
+:root[data-theme='light'] .md .md-file-chip {
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.08);
+  border-color: rgba(37, 99, 235, 0.24);
+}
+
+:root[data-theme='light'] .md .md-file-link:hover,
+:root[data-theme='light'] .md .md-file-chip:hover {
+  background: rgba(37, 99, 235, 0.16);
+  border-color: rgba(37, 99, 235, 0.45);
+  color: #1e40af;
+}

@@ -34,14 +34,42 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   )
 }
 
-/** 识别代码文件+行号引用（如 Foo.java:194-209、src/host.ts:42、L222-225），给与蓝色 </> 佐证高亮 */
-const CODE_REF_RE =
-  /^(?:(?:[\w./\\-]+\.(?:java|ts|tsx|js|jsx|py|go|rs|cs|cpp|c|h|hpp|vue|sql|xml|yml|yaml|json|sh|ps1|css|html|md|kt|rb|php)):(?:L?\d+(?:[-–]L?\d+)?)|L\d+(?:[-–]L?\d+)?)$/
+/** 支持在右侧查看器直接打开的常见文本/代码/文档扩展名 */
+const VIEWABLE_EXTS =
+  'ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rs|cs|java|kt|kts|cpp|c|h|hpp|vue|svelte|sql|xml|yml|yaml|json|jsonc|toml|ini|env|sh|bash|ps1|psm1|bat|cmd|css|scss|less|html|htm|svg|md|markdown|txt|log|csv|rb|php|swift|gradle|properties|conf|cfg'
 
-/** 解析 file:///path#L10-L20 或 path:10-20 为内部文件打开请求 */
+/** 识别代码文件+行号引用（如 Foo.java:194-209、src/host.ts:42、L222-225），给与蓝色 </> 佐证高亮 */
+const CODE_REF_RE = new RegExp(
+  `^(?:(?:(?:[a-zA-Z]:[\\\\/])?[\\w./\\\\-]+\\.(?:${VIEWABLE_EXTS})):(?:L?\\d+(?:[-–]L?\\d+)?)|L\\d+(?:[-–]L?\\d+)?)$`,
+  'i',
+)
+
+/** 识别不带行号的文件路径行内代码（如 src/host/files.ts、README.md、E:\\path\\plan.md） */
+const FILE_PATH_RE = new RegExp(
+  `^(?:[a-zA-Z]:[\\\\/]|[./\\\\]*)?[\\w.-]+(?:[\\\\/][\\w.-]+)*\\.(?:${VIEWABLE_EXTS})$`,
+  'i',
+)
+
+const FileChipIcon = () => (
+  <svg className="md-file-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden>
+    <path
+      d="M4 1.75h5.2L12.75 5.3v8.95a.75.75 0 0 1-.75.75H4a.75.75 0 0 1-.75-.75V2.5A.75.75 0 0 1 4 1.75Z"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinejoin="round"
+    />
+    <path d="M9 1.9V5.5h3.6" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+  </svg>
+)
+
+/** 解析 file:///path#L10-L20 或相对路径链接（如 docs/plan.md#L10）为内部文件打开请求 */
 function parseFileLink(href: string): { path: string; line?: number; endLine?: number } | null {
-  if (!/^file:\/\//i.test(href)) return null
-  const [base, hash] = href.split('#')
+  const trimmed = href.trim()
+  if (!trimmed) return null
+  if (/^(?:https?:|mailto:|tel:|#)/i.test(trimmed)) return null
+  const [base, hash] = trimmed.split('#')
+  const isFileProto = /^file:\/\//i.test(base!)
+  if (!isFileProto && !FILE_PATH_RE.test(base!)) return null
   let line: number | undefined
   let endLine: number | undefined
   if (hash) {
@@ -55,7 +83,7 @@ function parseFileLink(href: string): { path: string; line?: number; endLine?: n
 }
 
 function parseCodeRef(raw: string): { path: string; line?: number; endLine?: number } | null {
-  const m = /^([\w./\\-]+\.[A-Za-z0-9]+):L?(\d+)(?:[-–]L?(\d+))?$/i.exec(raw.trim())
+  const m = /^((?:[a-zA-Z]:[\\/])?[\w./\\-]+\.[A-Za-z0-9]+):L?(\d+)(?:[-–]L?(\d+))?$/i.exec(raw.trim())
   if (!m) return null
   const line = Number(m[2])
   return { path: m[1]!, line, endLine: m[3] ? Number(m[3]) : line }
@@ -75,13 +103,14 @@ const MD_COMPONENTS: Components = {
         <a
           href={href}
           className="md-file-link"
-          title="在右侧查看器中打开"
+          title="点击在右侧查看器中打开"
           onClick={(e) => {
             e.preventDefault()
             openInViewer(parsed)
           }}
         >
-          {children}
+          <FileChipIcon />
+          <span>{children}</span>
         </a>
       )
     }
@@ -92,23 +121,39 @@ const MD_COMPONENTS: Components = {
     )
   },
   code: ({ className, children, ...rest }) => {
-    // 代码块内的 <code> 带 language-* class，或包含换行；只对行内代码检测文件行号引用
+    // 代码块内的 <code> 带 language-* class，或包含换行；只对行内代码检测文件/行号引用
     const raw = typeof children === 'string' ? children : Array.isArray(children) && children.every((c) => typeof c === 'string') ? children.join('') : ''
-    if (!className && raw && !raw.includes('\n') && CODE_REF_RE.test(raw.trim())) {
-      const ref = parseCodeRef(raw.trim())
-      return (
-        <code
-          className={`md-code-ref${ref ? ' clickable' : ''}`}
-          title={ref ? '点击在右侧查看器中打开并定位到该行' : undefined}
-          onClick={ref ? () => openInViewer(ref) : undefined}
-          {...rest}
-        >
-          <span className="md-code-ref-ico" aria-hidden>
-            &lt;/&gt;
-          </span>
-          {raw.trim()}
-        </code>
-      )
+    const trimmed = raw.trim()
+    if (!className && trimmed && !raw.includes('\n')) {
+      if (CODE_REF_RE.test(trimmed)) {
+        const ref = parseCodeRef(trimmed)
+        return (
+          <code
+            className={`md-code-ref${ref ? ' clickable' : ''}`}
+            title={ref ? '点击在右侧查看器中打开并定位到该行' : undefined}
+            onClick={ref ? () => openInViewer(ref) : undefined}
+            {...rest}
+          >
+            <span className="md-code-ref-ico" aria-hidden>
+              &lt;/&gt;
+            </span>
+            {trimmed}
+          </code>
+        )
+      }
+      if (!trimmed.includes('://') && FILE_PATH_RE.test(trimmed)) {
+        return (
+          <code
+            className="md-file-chip"
+            title={`点击在右侧查看器中打开 ${trimmed}`}
+            onClick={() => openInViewer({ path: trimmed })}
+            {...rest}
+          >
+            <FileChipIcon />
+            <span>{trimmed}</span>
+          </code>
+        )
+      }
     }
     return (
       <code className={className} {...rest}>

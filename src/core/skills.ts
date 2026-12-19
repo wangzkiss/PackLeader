@@ -18,6 +18,10 @@ import { registerSecret } from './redact.ts'
 export interface SkillField {
   key: string
   label: string
+  /** 字段控件类型（默认 text） */
+  type?: 'text' | 'number' | 'toggle' | 'select'
+  /** type=select 时的可选项 */
+  options?: Array<{ value: string; label: string }>
   /** 密码类：界面用 password 输入框，回传只给掩码 */
   secret?: boolean
   placeholder?: string
@@ -38,7 +42,7 @@ export interface SkillDef {
   entry: string
   fields: SkillField[]
   /** 技能启用后注入 runtimeContext 的使用要点（声明式，消除 host.ts 硬编码分支） */
-  contextHint?: (config: Record<string, string>) => string
+  contextHint?: (config: Record<string, string>, env?: { root?: string }) => string
 }
 
 export interface SkillState {
@@ -196,17 +200,68 @@ export const SKILL_DEFS: SkillDef[] = [
       'action=list 列文档；search 按关键词定位（返回命中行）；read 读全文（大文档用 offset/limit 分段）。' +
       '回答涉及公司项目/业务约定/运维手册等领域知识时先查知识库，不要凭空编造；import/remove 由用户在设置面板操作，模型不要主动增删文档。',
   },
+  {
+    id: 'novel',
+    title: '长篇网文写作',
+    summary: '长篇小说工程化写作：设定/人物/大纲/章节/伏笔台账，按章组装上下文包，提交时自动维护记忆与一致性检查。',
+    tool: 'novel',
+    files: ['SKILL.md'],
+    entry: '',
+    fields: [
+      { key: 'dir', label: '工程子目录', type: 'text', placeholder: 'novel', defaultValue: 'novel' },
+      { key: 'chapterWords', label: '每章目标字数', type: 'number', placeholder: '3000', defaultValue: '3000' },
+      { key: 'packBudget', label: '上下文包预算（token）', type: 'number', placeholder: '24000', defaultValue: '24000' },
+      { key: 'autoReview', label: '提交前自动派子代理审校', type: 'toggle', defaultValue: 'on' },
+      { key: 'confirmOutline', label: '大纲变更前先征求作者确认', type: 'toggle', defaultValue: 'on' },
+    ],
+    contextHint: (cfg, env) => {
+      const subDir = cfg.dir?.trim() || 'novel'
+      const targetWords = cfg.chapterWords?.trim() || '3000'
+      let progress = ''
+      if (env?.root) {
+        try {
+          const metaPath = join(env.root, subDir, 'novel.json')
+          if (existsSync(metaPath)) {
+            const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as {
+              title?: string
+              currentVolume?: string
+              currentChapter?: number
+            }
+            const threadsPath = join(env.root, subDir, 'memory', 'threads.json')
+            let openThreads = 0
+            if (existsSync(threadsPath)) {
+              const list = JSON.parse(readFileSync(threadsPath, 'utf8')) as Array<{ status?: string }>
+              if (Array.isArray(list)) openThreads = list.filter((t) => t?.status !== 'closed').length
+            }
+            progress = ` 当前工程：《${meta.title || '未命名'}》${meta.currentVolume || 'v01'} 第 ${meta.currentChapter ?? 0} 章，未收伏笔 ${openThreads} 个。`
+          }
+        } catch {
+          /* 读取失败不阻塞主链路 */
+        }
+      }
+      return (
+        `- novel / novel_write：长篇网文写作已启用（工程目录 ${subDir}/，每章约 ${targetWords} 字）。${progress}` +
+        '写章前必须先调 novel(action=status) + novel(action=context_pack) 组装上下文，不要凭记忆写设定；' +
+        '写完调 novel_write(action=chapter_write) 再 novel_write(action=chapter_commit) 落盘摘要与人物状态/伏笔变化；' +
+        (cfg.autoReview === 'off' ? '' : '提交前派 subagent 审校人设、设定与节奏；') +
+        '总纲/卷纲/硬设定(rules.md)修改先征得作者同意。'
+      )
+    },
+  },
 ]
 
 export const skillDefOf = (id: string): SkillDef | undefined => SKILL_DEFS.find((d) => d.id === id)
 
 /** 将所有已启用技能的使用要点拼成 runtimeContext 段落（供 host 注入） */
-export function formatSkillsContext(states: Record<string, SkillState> | undefined): string {
+export function formatSkillsContext(
+  states: Record<string, SkillState> | undefined,
+  env?: { root?: string },
+): string {
   const lines: string[] = []
   for (const def of SKILL_DEFS) {
     const st = states?.[def.id]
     if (!st?.enabled) continue
-    const hint = def.contextHint?.(st.config)
+    const hint = def.contextHint?.(st.config, env)
     if (hint) lines.push(hint)
   }
   return lines.length ? `已启用的技能插件：\n${lines.join('\n')}` : ''

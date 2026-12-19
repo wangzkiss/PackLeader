@@ -1116,12 +1116,17 @@ export class Agent {
               result.content = `${result.content}\n\n${guard.reminder}`
             }
             // 只有真的写成功了才算"改过文件"，后面据此决定要不要跑验证，并失效该文件的读去重缓存
-            if (result.ok && (call.name === 'write' || call.name === 'edit')) {
+            if (result.ok && (call.name === 'write' || call.name === 'edit' || call.name === 'novel_write')) {
               const p = (call.args as Record<string, unknown> | undefined)?.path
               if (typeof p === 'string' && p) {
                 touched.add(p)
                 for (const [kSig, meta] of seenCalls) {
                   if (meta.path === p) seenCalls.delete(kSig)
+                }
+              } else if (call.name === 'novel_write') {
+                const act = String((call.args as Record<string, unknown> | undefined)?.action ?? '')
+                if (act === 'chapter_write' || act === 'chapter_commit') {
+                  touched.add(`novel:${act}`)
                 }
               }
             }

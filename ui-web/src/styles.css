@@ -7782,3 +7782,371 @@ pre,
   border-color: rgba(37, 99, 235, 0.45);
   color: #1e40af;
 }
+
+/* ---------- 长篇网文工程看板 ---------- */
+.settings.novel-modal {
+  width: min(1080px, 94vw);
+  max-height: 90vh;
+}
+
+.novel-primary-btn {
+  padding: 4px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #fff;
+  background: #2563eb;
+  border: 1px solid #3b82f6;
+  transition: background 0.15s;
+}
+
+.novel-primary-btn:hover {
+  background: #1d4ed8;
+}
+
+.novel-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(240, 184, 96, 0.1);
+  border: 1px solid rgba(240, 184, 96, 0.3);
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.novel-empty-card {
+  padding: 32px 24px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.novel-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.novel-empty-desc {
+  font-size: 12.5px;
+  color: var(--dim);
+  line-height: 1.6;
+}
+
+.novel-empty-path {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+.novel-hero {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.novel-hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.novel-book-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.novel-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--dim);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border);
+}
+
+.novel-book-sub {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.novel-hero-words {
+  text-align: right;
+}
+
+.novel-words-main {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.novel-words-sub {
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.novel-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.novel-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2563eb, #60a5fa);
+}
+
+.novel-kpi-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.novel-overdue-badge {
+  color: var(--red);
+  font-weight: 500;
+}
+
+.novel-chart-wrap {
+  height: 84px;
+  display: flex;
+  align-items: flex-end;
+}
+
+.novel-split {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  gap: 12px;
+  min-height: 300px;
+  max-height: 420px;
+}
+
+@media (max-width: 760px) {
+  .novel-split {
+    grid-template-columns: 1fr;
+    max-height: none;
+  }
+}
+
+.novel-list-pane {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.novel-ch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  text-align: left;
+  transition: background 0.12s;
+}
+
+.novel-ch-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.novel-ch-row.active {
+  background: rgba(37, 99, 235, 0.18);
+  color: var(--text);
+}
+
+.novel-ch-id {
+  color: var(--faint);
+  font-size: 11px;
+  flex: none;
+}
+
+.novel-ch-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.novel-ch-status {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  flex: none;
+}
+
+.novel-ch-status.committed {
+  color: var(--green);
+  background: rgba(74, 222, 128, 0.12);
+}
+
+.novel-ch-status.reviewed {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.16);
+}
+
+.novel-ch-status.draft {
+  color: var(--amber);
+  background: rgba(240, 184, 96, 0.14);
+}
+
+.novel-ch-status.overdue {
+  color: var(--red);
+  background: rgba(248, 113, 113, 0.16);
+}
+
+.novel-ch-words {
+  font-size: 11px;
+  color: var(--dim);
+  flex: none;
+}
+
+.novel-preview-pane {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  overflow: auto;
+}
+
+.novel-preview-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--text-2);
+}
+
+.novel-note-cell {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.novel-char-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.novel-char-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.novel-char-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.novel-char-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.novel-char-line {
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.novel-feedback {
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  max-height: 180px;
+  overflow: auto;
+}
+
+.novel-feedback.ok {
+  border-color: rgba(74, 222, 128, 0.35);
+  background: rgba(74, 222, 128, 0.08);
+  color: var(--green);
+}
+
+.novel-feedback.warn {
+  border-color: rgba(240, 184, 96, 0.35);
+  background: rgba(240, 184, 96, 0.08);
+  color: var(--amber);
+}
+
+.novel-feedback.err {
+  border-color: rgba(248, 113, 113, 0.35);
+  background: rgba(248, 113, 113, 0.08);
+  color: var(--red);
+}
+
+.novel-feedback-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 1.55;
+  color: inherit;
+}
+
+.skill-field-toggle-row {
+  padding-top: 2px;
+}
+
+.skill-field-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.skill-toggle-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--faint);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+}
+
+.skill-toggle-pill.on {
+  color: var(--green);
+  background: rgba(74, 222, 128, 0.12);
+  border-color: rgba(74, 222, 128, 0.3);
+}

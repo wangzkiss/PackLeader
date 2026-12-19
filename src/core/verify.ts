@@ -13,6 +13,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runShell } from '../tools/shell.ts'
+import { checkAllChapters } from './novel.ts'
 
 export interface Verifier {
   /** 人类可读的命令（界面与日志里显示这个）；没给 command 时也拿它去 shell 跑 */
@@ -24,6 +25,8 @@ export interface Verifier {
    * Windows 上 npm/pnpm/yarn 得写成 npm.cmd（见 detectVerifier 里的注释）。
    */
   command?: string
+  /** 进程内验证器（可选，如 novel check）：不启 shell，直接返回 VerifyResult */
+  run?: (root: string) => Promise<VerifyResult>
 }
 
 /**
@@ -63,6 +66,28 @@ export function detectVerifier(root: string): Verifier | null {
   if (existsSync(join(root, 'go.mod'))) return { label: 'go test ./...', reason: 'go.mod' }
   for (const f of ['pyproject.toml', 'pytest.ini', 'setup.cfg', 'tox.ini']) {
     if (existsSync(join(root, f))) return { label: 'python -m pytest -q', reason: f }
+  }
+  if (existsSync(join(root, 'novel', 'novel.json'))) {
+    return {
+      label: 'novel check',
+      reason: 'novel/novel.json',
+      run: async (r) => {
+        const t0 = Date.now()
+        const { checked, issues } = await checkAllChapters(join(r, 'novel'), { limit: 3 })
+        const errors = issues.filter((i) => i.level === 'error')
+        const output = issues.length
+          ? issues.map((i) => `[${i.level.toUpperCase()}][${i.rule}]${i.chapter ? ` ${i.chapter}` : ''} ${i.message}`).join('\n')
+          : `novel check 通过（已检查最近 ${checked} 章，0 问题）`
+        return {
+          ok: errors.length === 0,
+          label: 'novel check',
+          exitCode: errors.length === 0 ? 0 : 1,
+          ms: Date.now() - t0,
+          output,
+          timedOut: false,
+        }
+      },
+    }
   }
   return null
 }
@@ -124,6 +149,7 @@ export async function runVerifier(
   v: Verifier,
   opts: { root: string; timeoutMs?: number; signal?: AbortSignal },
 ): Promise<VerifyResult> {
+  if (v.run) return v.run(opts.root)
   const r = await runShell(v.command ?? v.label, {
     cwd: opts.root,
     timeoutMs: opts.timeoutMs ?? 180_000,

@@ -25,7 +25,7 @@ import {
 } from './bridge'
 import { loadWebPlugins, saveWebPlugins, type WebPluginItem } from './webPlugins'
 import { initialState, reducer, type QueuedMessage } from './store'
-import type { HostEvent, Mode, ReasoningEffort, SessionItem, UsageRange, UsageReport } from './types'
+import type { HostEvent, Mode, NovelStatusReport, ReasoningEffort, SessionItem, UsageRange, UsageReport } from './types'
 import { TitleBar } from './components/TitleBar'
 import { GeneralSettingsPanel } from './components/GeneralSettingsPanel'
 import { UpdatePanel } from './components/UpdatePanel'
@@ -38,6 +38,7 @@ import { ApprovalCard, QuestionCard } from './components/Cards'
 import { SettingsPanel } from './components/SettingsPanel'
 import { SkillsPanel } from './components/SkillsPanel'
 import { UsagePanel } from './components/UsagePanel'
+import { NovelPanel } from './components/NovelPanel'
 import type { SettingsSave } from './components/SettingsPanel'
 import { SessionDialog } from './components/SessionDialog'
 import { FolderPickerDialog, type DirListing } from './components/FolderPickerDialog'
@@ -113,6 +114,13 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
   const [usageOpen, setUsageOpen] = useState(false)
+  const [novelOpen, setNovelOpen] = useState(false)
+  const [novelEnabled, setNovelEnabled] = useState(false)
+  const [novelReport, setNovelReport] = useState<NovelStatusReport | null>(null)
+  const [novelLoading, setNovelLoading] = useState(false)
+  const [novelPreview, setNovelPreview] = useState<{ chapter: number; content: string; loading: boolean } | null>(null)
+  const [novelFeedback, setNovelFeedback] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null)
+  const [novelBusy, setNovelBusy] = useState(false)
   const [usageReport, setUsageReport] = useState<UsageReport | null>(null)
   const [usageLoading, setUsageLoading] = useState(false)
   const [usageRange, setUsageRange] = useState<UsageRange>('month')
@@ -218,6 +226,62 @@ export default function App() {
       }
       if (e.type === 'git-branches') {
         if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
+        return
+      }
+      if (e.type === 'novel-status') {
+        if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
+        setNovelLoading(false)
+        setNovelEnabled(e.enabled === true)
+        if (e.report && typeof e.report === 'object') {
+          setNovelReport(e.report as NovelStatusReport)
+        }
+        return
+      }
+      if (e.type === 'novel-chapter') {
+        if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
+        setNovelPreview({
+          chapter: Number(e.chapter ?? 0),
+          content: String(e.content ?? e.error ?? ''),
+          loading: false,
+        })
+        return
+      }
+      if (e.type === 'novel-check') {
+        if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
+        setNovelBusy(false)
+        if (typeof e.error === 'string' && e.error) {
+          setNovelFeedback({ kind: 'err', text: `全书检查失败：${e.error}` })
+        } else {
+          const issues = Array.isArray(e.issues)
+            ? (e.issues as Array<{ level: string; rule: string; chapter?: string; message: string }>)
+            : []
+          const checked = Number(e.checked ?? 0)
+          if (!issues.length) {
+            setNovelFeedback({ kind: 'ok', text: `全书检查完成（共扫描 ${checked} 章）：0 问题。` })
+          } else {
+            const hasErr = issues.some((i) => i.level === 'error')
+            const text =
+              `全书检查完成（共扫描 ${checked} 章，发现 ${issues.length} 条）：\n` +
+              issues
+                .slice(0, 30)
+                .map((i) => `[${i.level.toUpperCase()}][${i.rule}]${i.chapter ? ` ${i.chapter}` : ''} ${i.message}`)
+                .join('\n')
+            setNovelFeedback({ kind: hasErr ? 'err' : 'warn', text })
+          }
+        }
+        return
+      }
+      if (e.type === 'novel-export') {
+        if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
+        setNovelBusy(false)
+        if (typeof e.error === 'string' && e.error) {
+          setNovelFeedback({ kind: 'err', text: `导出失败：${e.error}` })
+        } else {
+          setNovelFeedback({
+            kind: 'ok',
+            text: `已导出全书（${Number(e.chapters ?? 0)} 章 / ${Number(e.words ?? 0).toLocaleString()} 字）→ ${String(e.path ?? '')}`,
+          })
+        }
         return
       }
       dispatch({ type: 'event', e })
@@ -672,6 +736,10 @@ export default function App() {
           newChat()
           return
         }
+        if (head === '/chapter') {
+          void sendCmd({ cmd: 'novel-next' })
+          return
+        }
         if (head === '/mode') {
           if (arg === 'read-only' || arg === 'guarded' || arg === 'full') {
             void sendCmd({ cmd: 'mode', mode: arg })
@@ -995,6 +1063,11 @@ export default function App() {
             range: usageRange,
             ...(usageRange === 'month' && usageMonth ? { month: usageMonth } : {}),
           })
+        }}
+        onNovel={() => {
+          setNovelOpen(true)
+          setNovelLoading(true)
+          void sendCmd({ cmd: 'novel-status', requestId: ++reqRef.current })
         }}
         webPlugins={webPlugins}
         webPluginOpenIds={webPluginOpenIds}
@@ -1348,6 +1421,38 @@ export default function App() {
           }}
           onOpenSession={pickSession}
           onClose={() => setUsageOpen(false)}
+        />
+      )}
+      {novelOpen && (
+        <NovelPanel
+          enabled={novelEnabled}
+          report={novelReport}
+          loading={novelLoading}
+          chapterPreview={novelPreview}
+          actionFeedback={novelFeedback}
+          actionBusy={novelBusy}
+          onRefresh={() => {
+            setNovelLoading(true)
+            setNovelFeedback(null)
+            void sendCmd({ cmd: 'novel-status', requestId: ++reqRef.current })
+          }}
+          onReadChapter={(chapter) => {
+            setNovelPreview({ chapter, content: '', loading: true })
+            void sendCmd({ cmd: 'novel-chapter', chapter, requestId: ++reqRef.current })
+          }}
+          onWriteNext={() => void sendCmd({ cmd: 'novel-next' })}
+          onCheckAll={() => {
+            setNovelBusy(true)
+            setNovelFeedback(null)
+            void sendCmd({ cmd: 'novel-check', requestId: ++reqRef.current })
+          }}
+          onExport={(format) => {
+            setNovelBusy(true)
+            setNovelFeedback(null)
+            void sendCmd({ cmd: 'novel-export', format, requestId: ++reqRef.current })
+          }}
+          onOpenSkills={() => setSkillsOpen(true)}
+          onClose={() => setNovelOpen(false)}
         />
       )}
       {folderOpen && (

@@ -209,6 +209,8 @@ export interface JobItem {
 export interface SkillField {
   key: string
   label: string
+  type?: 'text' | 'number' | 'toggle' | 'select'
+  options?: Array<{ value: string; label: string }>
   secret?: boolean
   placeholder?: string
   defaultValue?: string
@@ -377,6 +379,68 @@ export interface UsageReport {
   byModel: UsageModelRow[]
   recent: UsageRecentRow[]
   generatedAt: number
+}
+
+export interface NovelChapterBrief {
+  id: string
+  num: number
+  volume: string
+  title: string
+  status: 'draft' | 'reviewed' | 'committed'
+  words: number
+  storyTime: string
+  relPath: string
+}
+
+export interface NovelThreadItem {
+  id: string
+  title: string
+  kind: string
+  openedAt: string
+  plannedCloseAt?: string
+  status: 'open' | 'advanced' | 'closed'
+  closedAt?: string
+  notes: string[]
+}
+
+export interface NovelCharacterItem {
+  id: string
+  name: string
+  aliases: string[]
+  faction?: string
+  importance?: 'main' | 'supporting' | 'minor'
+  state: {
+    status?: string
+    realm?: string
+    location?: string
+    items?: string[]
+    lastChapter?: string
+  }
+}
+
+export interface NovelStatusReport {
+  exists: boolean
+  novelDir: string
+  meta: {
+    title: string
+    genre: string[]
+    pov: string
+    targetWords: number
+    chapterWords: { min: number; target: number; max: number }
+    currentVolume: string
+    currentChapter: number
+    taboo: string[]
+    audience: string
+    updatedAt: number
+  } | null
+  totalWords: number
+  chapterCount: number
+  committedCount: number
+  chapters: NovelChapterBrief[]
+  threads: NovelThreadItem[]
+  openThreads: number
+  overdueThreads: NovelThreadItem[]
+  characters: NovelCharacterItem[]
 }
 
 export type UpdateMode = 'auto' | 'notify' | 'manual'

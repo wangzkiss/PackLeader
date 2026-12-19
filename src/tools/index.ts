@@ -16,6 +16,7 @@ import { createSubagentTool, type SubagentRunner } from './subagent.ts'
 import { createTodoTools } from './todo.ts'
 import { createAskTools } from './ask.ts'
 import { createSkillTools } from './skills.ts'
+import { createNovelTools } from './novel.ts'
 import { ToolRegistry } from '../core/tools.ts'
 import type { SkillState } from '../core/skills.ts'
 import type { McpManager } from '../core/mcp.ts'
@@ -53,6 +54,7 @@ export function createDefaultTools(opts: {
   // 技能插件：注册但按配置启停（未启用时调用返回「去设置里打开」的提示，不占模型注意力）
   if (opts.dataDir && opts.skills) {
     for (const t of createSkillTools({ dataDir: opts.dataDir, states: opts.skills })) registry.register(t)
+    for (const t of createNovelTools({ root: opts.root, states: opts.skills })) registry.register(t)
   }
   // 外部 MCP 工具：来自已连接的 MCP 服务
   if (opts.mcp) {

@@ -1,0 +1,52 @@
+# 长篇网文写作（novel）
+
+面向几十万到几百万字长篇网文的工程化写作插件。核心原则：**文件是唯一真相，对话只是工作台**。
+
+## 工程目录
+
+默认位于工作目录 `novel/` 下（可在插件设置修改子目录名）：
+
+- `novel.json`：书名、类型、人称、目标字数、每章字数区间、禁忌、当前进度
+- `bible/`：`world.md`（世界观）、`power-system.md`（力量体系/境界顺序）、`factions.md`（势力）、`glossary.md`（专有名词与常见错写）、`rules.md`（硬设定）
+- `characters/`：`_index.json`（人物别名表）与各人物卡 `<id>.md`
+- `outline/`：`master.md`（总纲）、`volumes/v01.md`（卷纲）、`chapters/c0001.plan.md`（章纲）
+- `chapters/v01/c0001.md`：章节正文（带 frontmatter）
+- `memory/`：章摘要 `summaries/c0001.json`、人物动态状态 `state.json`、伏笔台账 `threads.json`、时间线 `timeline.json`
+- `style/guide.md`：文风指南、禁用词与样章参考
+
+## 工具分工
+
+### 只读查询：`novel`
+
+| action | 说明 |
+| --- | --- |
+| `status` | 工程概览：书名、进度、字数、当前卷/章、未收伏笔数与到期伏笔 |
+| `bible` | 读取或搜索世界观设定（`topic` / `keyword`） |
+| `character` | 读取人物列表或单个人物卡 + 当前动态状态（支持中文名或别名） |
+| `outline` | 读取总纲（`scope=master`）、卷纲（`scope=volume`）或章纲（`scope=chapter`） |
+| `context_pack` | **核心**：按预算为第 N 章组装分层上下文包（L0 约束 → L1 规划 → L2 近期 → L3 人物状态 → L4 相关伏笔 → L5 检索 → L6 卷摘要） |
+| `chapter_read` | 读取指定章节正文（支持 `offset` / `limit`） |
+| `threads` | 查询伏笔台账（可按 `status` / `volume` 过滤） |
+| `search` | 全书关键词/正则检索，返回 `章节:行号: 片段` |
+| `check` | 确定性规则一致性检查（字数、专有名词错写、死人复活、境界倒退、禁忌词、复读、伏笔引用） |
+| `stats` | 全书字数统计、各卷进度与人物出场频次 |
+
+### 写入操作：`novel_write`
+
+| action | 说明 |
+| --- | --- |
+| `init` | 在工作目录初始化小说工程骨架 |
+| `bible_update` | 更新设定文档（修改 `rules.md` 硬设定需逐条确认） |
+| `character_update` | 新建或更新人物卡，并同步 `_index.json` 别名表 |
+| `outline_update` | 写总纲、卷纲或章纲 |
+| `chapter_write` | 写入章节草稿，自动统计字数并跑规则检查 |
+| `chapter_commit` | 提交章节：写入摘要、更新 `state.json` / `threads.json` / `timeline.json`、推进章节进度、更新实体索引 |
+| `export` | 导出合并的 Markdown / TXT 全书文件 |
+| `reindex` | 重建 `.index/entities.json` 实体倒排索引 |
+
+## 写作纪律
+
+1. **先装包再动笔**：写任何一章前，必须先调用 `novel(action=status)` 与 `novel(action=context_pack, chapter=N)`，严禁凭对话记忆编造设定或人物状态。
+2. **一章一提交**：正文写完先 `novel_write(action=chapter_write)`，按规则检查结果修正；若开启自动审校，派 `subagent` 审校人设/节奏/钩子；最后再 `novel_write(action=chapter_commit)` 落盘结构化记忆。
+3. **重大变更先问作者**：总纲、卷纲、硬设定（`rules.md`）、核心人物生死、覆盖已提交章节，先用 `ask` 或审批卡征得作者同意。
+4. **保持原创**：不得复制他人作品；风格参考仅来自用户自己放入 `style/samples/` 的样章。

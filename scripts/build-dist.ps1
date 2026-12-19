@@ -142,8 +142,34 @@ try {
   foreach ($blob in $iconBlobs) { $bw.Write([byte[]]$blob) }
   $bw.Flush(); $bw.Dispose()
   $icoBytes = $icoStream.ToArray()
-  [System.IO.File]::WriteAllBytes($icon, $icoBytes)
-  [System.IO.File]::WriteAllBytes($uiIcon, $icoBytes)
+  function Write-BytesSafe([string]$TargetPath, [byte[]]$Bytes) {
+    if (Test-Path $TargetPath) {
+      try {
+        $existing = [System.IO.File]::ReadAllBytes($TargetPath)
+        if ($existing.Length -eq $Bytes.Length) {
+          $same = $true
+          for ($k = 0; $k -lt $Bytes.Length; $k++) {
+            if ($existing[$k] -ne $Bytes[$k]) { $same = $false; break }
+          }
+          if ($same) { return }
+        }
+      } catch { }
+    }
+    $tmp = "$TargetPath.tmp.$PID"
+    [System.IO.File]::WriteAllBytes($tmp, $Bytes)
+    try {
+      Move-Item -Path $tmp -Destination $TargetPath -Force
+    } catch {
+      Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+      if (Test-Path $TargetPath) {
+        Write-Warning "图标文件被占用，沿用已有文件：$TargetPath ($($_.Exception.Message))"
+      } else {
+        throw
+      }
+    }
+  }
+  Write-BytesSafe $icon $icoBytes
+  Write-BytesSafe $uiIcon $icoBytes
   $icoStream.Dispose()
   if ($logoSrcImg) { $logoSrcImg.Dispose() }
 

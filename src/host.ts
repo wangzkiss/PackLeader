@@ -45,6 +45,7 @@ import type { PerfMode, Provider, ReasoningEffort } from './core/settings.ts'
 import { PerfLog, resolveLogsDir, shouldEmitResSample, type ResThrottleState } from './core/perf.ts'
 import { registerSecret } from './core/redact.ts'
 import { formatSkillsContext, importKbFiles, publicSkills, registerSkillSecrets, removeKbDoc, type SkillState } from './core/skills.ts'
+import { checkAllChapters, exportNovel, getNovelStatus, readChapter, resolveNovelDir } from './core/novel.ts'
 import {
   McpManager,
   cleanMcpServers,
@@ -270,7 +271,7 @@ async function main(): Promise<void> {
     send({ type: 'notice', text: line })
   }
   /** subagent：只读临时子会话跑一轮，只回结论，跑完清理后台作业与临时会话目录 */
-  const runSubagent: import('./tools/subagent.ts').SubagentRunner = async ({ prompt, label, maxSteps, signal, sessionId }) => {
+  const runSubagent: import('./tools/subagent.ts').SubagentRunner = async ({ prompt, label, maxSteps, signal, sessionId, model }) => {
     const t0 = Date.now()
     let sub: Session | null = null
     try {
@@ -279,10 +280,11 @@ async function main(): Promise<void> {
       // sessionLlmConfig 只能按模型名去猜供应商，猜错就是整轮 400（2026-12-16 四个子代理 4/4 秒失败）。
       const parent = sessionId && sessionId !== session.id ? await Session.open(opts.dataDir, sessionId).catch(() => session) : session
       const parentEff = sessionLlmConfig(parent)
-      sub = await Session.create(opts.dataDir, { ...meta(), model: parentEff.model, baseURL: parentEff.baseURL })
+      const wantModel = (model && model.trim()) || parentEff.model
+      sub = await Session.create(opts.dataDir, { ...meta(), model: wantModel, baseURL: parentEff.baseURL })
       sub.meta = await Session.setMeta(opts.dataDir, sub.id, {
         providerId: parentEff.providerId,
-        model: parentEff.model,
+        model: wantModel,
         reasoning: parentEff.reasoning,
       })
       const subRoot = rootOf(sub)
@@ -830,7 +832,7 @@ async function main(): Promise<void> {
   }
 
   /** 已启用技能的使用要点进 runtimeContext（声明式定义见 core/skills.ts） */
-  const skillsContext = (): string => formatSkillsContext(skillStates)
+  const skillsContext = (rootDir: string): string => formatSkillsContext(skillStates, { root: rootDir })
 
   const asker = new HostAsker(send)
 
@@ -937,7 +939,7 @@ async function main(): Promise<void> {
       verify: opts.noVerify ? null : opts.verify === '' ? undefined : { label: opts.verify },
       systemPrompt: MEMORY_RULE_PROMPT,
       runtimeContext: async () =>
-        [formatMemoryContext(await curMemory.all()), skillsContext(), mcpManager.describeForContext()].filter(Boolean).join('\n\n'),
+        [formatMemoryContext(await curMemory.all()), skillsContext(sessRoot), mcpManager.describeForContext()].filter(Boolean).join('\n\n'),
       ask: (req) => asker.ask(req, sid),
       signal: overrides?.signal,
       // 关掉看图时，截图只给路径、不读 base64
@@ -2202,6 +2204,96 @@ async function main(): Promise<void> {
             .catch(() => {})
         }
         send({ type: 'cwd', cwd: dir })
+        break
+      }
+      case 'novel-status': {
+        const reqId = cmd.requestId ?? null
+        try {
+          const subDir = skillStates?.novel?.config?.dir || 'novel'
+          const novelDir = resolveNovelDir(opts.root, subDir)
+          const report = await getNovelStatus(novelDir)
+          send({
+            type: 'novel-status',
+            requestId: reqId,
+            enabled: skillStates?.novel?.enabled === true,
+            report,
+          })
+        } catch (e) {
+          send({
+            type: 'novel-status',
+            requestId: reqId,
+            enabled: skillStates?.novel?.enabled === true,
+            error: (e as Error).message,
+          })
+        }
+        break
+      }
+      case 'novel-chapter': {
+        const reqId = cmd.requestId ?? null
+        const ch = Number(cmd.chapter ?? 0)
+        try {
+          const subDir = skillStates?.novel?.config?.dir || 'novel'
+          const novelDir = resolveNovelDir(opts.root, subDir)
+          const content = ch > 0 ? await readChapter(novelDir, ch) : '缺少章节号'
+          send({ type: 'novel-chapter', requestId: reqId, chapter: ch, content })
+        } catch (e) {
+          send({ type: 'novel-chapter', requestId: reqId, chapter: ch, content: '', error: (e as Error).message })
+        }
+        break
+      }
+      case 'novel-next': {
+        try {
+          const subDir = skillStates?.novel?.config?.dir || 'novel'
+          const novelDir = resolveNovelDir(opts.root, subDir)
+          const rep = await getNovelStatus(novelDir)
+          if (!rep.exists || !rep.meta) {
+            send({ type: 'error', message: '当前工作目录尚未初始化小说工程' })
+            break
+          }
+          const nextChapter = (rep.meta.currentChapter ?? 0) + 1
+          const group = rep.meta.title.trim().slice(0, 32)
+          session = await Session.create(opts.dataDir, meta())
+          if (group) {
+            await Session.setMeta(opts.dataDir, session.id, { group, cwd: opts.root })
+            session.meta.group = group
+            session.meta.cwd = opts.root
+          }
+          attachReadModel(session)
+          agent = await buildAgent()
+          send(state())
+          const items = await Session.list(opts.dataDir)
+          readModel?.syncMeta(items)
+          send({ type: 'sessions', items })
+          const prompt = `请按 novel 工程续写《${rep.meta.title}》第 ${nextChapter} 章：先调 novel(action=status) 与 novel(action=context_pack, chapter=${nextChapter})，确认章纲后写正文并完成检查与提交。`
+          startTurn(session, prompt, [])
+        } catch (e) {
+          send({ type: 'error', message: `启动下一章失败：${(e as Error).message}` })
+        }
+        break
+      }
+      case 'novel-check': {
+        const reqId = cmd.requestId ?? null
+        try {
+          const subDir = skillStates?.novel?.config?.dir || 'novel'
+          const novelDir = resolveNovelDir(opts.root, subDir)
+          const res = await checkAllChapters(novelDir)
+          send({ type: 'novel-check', requestId: reqId, checked: res.checked, issues: res.issues })
+        } catch (e) {
+          send({ type: 'novel-check', requestId: reqId, checked: 0, issues: [], error: (e as Error).message })
+        }
+        break
+      }
+      case 'novel-export': {
+        const reqId = cmd.requestId ?? null
+        const fmt = cmd.format === 'txt' ? 'txt' : 'md'
+        try {
+          const subDir = skillStates?.novel?.config?.dir || 'novel'
+          const novelDir = resolveNovelDir(opts.root, subDir)
+          const res = await exportNovel(novelDir, fmt)
+          send({ type: 'novel-export', requestId: reqId, ...res, format: fmt })
+        } catch (e) {
+          send({ type: 'novel-export', requestId: reqId, error: (e as Error).message })
+        }
         break
       }
       case 'new-session': {

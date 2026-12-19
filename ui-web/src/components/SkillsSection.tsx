@@ -154,27 +154,64 @@ export function SkillsSection({ skills, onLoad, onSave, onRegisterSave, onImport
             )}
 
             <div className="skill-fields">
-              {s.fields.map((f) => (
-                <div key={f.key} className="skill-field">
-                  <div className="skill-field-label">
-                    {f.label}
-                    {f.secret && s.secrets[f.key]?.set && (
-                      <span className="skill-secret-set mono">已设置（{s.secrets[f.key].masked}）</span>
-                    )}
+              {s.fields.map((f) => {
+                if (f.type === 'toggle') {
+                  const raw = d.config[f.key] ?? f.defaultValue ?? 'off'
+                  const on = raw !== 'off' && raw !== 'false' && raw !== '0' && raw !== ''
+                  return (
+                    <div key={f.key} className="skill-field skill-field-toggle-row">
+                      <label className="skill-field-toggle">
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          onChange={(e) => setField(s.id, f.key, e.target.checked ? 'on' : 'off')}
+                        />
+                        <span className="skill-field-label">{f.label}</span>
+                        <span className={`skill-toggle-pill${on ? ' on' : ''}`}>{on ? '已开启' : '已关闭'}</span>
+                      </label>
+                    </div>
+                  )
+                }
+                if (f.type === 'select' && f.options?.length) {
+                  return (
+                    <div key={f.key} className="skill-field">
+                      <div className="skill-field-label">{f.label}</div>
+                      <select
+                        className="settings-input mono"
+                        value={d.config[f.key] || f.defaultValue || f.options[0]!.value}
+                        onChange={(e) => setField(s.id, f.key, e.target.value)}
+                      >
+                        {f.options.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )
+                }
+                return (
+                  <div key={f.key} className="skill-field">
+                    <div className="skill-field-label">
+                      {f.label}
+                      {f.secret && s.secrets[f.key]?.set && (
+                        <span className="skill-secret-set mono">已设置（{s.secrets[f.key].masked}）</span>
+                      )}
+                    </div>
+                    <input
+                      className="settings-input mono"
+                      type={f.secret ? 'password' : f.type === 'number' ? 'number' : 'text'}
+                      value={d.config[f.key] ?? ''}
+                      placeholder={
+                        f.secret && s.secrets[f.key]?.set
+                          ? '留空 = 保持不变'
+                          : f.placeholder || (f.defaultValue ? `留空 = ${f.defaultValue}` : '')
+                      }
+                      onChange={(e) => setField(s.id, f.key, e.target.value)}
+                    />
                   </div>
-                  <input
-                    className="settings-input mono"
-                    type={f.secret ? 'password' : 'text'}
-                    value={d.config[f.key] ?? ''}
-                    placeholder={
-                      f.secret && s.secrets[f.key]?.set
-                        ? '留空 = 保持不变'
-                        : f.placeholder || (f.defaultValue ? `留空 = ${f.defaultValue}` : '')
-                    }
-                    onChange={(e) => setField(s.id, f.key, e.target.value)}
-                  />
-                </div>
-              ))}
+                )
+              })}
             </div>
           </div>
         )

@@ -16,6 +16,8 @@ export interface SubagentRequest {
   signal?: AbortSignal
   /** 发起调用的会话 id：子代理要沿用这个会话的供应商/模型，多会话并发下不能靠「当前会话」猜 */
   sessionId?: string
+  /** 可选：覆盖子代理使用的模型名（如轻量审校/检索任务指定 flash 模型），留空沿用父会话模型 */
+  model?: string
 }
 
 export interface SubagentResult {
@@ -49,6 +51,7 @@ export function createSubagentTool(run: SubagentRunner): Tool {
         prompt: { type: 'string', description: '自包含的任务说明（目标、范围、要回答的问题、期望的输出格式）' },
         label: { type: 'string', description: '一句话任务名（可选，便于结果里辨认）' },
         max_steps: { type: 'integer', description: '子代理最多走多少步，默认 12（上限 40）' },
+        model: { type: 'string', description: '可选：指定子代理使用的模型名（如审校/检索指定轻量模型），留空沿用当前会话模型' },
       },
       required: ['prompt'],
     },
@@ -62,9 +65,10 @@ export function createSubagentTool(run: SubagentRunner): Tool {
       }
       const label = typeof args.label === 'string' && args.label.trim() ? args.label.trim() : '子任务'
       const maxSteps = Math.max(1, Math.min(40, Number(args.max_steps) || 12))
+      const model = typeof args.model === 'string' && args.model.trim() ? args.model.trim() : undefined
       return depthStore.run(curDepth + 1, async () => {
         try {
-          const r = await run({ prompt, label, maxSteps, signal: ctx.signal, sessionId: ctx.sessionId })
+          const r = await run({ prompt, label, maxSteps, signal: ctx.signal, sessionId: ctx.sessionId, model })
           const head = `[subagent ${label}] ${r.ok ? '完成' : '失败'}${r.steps != null ? ` ${r.steps} 步` : ''}${r.ms != null ? ` ${(r.ms / 1000).toFixed(1)}s` : ''}`
           const body = (r.text || '').trim() || (r.error ? `[错误] ${r.error}` : '（子代理没有给出结论）')
           return { content: `${head}\n\n${body}`, exitCode: r.ok ? 0 : 1 }

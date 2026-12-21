@@ -345,13 +345,17 @@ export function NovelPanel({
       /* ignore */
     }
     if (ttsAudioRef.current) {
+      const a = ttsAudioRef.current
+      ttsAudioRef.current = null
       try {
-        ttsAudioRef.current.pause()
-        ttsAudioRef.current.src = ''
+        a.onended = null
+        a.onerror = null
+        a.pause()
+        a.removeAttribute('src')
+        a.load()
       } catch {
         /* ignore */
       }
-      ttsAudioRef.current = null
     }
     setTtsState('idle')
     setTtsParaIdx(-1)
@@ -497,10 +501,19 @@ export function NovelPanel({
         }
         audio.onerror = () => {
           if (ttsAudioRef.current === audio) ttsAudioRef.current = null
-          reject(new Error('音频播放失败'))
+          if (ttsRunIdRef.current !== runId) {
+            resolve()
+            return
+          }
+          const code = audio.error?.code
+          reject(new Error(code ? `音频播放失败（code=${code}）` : '音频播放失败'))
         }
         void audio.play().catch((e) => {
           if (ttsAudioRef.current === audio) ttsAudioRef.current = null
+          if (ttsRunIdRef.current !== runId) {
+            resolve()
+            return
+          }
           reject(e instanceof Error ? e : new Error(String(e)))
         })
       }),
@@ -577,6 +590,7 @@ export function NovelPanel({
               await playAudioEl(audio, runId)
               continue
             } catch (err) {
+              if (ttsRunIdRef.current !== runId) return
               prefetchMap.clear()
               const reason = err instanceof Error && err.message ? `：${err.message}` : ''
               const fb = pickOfflineFallbackVoice(voices)

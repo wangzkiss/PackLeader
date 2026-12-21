@@ -8361,6 +8361,94 @@ pre,
   text-indent: 2em;
   text-align: justify;
   word-break: break-word;
+  border-radius: 6px;
+  transition: background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.novel-book-p.clickable {
+  cursor: pointer;
+}
+
+.novel-book-p.clickable:hover {
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.novel-book-p.speaking {
+  background: rgba(59, 130, 246, 0.14);
+  box-shadow: -3px 0 0 #3b82f6;
+  padding: 4px 8px;
+  margin-left: -8px;
+  margin-right: -8px;
+}
+
+.novel-reader-pane.paper-sepia .novel-book-p.speaking {
+  background: rgba(180, 130, 40, 0.16);
+  box-shadow: -3px 0 0 #b47d28;
+}
+
+.novel-tts-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 7px 12px;
+  background: var(--reader-bar-bg);
+  border-bottom: 1px solid var(--reader-border);
+  font-size: 0.8462rem;
+}
+
+.novel-tts-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.novel-tts-play {
+  padding: 4px 11px;
+  border-radius: 6px;
+  font-size: 0.8462rem;
+  font-weight: 500;
+  color: #fff;
+  background: #2563eb;
+  border: 1px solid #3b82f6;
+  transition: background 0.14s;
+}
+
+.novel-tts-play:hover {
+  background: #1d4ed8;
+}
+
+.novel-tts-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--reader-muted);
+}
+
+.novel-tts-label {
+  font-size: 0.8077rem;
+  white-space: nowrap;
+}
+
+.novel-tts-select {
+  max-width: 220px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--reader-border);
+  background: var(--reader-bg);
+  color: var(--reader-fg);
+  font-size: 0.8462rem;
+  outline: none;
+}
+
+.novel-tts-select.compact {
+  max-width: 78px;
+}
+
+.novel-tts-notice {
+  font-size: 0.8077rem;
+  color: var(--amber);
 }
 
 .novel-book-h2 {

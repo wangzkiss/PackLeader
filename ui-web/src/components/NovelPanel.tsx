@@ -1,5 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { NovelChapterBrief, NovelStatusReport } from '../types'
+import {
+  listReaderVoices,
+  pickDefaultVoice,
+  pickOfflineFallbackVoice,
+  requestBackendTts,
+  splitParagraphForTts,
+  type ReaderVoice,
+} from '../tts'
 
 interface Props {
   enabled: boolean
@@ -30,10 +38,38 @@ const GENRE_STYLE_LABEL: Record<string, string> = {
 }
 
 const READER_FONT_SIZES = [14, 15, 16, 18, 20, 22] as const
+const TTS_RATES = [0.8, 1.0, 1.2, 1.4, 1.6, 1.8] as const
 const PAPER_LABELS: Record<ReaderPaper, string> = {
   dark: '深曜',
   sepia: '暖纸',
   light: '柔白',
+}
+
+function loadTtsRate(): number {
+  try {
+    const n = Number(localStorage.getItem('pl.novel.ttsRate'))
+    if (TTS_RATES.includes(n as (typeof TTS_RATES)[number])) return n
+  } catch {
+    /* ignore */
+  }
+  return 1.0
+}
+
+function loadTtsVoiceId(): string {
+  try {
+    return localStorage.getItem('pl.novel.ttsVoice') || ''
+  } catch {
+    return ''
+  }
+}
+
+function loadTtsAutoNext(): boolean {
+  try {
+    const raw = localStorage.getItem('pl.novel.ttsAutoNext')
+    return raw === null ? true : raw === '1'
+  } catch {
+    return true
+  }
 }
 
 function loadReaderFont(): number {
@@ -79,8 +115,9 @@ interface ParsedChapter {
 /** 解析 readChapter 返回的带行号与 frontmatter 文本，还原为干净的小说阅读段落 */
 function parseReadableChapter(raw: string, fallback?: NovelChapterBrief | null): ParsedChapter {
   let lines = raw.split(/\r?\n/)
-  // 去掉首行 === v01/c0002.md（第 1-339 行）===
-  if (lines.length && /^===\s+.+\s+===$/.test(lines[0]!.trim())) {
+  // 去掉首行 === v01/c0002.md（第 1-339 行）===（兼容 === 前后有无空格）
+  while (lines.length && !lines[0]!.trim()) lines.shift()
+  if (lines.length && /^===\s*.+?\s*===$/.test(lines[0]!.trim())) {
     lines = lines.slice(1)
   }
   // 去掉末尾续读提示
@@ -89,7 +126,7 @@ function parseReadableChapter(raw: string, fallback?: NovelChapterBrief | null):
   }
   // 去掉每行开头的 "12| " 行号前缀
   const stripped = lines.map((l) => l.replace(/^\d+\|\s?/, ''))
-  const joined = stripped.join('\n')
+  const joined = stripped.join('\n').trimStart()
 
   const fm: Record<string, string> = {}
   let body = joined
@@ -162,7 +199,63 @@ export function NovelPanel({
   const [readerPaper, setReaderPaper] = useState<ReaderPaper>(loadReaderPaper)
   const readerScrollRef = useRef<HTMLDivElement>(null)
 
+  // ---------- 语音朗读（TTS）状态 ----------
+  const [ttsOpen, setTtsOpen] = useState(false)
+  const [ttsState, setTtsState] = useState<'idle' | 'playing' | 'paused' | 'loading'>('idle')
+  const [ttsParaIdx, setTtsParaIdx] = useState<number>(-1)
+  const [ttsNotice, setTtsNotice] = useState('')
+  const [voices, setVoices] = useState<ReaderVoice[]>(() => listReaderVoices())
+  const [voiceId, setVoiceId] = useState<string>(loadTtsVoiceId)
+  const [ttsRate, setTtsRate] = useState<number>(loadTtsRate)
+  const [ttsAutoNext, setTtsAutoNext] = useState<boolean>(loadTtsAutoNext)
+  const ttsRunIdRef = useRef(0)
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null)
+  const autoStartNextRef = useRef(false)
+  const paraRefs = useRef<Map<number, HTMLElement>>(new Map())
+
   const chapters = report?.chapters ?? []
+
+  // 监听 WebView2 异步加载微软神经语音列表
+  useEffect(() => {
+    const refreshVoices = () => {
+      const list = listReaderVoices()
+      setVoices(list)
+      setVoiceId((cur) => {
+        const picked = pickDefaultVoice(list, cur)
+        return picked ? picked.id : cur
+      })
+    }
+    refreshVoices()
+    const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
+    if (synth) {
+      synth.addEventListener?.('voiceschanged', refreshVoices)
+      return () => synth.removeEventListener?.('voiceschanged', refreshVoices)
+    }
+  }, [])
+
+  const stopTts = useCallback(() => {
+    ttsRunIdRef.current++
+    autoStartNextRef.current = false
+    try {
+      window.speechSynthesis?.cancel()
+    } catch {
+      /* ignore */
+    }
+    if (ttsAudioRef.current) {
+      try {
+        ttsAudioRef.current.pause()
+        ttsAudioRef.current.src = ''
+      } catch {
+        /* ignore */
+      }
+      ttsAudioRef.current = null
+    }
+    setTtsState('idle')
+    setTtsParaIdx(-1)
+  }, [])
+
+  // 卸载/关窗时务必停止朗读
+  useEffect(() => stopTts, [stopTts])
 
   // 打开看板且有章节时默认自动加载最新一章，避免右侧阅读区一片空白
   useEffect(() => {
@@ -178,10 +271,14 @@ export function NovelPanel({
     if (readerScrollRef.current) readerScrollRef.current.scrollTop = 0
   }, [selectedChapter?.id, chapterPreview?.chapter])
 
-  const selectChapter = (c: NovelChapterBrief) => {
-    setSelectedChapter(c)
-    onReadChapter(c.num)
-  }
+  const selectChapter = useCallback(
+    (c: NovelChapterBrief, keepAutoPlay = false) => {
+      if (!keepAutoPlay) stopTts()
+      setSelectedChapter(c)
+      onReadChapter(c.num)
+    },
+    [onReadChapter, stopTts],
+  )
 
   const selectedIdx = useMemo(
     () => (selectedChapter ? chapters.findIndex((c) => c.id === selectedChapter.id) : -1),
@@ -244,6 +341,220 @@ export function NovelPanel({
     if (!chapterPreview?.content) return null
     return parseReadableChapter(chapterPreview.content, selectedChapter)
   }, [chapterPreview?.content, selectedChapter])
+
+  const activeVoice = useMemo(() => pickDefaultVoice(voices, voiceId), [voices, voiceId])
+
+  /** 用本机 speechSynthesis 朗读一段子句 */
+  const speakViaNative = useCallback(
+    (text: string, voice: SpeechSynthesisVoice | undefined, rate: number, runId: number): Promise<void> =>
+      new Promise((resolve, reject) => {
+        const synth = window.speechSynthesis
+        if (!synth) {
+          reject(new Error('当前环境不支持语音合成'))
+          return
+        }
+        const u = new SpeechSynthesisUtterance(text)
+        if (voice) {
+          u.voice = voice
+          u.lang = voice.lang
+        } else {
+          u.lang = 'zh-CN'
+        }
+        u.rate = rate
+        u.onend = () => resolve()
+        u.onerror = (ev) => {
+          if (ttsRunIdRef.current !== runId || ev.error === 'canceled' || ev.error === 'interrupted') {
+            resolve()
+          } else {
+            reject(new Error(ev.error || '语音合成失败'))
+          }
+        }
+        synth.speak(u)
+      }),
+    [],
+  )
+
+  /** 用 Audio 元素播放后端返回的 MP3 dataUrl */
+  const playDataUrl = useCallback(
+    (dataUrl: string, runId: number): Promise<void> =>
+      new Promise((resolve, reject) => {
+        if (ttsRunIdRef.current !== runId) {
+          resolve()
+          return
+        }
+        const audio = new Audio(dataUrl)
+        ttsAudioRef.current = audio
+        audio.onended = () => {
+          if (ttsAudioRef.current === audio) ttsAudioRef.current = null
+          resolve()
+        }
+        audio.onerror = () => {
+          if (ttsAudioRef.current === audio) ttsAudioRef.current = null
+          reject(new Error('音频播放失败'))
+        }
+        void audio.play().catch((e) => {
+          if (ttsAudioRef.current === audio) ttsAudioRef.current = null
+          reject(e instanceof Error ? e : new Error(String(e)))
+        })
+      }),
+    [],
+  )
+
+  /** 从指定段落索引开始朗读当前章 */
+  const startTtsFrom = useCallback(
+    (startIdx = 0) => {
+      if (!parsed || !parsed.paragraphs.length) return
+      stopTts()
+      const runId = ++ttsRunIdRef.current
+      setTtsOpen(true)
+      setTtsNotice('')
+      setTtsState('playing')
+
+      const run = async () => {
+        let curVoice = activeVoice
+        let didFallback = false
+        for (let i = Math.max(0, startIdx); i < parsed.paragraphs.length; i++) {
+          if (ttsRunIdRef.current !== runId) return
+          const item = parsed.paragraphs[i]!
+          if (item.kind === 'hr' || !item.text.trim()) continue
+
+          setTtsParaIdx(i)
+          const el = paraRefs.current.get(i)
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+
+          // 后端 edge-tts CLI 模式（按段合成 MP3，失败自动切本地语音）
+          if (curVoice?.group === 'edge-cli' && curVoice.edgeShortName) {
+            try {
+              setTtsState('loading')
+              const res = await requestBackendTts(item.text, curVoice.edgeShortName, ttsRate)
+              if (ttsRunIdRef.current !== runId) return
+              setTtsState('playing')
+              await playDataUrl(res.dataUrl, runId)
+              continue
+            } catch {
+              const fb = pickOfflineFallbackVoice(voices)
+              if (!didFallback) {
+                didFallback = true
+                setTtsNotice(fb ? `在线合成不可用，已切换本机离线语音（${fb.label}）` : '在线合成不可用，已切换默认系统语音')
+              }
+              curVoice = fb
+              setTtsState('playing')
+            }
+          }
+
+          // WebView2 原生 Edge Online Natural 神经语音 / 本机离线语音（按短句分段防长句截断）
+          const chunks = splitParagraphForTts(item.text)
+          for (const chunk of chunks) {
+            if (ttsRunIdRef.current !== runId) return
+            try {
+              await speakViaNative(chunk, curVoice?.nativeVoice, ttsRate, runId)
+            } catch {
+              if (ttsRunIdRef.current !== runId) return
+              const fb = pickOfflineFallbackVoice(voices)
+              if (fb && fb.id !== curVoice?.id) {
+                curVoice = fb
+                if (!didFallback) {
+                  didFallback = true
+                  setTtsNotice(`在线神经语音暂不可用，已自动切换离线语音（${fb.label}）`)
+                }
+                await speakViaNative(chunk, fb.nativeVoice, ttsRate, runId).catch(() => {})
+              } else {
+                setTtsNotice('当前环境无可用语音包，请在 Windows 设置中安装中文语音')
+                stopTts()
+                return
+              }
+            }
+          }
+        }
+
+        if (ttsRunIdRef.current !== runId) return
+        setTtsState('idle')
+        setTtsParaIdx(-1)
+        if (ttsAutoNext && nextChapter) {
+          autoStartNextRef.current = true
+          selectChapter(nextChapter, true)
+        }
+      }
+
+      void run()
+    },
+    [parsed, stopTts, activeVoice, ttsRate, voices, playDataUrl, speakViaNative, ttsAutoNext, nextChapter, selectChapter],
+  )
+
+  // 自动连播：切到下一章且正文加载完毕后自动从第 0 段续读
+  useEffect(() => {
+    if (!autoStartNextRef.current) return
+    if (chapterPreview?.loading || !parsed || !selectedChapter) return
+    if (chapterPreview?.chapter !== selectedChapter.num) return
+    autoStartNextRef.current = false
+    startTtsFrom(0)
+  }, [chapterPreview?.loading, chapterPreview?.chapter, parsed, selectedChapter, startTtsFrom])
+
+  const togglePlayPause = () => {
+    if (ttsState === 'idle') {
+      startTtsFrom(ttsParaIdx >= 0 ? ttsParaIdx : 0)
+      return
+    }
+    if (ttsState === 'playing') {
+      if (ttsAudioRef.current) {
+        ttsAudioRef.current.pause()
+      } else {
+        window.speechSynthesis?.pause()
+      }
+      setTtsState('paused')
+      return
+    }
+    if (ttsState === 'paused') {
+      if (ttsAudioRef.current) {
+        void ttsAudioRef.current.play()
+      } else {
+        window.speechSynthesis?.resume()
+      }
+      setTtsState('playing')
+    }
+  }
+
+  const handleVoiceChange = (nextId: string) => {
+    setVoiceId(nextId)
+    try {
+      localStorage.setItem('pl.novel.ttsVoice', nextId)
+    } catch {
+      /* ignore */
+    }
+    if (ttsState === 'playing' || ttsState === 'paused') {
+      const idx = Math.max(0, ttsParaIdx)
+      setTimeout(() => startTtsFrom(idx), 30)
+    }
+  }
+
+  const handleRateChange = (nextRate: number) => {
+    setTtsRate(nextRate)
+    try {
+      localStorage.setItem('pl.novel.ttsRate', String(nextRate))
+    } catch {
+      /* ignore */
+    }
+    if (ttsState === 'playing' || ttsState === 'paused') {
+      const idx = Math.max(0, ttsParaIdx)
+      setTimeout(() => startTtsFrom(idx), 30)
+    }
+  }
+
+  const toggleAutoNext = () => {
+    setTtsAutoNext((v) => {
+      const next = !v
+      try {
+        localStorage.setItem('pl.novel.ttsAutoNext', next ? '1' : '0')
+      } catch {
+        /* ignore */
+      }
+      return next
+    })
+  }
+
+  const neuralVoices = useMemo(() => voices.filter((v) => v.group === 'neural' || v.group === 'edge-cli'), [voices])
+  const offlineVoices = useMemo(() => voices.filter((v) => v.group === 'offline'), [voices])
+  const otherVoices = useMemo(() => voices.filter((v) => v.group === 'other'), [voices])
 
   return (
     <div className="settings-mask" onClick={onClose}>
@@ -575,6 +886,23 @@ export function NovelPanel({
 
                         <button
                           type="button"
+                          className={`novel-reader-btn${ttsOpen || ttsState !== 'idle' ? ' active' : ''}`}
+                          disabled={!parsed || showRaw}
+                          onClick={() => {
+                            if (ttsState === 'idle' && !ttsOpen) {
+                              setTtsOpen(true)
+                              startTtsFrom(0)
+                            } else {
+                              setTtsOpen((v) => !v)
+                            }
+                          }}
+                          title="语音朗读本章（支持多音色与自动连播）"
+                        >
+                          {ttsState === 'playing' ? '🔊 朗读中' : ttsState === 'paused' ? '⏸ 已暂停' : '🎧 朗读'}
+                        </button>
+
+                        <button
+                          type="button"
                           className={`novel-reader-btn${showRaw ? ' active' : ''}`}
                           onClick={() => setShowRaw((v) => !v)}
                           title="切换书籍排版 / 原始 Markdown 源码"
@@ -592,6 +920,86 @@ export function NovelPanel({
                         </button>
                       </div>
                     </div>
+
+                    {/* 语音朗读控制条 */}
+                    {ttsOpen && !showRaw && (
+                      <div className="novel-tts-bar">
+                        <div className="novel-tts-actions">
+                          <button type="button" className="novel-tts-play" onClick={togglePlayPause}>
+                            {ttsState === 'playing' ? '⏸ 暂停' : ttsState === 'paused' ? '▶ 继续' : ttsState === 'loading' ? '⏳ 合成中' : '▶ 开始朗读'}
+                          </button>
+                          {ttsState !== 'idle' && (
+                            <button type="button" className="novel-reader-btn" onClick={stopTts}>
+                              ■ 停止
+                            </button>
+                          )}
+                        </div>
+
+                        <label className="novel-tts-field">
+                          <span className="novel-tts-label">音色</span>
+                          <select
+                            className="novel-tts-select"
+                            value={activeVoice?.id ?? ''}
+                            onChange={(e) => handleVoiceChange(e.target.value)}
+                          >
+                            {voices.length === 0 && <option value="">系统默认语音</option>}
+                            {neuralVoices.length > 0 && (
+                              <optgroup label="微软神经语音（在线自然）">
+                                {neuralVoices.map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.label}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {offlineVoices.length > 0 && (
+                              <optgroup label="本机离线语音（断网可用）">
+                                {offlineVoices.map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.label}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {otherVoices.length > 0 && (
+                              <optgroup label="其他语音">
+                                {otherVoices.map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.label}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                          </select>
+                        </label>
+
+                        <label className="novel-tts-field">
+                          <span className="novel-tts-label">语速</span>
+                          <select
+                            className="novel-tts-select compact"
+                            value={String(ttsRate)}
+                            onChange={(e) => handleRateChange(Number(e.target.value))}
+                          >
+                            {TTS_RATES.map((r) => (
+                              <option key={r} value={String(r)}>
+                                {r.toFixed(1)}x
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <button
+                          type="button"
+                          className={`novel-reader-btn${ttsAutoNext ? ' active' : ''}`}
+                          onClick={toggleAutoNext}
+                          title="本章读完后自动翻到下一章继续朗读"
+                        >
+                          自动连播
+                        </button>
+
+                        {ttsNotice && <span className="novel-tts-notice">{ttsNotice}</span>}
+                      </div>
+                    )}
 
                     {/* 阅读正文滚动区 */}
                     <div ref={readerScrollRef} className="novel-reader-scroll">
@@ -632,7 +1040,18 @@ export function NovelPanel({
                                     {item.text}
                                   </h2>
                                 ) : (
-                                  <p key={idx} className="novel-book-p">
+                                  <p
+                                    key={idx}
+                                    ref={(el) => {
+                                      if (el) paraRefs.current.set(idx, el)
+                                      else paraRefs.current.delete(idx)
+                                    }}
+                                    className={`novel-book-p${ttsParaIdx === idx ? ' speaking' : ''}${ttsOpen ? ' clickable' : ''}`}
+                                    title={ttsOpen ? '点击从本段开始朗读' : undefined}
+                                    onClick={() => {
+                                      if (ttsOpen) startTtsFrom(idx)
+                                    }}
+                                  >
                                     {item.text}
                                   </p>
                                 ),

@@ -65,6 +65,7 @@ import type { Audit } from './core/audit.ts'
 import { PREVIEW_CHARS, TurnTimeline } from './core/timeline.ts'
 import { APP_VERSION } from './core/version.ts'
 import { checkForUpdate, downloadUpdate, launchInstaller, readLocalBuildMeta, type DownloadProgress, type UpdateManifest, type UpdateMode } from './core/updater.ts'
+import { synthesizeEdgeTts } from './core/tts.ts'
 import {
   HostApprover,
   HostAsker,
@@ -1342,7 +1343,7 @@ async function main(): Promise<void> {
   }
 
   // 紧急控制命令绕过串行队列立即执行，防止 stopSessionTurn / Session.open / rebuild-readmodel 等长耗时操作阻塞 stdin
-  const FAST_CMDS = new Set(['abort', 'approve', 'answer', 'job-kill', 'job-clear', 'ping', 'fs-tree', 'fs-read'])
+  const FAST_CMDS = new Set(['abort', 'approve', 'answer', 'job-kill', 'job-clear', 'ping', 'fs-tree', 'fs-read', 'tts-speak'])
   const handleCommand = async (cmd: Record<string, unknown>): Promise<void> => {
     switch (cmd.cmd) {
       case 'task': {
@@ -2237,6 +2238,29 @@ async function main(): Promise<void> {
             enabled: skillStates?.novel?.enabled === true,
             error: (e as Error).message,
           })
+        }
+        break
+      }
+      case 'tts-speak': {
+        const reqId = cmd.requestId ?? null
+        const text = String(cmd.text ?? '').trim()
+        const voice = String(cmd.voice ?? '').trim()
+        const rate = Number(cmd.rate ?? 1)
+        if (!text) {
+          send({ type: 'tts-audio', requestId: reqId, error: '朗读文本为空' })
+          break
+        }
+        try {
+          const r = await synthesizeEdgeTts({ text, voice: voice || undefined, rate, dataDir: opts.dataDir })
+          send({
+            type: 'tts-audio',
+            requestId: reqId,
+            mime: r.mime,
+            audioBase64: r.audio.toString('base64'),
+            cached: r.cached,
+          })
+        } catch (e) {
+          send({ type: 'tts-audio', requestId: reqId, error: (e as Error).message })
         }
         break
       }

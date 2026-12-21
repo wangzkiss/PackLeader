@@ -8389,13 +8389,19 @@ pre,
 .novel-tts-bar {
   flex: none;
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 10px;
-  padding: 7px 12px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
   background: var(--reader-bar-bg);
   border-bottom: 1px solid var(--reader-border);
   font-size: 0.8462rem;
+}
+
+.novel-tts-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .novel-tts-actions {
@@ -8405,50 +8411,356 @@ pre,
 }
 
 .novel-tts-play {
-  padding: 4px 11px;
-  border-radius: 6px;
+  padding: 4px 12px;
+  border-radius: 7px;
   font-size: 0.8462rem;
   font-weight: 500;
   color: #fff;
-  background: #2563eb;
-  border: 1px solid #3b82f6;
-  transition: background 0.14s;
+  background: linear-gradient(135deg, #3b82f6, #2563eb);
+  border: 1px solid rgba(147, 197, 253, 0.35);
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
+  transition: filter 0.14s, transform 0.1s;
 }
 
 .novel-tts-play:hover {
-  background: #1d4ed8;
+  filter: brightness(1.08);
 }
 
-.novel-tts-field {
+.novel-tts-dropdown {
+  position: relative;
+}
+
+.novel-tts-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  color: var(--reader-muted);
+  gap: 6px;
+  max-width: 230px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--reader-border);
+  background: var(--reader-btn-bg);
+  color: var(--reader-fg);
+  font-size: 0.8462rem;
+  transition: background 0.12s, border-color 0.12s;
 }
 
-.novel-tts-label {
-  font-size: 0.8077rem;
+.novel-tts-trigger.compact {
+  max-width: 112px;
+}
+
+.novel-tts-trigger:hover,
+.novel-tts-trigger.open {
+  background: var(--reader-btn-hover);
+  border-color: rgba(59, 130, 246, 0.45);
+}
+
+.novel-tts-trigger-lbl {
+  color: var(--reader-muted);
+  font-size: 0.78rem;
+  flex: none;
+}
+
+.novel-tts-trigger-val {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.novel-tts-select {
-  max-width: 220px;
-  padding: 3px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--reader-border);
-  background: var(--reader-bg);
-  color: var(--reader-fg);
-  font-size: 0.8462rem;
-  outline: none;
+.novel-tts-caret {
+  color: var(--reader-muted);
+  font-size: 0.75rem;
+  flex: none;
 }
 
-.novel-tts-select.compact {
-  max-width: 78px;
+.novel-tts-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  min-width: 250px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--popover);
+  border: 1px solid var(--border-2);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.novel-tts-popover.rate-pop {
+  min-width: 110px;
+}
+
+.novel-tts-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.novel-tts-group + .novel-tts-group {
+  padding-top: 6px;
+  border-top: 1px solid var(--divider);
+}
+
+.novel-tts-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 8px 4px;
+  font-size: 0.7692rem;
+  color: var(--faint);
+  font-weight: 500;
+}
+
+.novel-tts-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  color: var(--amber);
+  background: rgba(240, 184, 96, 0.14);
+}
+
+.novel-tts-badge.ok {
+  color: var(--green);
+  background: rgba(74, 222, 128, 0.14);
+}
+
+.novel-tts-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 7px;
+  font-size: 0.8462rem;
+  color: var(--text-2);
+  text-align: left;
+  transition: background 0.12s, color 0.12s;
+}
+
+.novel-tts-opt:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text);
+}
+
+.novel-tts-opt.active {
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+  font-weight: 500;
+}
+
+.novel-tts-opt-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.novel-tts-check {
+  color: #60a5fa;
+  font-size: 0.85rem;
+  flex: none;
+}
+
+.novel-tts-install-btn {
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 0.8077rem;
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  transition: background 0.14s;
+}
+
+.novel-tts-install-btn:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.24);
+}
+
+.novel-tts-install-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .novel-tts-notice {
+  padding: 4px 10px;
+  border-radius: 6px;
   font-size: 0.8077rem;
   color: var(--amber);
+  background: rgba(240, 184, 96, 0.1);
+  border: 1px solid rgba(240, 184, 96, 0.22);
+}
+
+/* ---------- 后台朗读悬浮迷你播放器（低调融入主体主题，支持任意拖动） ---------- */
+.novel-mini-player {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 80;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px 8px 10px;
+  border-radius: 10px;
+  background: var(--popover);
+  border: 1px solid var(--border-2);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+  overflow: hidden;
+  user-select: none;
+  cursor: grab;
+  animation: novelMiniIn 0.16s ease-out;
+}
+
+.novel-mini-player.dragging {
+  cursor: grabbing;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48);
+}
+
+@keyframes novelMiniIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.novel-mini-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.novel-mini-eq {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 6px;
+  background: var(--step);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  padding-bottom: 4px;
+}
+
+.novel-mini-eq i {
+  display: block;
+  width: 2px;
+  height: 5px;
+  border-radius: 2px;
+  background: var(--dim);
+}
+
+.novel-mini-eq.playing i {
+  background: var(--blue);
+}
+
+.novel-mini-eq.playing i:nth-child(1) {
+  animation: novelEq 0.75s ease-in-out infinite alternate;
+}
+
+.novel-mini-eq.playing i:nth-child(2) {
+  animation: novelEq 0.55s ease-in-out 0.15s infinite alternate;
+}
+
+.novel-mini-eq.playing i:nth-child(3) {
+  animation: novelEq 0.68s ease-in-out 0.3s infinite alternate;
+}
+
+@keyframes novelEq {
+  from {
+    height: 3px;
+    opacity: 0.55;
+  }
+  to {
+    height: 10px;
+    opacity: 1;
+  }
+}
+
+.novel-mini-info {
+  min-width: 0;
+}
+
+.novel-mini-sub {
+  font-size: 0.8077rem;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.novel-mini-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.novel-mini-btn {
+  height: 24px;
+  min-width: 24px;
+  padding: 0 5px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.8462rem;
+  color: var(--dim);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.novel-mini-btn:hover:not(:disabled) {
+  background: var(--step);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.novel-mini-btn.primary {
+  background: var(--step);
+  border-color: var(--border-2);
+  color: var(--text);
+}
+
+.novel-mini-btn.primary:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+
+.novel-mini-btn.close:hover {
+  background: rgba(248, 113, 113, 0.14);
+  border-color: rgba(248, 113, 113, 0.28);
+  color: var(--red);
+}
+
+.novel-mini-btn:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+.novel-mini-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--divider);
+}
+
+.novel-mini-progress-fill {
+  height: 100%;
+  background: var(--blue);
+  opacity: 0.75;
+  transition: width 0.25s ease;
 }
 
 .novel-book-h2 {

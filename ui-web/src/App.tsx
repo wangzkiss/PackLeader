@@ -115,6 +115,7 @@ export default function App() {
   const [skillsOpen, setSkillsOpen] = useState(false)
   const [usageOpen, setUsageOpen] = useState(false)
   const [novelOpen, setNovelOpen] = useState(false)
+  const [novelMinimized, setNovelMinimized] = useState(false)
   const [novelEnabled, setNovelEnabled] = useState(false)
   const [novelReport, setNovelReport] = useState<NovelStatusReport | null>(null)
   const [novelLoading, setNovelLoading] = useState(false)
@@ -1044,6 +1045,11 @@ export default function App() {
           })
         }}
         onNovel={() => {
+          if (novelOpen && novelMinimized) {
+            setNovelMinimized(false)
+            return
+          }
+          setNovelMinimized(false)
           setNovelOpen(true)
           setNovelLoading(true)
           void sendCmd({ cmd: 'novel-status', requestId: ++reqRef.current })
@@ -1430,8 +1436,14 @@ export default function App() {
             setNovelFeedback(null)
             void sendCmd({ cmd: 'novel-export', format, requestId: ++reqRef.current })
           }}
+          minimized={novelMinimized}
+          onMinimize={() => setNovelMinimized(true)}
+          onRestore={() => setNovelMinimized(false)}
           onOpenSkills={() => setSkillsOpen(true)}
-          onClose={() => setNovelOpen(false)}
+          onClose={() => {
+            setNovelMinimized(false)
+            setNovelOpen(false)
+          }}
         />
       )}
       {folderOpen && (

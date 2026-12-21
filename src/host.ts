@@ -65,7 +65,7 @@ import type { Audit } from './core/audit.ts'
 import { PREVIEW_CHARS, TurnTimeline } from './core/timeline.ts'
 import { APP_VERSION } from './core/version.ts'
 import { checkForUpdate, downloadUpdate, launchInstaller, readLocalBuildMeta, type DownloadProgress, type UpdateManifest, type UpdateMode } from './core/updater.ts'
-import { synthesizeEdgeTts } from './core/tts.ts'
+import { closeTtsWorker, detectEdgeTts, detectSapiNaturalVoices, installEdgeTts, synthesizeEdgeTts, synthesizeSapiTts } from './core/tts.ts'
 import {
   HostApprover,
   HostAsker,
@@ -1343,7 +1343,7 @@ async function main(): Promise<void> {
   }
 
   // 紧急控制命令绕过串行队列立即执行，防止 stopSessionTurn / Session.open / rebuild-readmodel 等长耗时操作阻塞 stdin
-  const FAST_CMDS = new Set(['abort', 'approve', 'answer', 'job-kill', 'job-clear', 'ping', 'fs-tree', 'fs-read', 'tts-speak'])
+  const FAST_CMDS = new Set(['abort', 'approve', 'answer', 'job-kill', 'job-clear', 'ping', 'fs-tree', 'fs-read', 'tts-speak', 'tts-status', 'tts-install'])
   const handleCommand = async (cmd: Record<string, unknown>): Promise<void> => {
     switch (cmd.cmd) {
       case 'task': {
@@ -2241,6 +2241,27 @@ async function main(): Promise<void> {
         }
         break
       }
+      case 'tts-status': {
+        const reqId = cmd.requestId ?? null
+        const edge = detectEdgeTts()
+        const sapiVoices = detectSapiNaturalVoices()
+        send({
+          type: 'tts-status',
+          requestId: reqId,
+          installed: edge.installed,
+          detail: edge.detail ?? '',
+          edgeInstalled: edge.installed,
+          edgeDetail: edge.detail ?? '',
+          sapiVoices: sapiVoices.map((v) => ({ id: v.id, label: v.label, lang: v.lang })),
+        })
+        break
+      }
+      case 'tts-install': {
+        const reqId = cmd.requestId ?? null
+        const res = await installEdgeTts()
+        send({ type: 'tts-install', requestId: reqId, engine: 'edge', ok: res.ok, message: res.message })
+        break
+      }
       case 'tts-speak': {
         const reqId = cmd.requestId ?? null
         const text = String(cmd.text ?? '').trim()
@@ -2251,7 +2272,9 @@ async function main(): Promise<void> {
           break
         }
         try {
-          const r = await synthesizeEdgeTts({ text, voice: voice || undefined, rate, dataDir: opts.dataDir })
+          const r = voice.startsWith('sapi:')
+            ? await synthesizeSapiTts({ text, voice, rate, dataDir: opts.dataDir })
+            : await synthesizeEdgeTts({ text, voice: voice || undefined, rate, dataDir: opts.dataDir })
           send({
             type: 'tts-audio',
             requestId: reqId,
@@ -2808,6 +2831,7 @@ async function main(): Promise<void> {
   if (exitTimer) clearTimeout(exitTimer)
   // 兜底再清一次，防止收尾瞬间又拉起子作业
   jobManager.killAll()
+  closeTtsWorker()
   flushDeltas()
   await session.flushIndex().catch(() => {})
   perf.summary({ uptime_ms: Date.now() - bootT0 })

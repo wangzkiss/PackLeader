@@ -209,9 +209,12 @@ export const SKILL_DEFS: SkillDef[] = [
     entry: '',
     fields: [
       { key: 'dir', label: '工程子目录', type: 'text', placeholder: 'novel', defaultValue: 'novel' },
+      { key: 'genreStyle', label: '默认流派风格', type: 'text', placeholder: 'general / lowkey / reversal / farming / epic / daily', defaultValue: 'general' },
       { key: 'chapterWords', label: '每章目标字数', type: 'number', placeholder: '3000', defaultValue: '3000' },
       { key: 'packBudget', label: '上下文包预算（token）', type: 'number', placeholder: '24000', defaultValue: '24000' },
       { key: 'autoReview', label: '提交前自动派子代理审校', type: 'toggle', defaultValue: 'on' },
+      { key: 'reviewerModel', label: '审校模型（可选）', type: 'text', placeholder: '留空沿用当前会话模型，如 deepseek-reasoner' },
+      { key: 'plannerModel', label: '规划模型（可选）', type: 'text', placeholder: '留空沿用当前会话模型' },
       { key: 'confirmOutline', label: '大纲变更前先征求作者确认', type: 'toggle', defaultValue: 'on' },
     ],
     contextHint: (cfg, env) => {
@@ -239,11 +242,21 @@ export const SKILL_DEFS: SkillDef[] = [
           /* 读取失败不阻塞主链路 */
         }
       }
+      const reviewerHint = cfg.reviewerModel?.trim()
+        ? `（派 subagent 时指定 model="${cfg.reviewerModel.trim()}"）`
+        : ''
+      const plannerHint = cfg.plannerModel?.trim()
+        ? `规划总纲/卷纲/章纲时可派 subagent(model="${cfg.plannerModel.trim()}")；`
+        : ''
       return (
         `- novel / novel_write：长篇网文写作已启用（工程目录 ${subDir}/，每章约 ${targetWords} 字）。${progress}` +
         '写章前必须先调 novel(action=status) + novel(action=context_pack) 组装上下文，不要凭记忆写设定；' +
-        '写完调 novel_write(action=chapter_write) 再 novel_write(action=chapter_commit) 落盘摘要与人物状态/伏笔变化；' +
-        (cfg.autoReview === 'off' ? '' : '提交前派 subagent 审校人设、设定与节奏；') +
+        plannerHint +
+        '写完调 novel_write(action=chapter_write) 再 novel_write(action=chapter_commit) 落盘摘要与人物状态/伏笔变化（支持 realm 与 publicRealm 双轨）；' +
+        (cfg.autoReview === 'off'
+          ? ''
+          : `提交前按 novel(action=review_guide) 派 subagent 审校${reviewerHint}，并用 novel_write(action=quality_record) 落盘评分；`) +
+        '排查角色修为/出场用 novel(action=character_track)，跨章改名用 novel_write(action=batch_replace)；' +
         '总纲/卷纲/硬设定(rules.md)修改先征得作者同意。'
       )
     },

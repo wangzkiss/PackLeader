@@ -412,6 +412,7 @@ export interface NovelCharacterItem {
   state: {
     status?: string
     realm?: string
+    publicRealm?: string
     location?: string
     items?: string[]
     lastChapter?: string
@@ -424,6 +425,7 @@ export interface NovelStatusReport {
   meta: {
     title: string
     genre: string[]
+    genreStyle?: string
     pov: string
     targetWords: number
     chapterWords: { min: number; target: number; max: number }
@@ -441,6 +443,12 @@ export interface NovelStatusReport {
   openThreads: number
   overdueThreads: NovelThreadItem[]
   characters: NovelCharacterItem[]
+  quality?: {
+    count: number
+    avg: number
+    trend: 'up' | 'down' | 'flat'
+    latest?: { chapter: string; score: number; maxScore: number; passed: boolean; highIssues: number; summary?: string }
+  }
 }
 
 export type UpdateMode = 'auto' | 'notify' | 'manual'

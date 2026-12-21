@@ -15,10 +15,21 @@
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, join, relative, resolve, sep } from 'node:path'
+import {
+  buildWritingRulesText,
+  detectGenreStyle,
+  GENRE_STYLE_LABELS,
+  type NovelGenreStyle,
+} from './novel-rules.ts'
+import { rebuildNovelFtsIndex, searchNovelFts, type FtsDocKind } from './novel-search.ts'
+
+export { GENRE_STYLE_LABELS, type FtsDocKind, type NovelGenreStyle }
 
 export interface NovelMeta {
   title: string
   genre: string[]
+  /** 流派写作风格预设（general / lowkey / reversal / farming / epic / daily） */
+  genreStyle?: NovelGenreStyle
   pov: string
   tense: string
   targetWords: number
@@ -41,7 +52,12 @@ export interface CharacterIndexEntry {
 
 export interface CharacterLiveState {
   status?: string
+  /** 真实境界/实力 */
   realm?: string
+  /** 对外展示境界/实力（隐藏修为/扮猪吃虎类必备） */
+  publicRealm?: string
+  /** 境界变化历史轨迹 */
+  realmHistory?: Array<{ chapter: string; realm?: string; publicRealm?: string }>
   location?: string
   items?: string[]
   relations?: Record<string, string>
@@ -51,12 +67,29 @@ export interface CharacterLiveState {
 
 export interface StateChange {
   who: string
-  field: 'status' | 'realm' | 'location' | 'items' | 'relations' | 'notes' | string
+  field: 'status' | 'realm' | 'publicRealm' | 'location' | 'items' | 'relations' | 'notes' | string
   from?: string
   to?: string
   add?: string[]
   remove?: string[]
   target?: string
+}
+
+export interface QualityRecord {
+  chapter: string
+  score: number
+  maxScore: number
+  passed: boolean
+  highIssues: number
+  summary?: string
+  reviewedAt: number
+}
+
+export interface QualitySummary {
+  count: number
+  avg: number
+  trend: 'up' | 'down' | 'flat'
+  latest?: QualityRecord
 }
 
 export interface ChapterSummary {
@@ -137,6 +170,7 @@ export interface NovelStatusReport {
   openThreads: number
   overdueThreads: NovelThread[]
   characters: Array<CharacterIndexEntry & { state: CharacterLiveState }>
+  quality?: QualitySummary
 }
 
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
@@ -276,6 +310,7 @@ export async function initNovel(
   opts: {
     title: string
     genre?: string[]
+    genreStyle?: string
     pov?: string
     tense?: string
     targetWords?: number
@@ -290,9 +325,11 @@ export async function initNovel(
   }
   const now = Date.now()
   const chTarget = Math.max(500, Math.round(opts.chapterTarget ?? 3000))
+  const genres = opts.genre?.length ? opts.genre : ['玄幻']
   const meta: NovelMeta = {
     title: opts.title.trim() || '未命名小说',
-    genre: opts.genre?.length ? opts.genre : ['玄幻'],
+    genre: genres,
+    genreStyle: detectGenreStyle(genres, opts.genreStyle),
     pov: opts.pov?.trim() || 'third-limited',
     tense: opts.tense?.trim() || 'past',
     targetWords: Math.max(10_000, Math.round(opts.targetWords ?? 1_000_000)),
@@ -341,6 +378,7 @@ export async function initNovel(
   await writeJson(join(novelDir, 'memory/state.json'), {})
   await writeJson(join(novelDir, 'memory/threads.json'), [])
   await writeJson(join(novelDir, 'memory/timeline.json'), [])
+  await writeJson(join(novelDir, 'memory/quality.json'), [])
   await writeFile(
     join(novelDir, 'style/guide.md'),
     `# 文风指南\n\n- 人称：${meta.pov}\n- 节奏：段落精炼、每 600~800 字有情绪推进或信息增量、章末留钩子\n- 禁用词：\n`,
@@ -433,6 +471,21 @@ export async function getNovelStatus(novelDir: string): Promise<NovelStatusRepor
   const charIdx = await readJsonSafe<CharacterIndexEntry[]>(join(novelDir, 'characters/_index.json'), [])
   const stateMap = await readJsonSafe<Record<string, CharacterLiveState>>(join(novelDir, 'memory/state.json'), {})
   const characters = charIdx.map((c) => ({ ...c, state: stateMap[c.id] ?? {} }))
+  const qRecords = await readJsonSafe<QualityRecord[]>(join(novelDir, 'memory/quality.json'), [])
+  let quality: QualitySummary | undefined
+  if (qRecords.length) {
+    const avg = Number((qRecords.reduce((a, r) => a + r.score, 0) / qRecords.length).toFixed(1))
+    const recent = qRecords.slice(-10)
+    const trend: QualitySummary['trend'] =
+      recent.length >= 2
+        ? recent[recent.length - 1]!.score > recent[0]!.score
+          ? 'up'
+          : recent[recent.length - 1]!.score < recent[0]!.score
+            ? 'down'
+            : 'flat'
+        : 'flat'
+    quality = { count: qRecords.length, avg, trend, latest: qRecords[qRecords.length - 1] }
+  }
 
   return {
     exists: true,
@@ -446,6 +499,7 @@ export async function getNovelStatus(novelDir: string): Promise<NovelStatusRepor
     openThreads: openList.length,
     overdueThreads,
     characters,
+    ...(quality ? { quality } : {}),
   }
 }
 
@@ -514,7 +568,7 @@ export async function readCharacter(novelDir: string, nameOrId?: string): Promis
           `${c.name} (${c.id})`,
           c.importance ? `[${c.importance}]` : '',
           c.faction ? `阵营:${c.faction}` : '',
-          st?.realm ? `境界:${st.realm}` : '',
+          st?.realm ? `境界:${st.realm}${st.publicRealm ? `(对外:${st.publicRealm})` : ''}` : '',
           st?.status ? `状态:${st.status}` : '',
           st?.location ? `位置:${st.location}` : '',
         ].filter(Boolean)
@@ -870,6 +924,112 @@ export async function checkChapterText(
     }
   }
 
+  // 出戏元词检查：正文出现「第X章」回指（跳过首行标题）或「主角/男主/女主/主角色」
+  const bodyNoHeading = body.replace(/^\s*#\s+[^\r\n]+\r?\n?/, '')
+  const chRef = bodyNoHeading.match(/第\s*\d+\s*章/)
+  if (chRef) {
+    issues.push({
+      level: 'warn',
+      rule: 'meta-leak',
+      chapter: cid,
+      message: `正文出现章节号回指「${chRef[0]}」，请改用剧情内自然回指（如“上次那场风波”）`,
+    })
+  }
+  const metaWord = bodyNoHeading.match(/(?:主角色|主角|男主|女主)/)
+  if (metaWord) {
+    issues.push({
+      level: 'warn',
+      rule: 'meta-leak',
+      chapter: cid,
+      message: `正文出现出戏元词「${metaWord[0]}」，请替换为具体人名或代词`,
+    })
+  }
+
+  // AI 腔与水段检测：「不是…而是…/不是…，是…」高频、以及连续 ≥4 段长纯旁白无对话
+  const notButHits = bodyNoHeading.match(/不是[^。！？\n]{1,18}?(?:，?\s*而是|，\s*是)/g) ?? []
+  if (notButHits.length >= 4) {
+    issues.push({
+      level: 'warn',
+      rule: 'ai-cliche',
+      chapter: cid,
+      message: `本章出现 ${notButHits.length} 次「不是…而是…」句式，易显 AI 腔，建议改写为直接陈述`,
+    })
+  }
+  if (words >= 600) {
+    const paras = bodyNoHeading
+      .split(/\r?\n\s*\r?\n/)
+      .map((p) => p.trim())
+      .filter((p) => p.length >= 40)
+    let streak = 0
+    let maxStreak = 0
+    for (const p of paras) {
+      if (/[「」“”"『』]/.test(p)) streak = 0
+      else {
+        streak++
+        if (streak > maxStreak) maxStreak = streak
+      }
+    }
+    if (maxStreak >= 4) {
+      issues.push({
+        level: 'info',
+        rule: 'ai-cliche',
+        chapter: cid,
+        message: `检测到连续 ${maxStreak} 段无对话的纯旁白/内心戏，建议穿插动作交锋或人物对话以提节奏`,
+      })
+    }
+  }
+
+  // 未定义境界词预警（当 bible/power-system.md 定义了境界表时启用）
+  const powerLevels = parsePowerLevels(await readTextSafe(join(novelDir, 'bible/power-system.md')))
+  if (powerLevels.length >= 2) {
+    const COMMON_NON_REALM = new Set([
+      '环境', '心境', '梦境', '边境', '处境', '困境', '绝境', '秘境', '幻境', '仙境', '意境', '语境', '情境', '境地', '境界', '国境', '入境', '出境', '逆境', '顺境', '险境', '佳境', '止境', '生境', '死境', '灵境',
+      '星期', '日期', '预期', '早期', '中期', '后期', '近期', '时期', '学期', '假期', '定期', '长期', '短期', '限期', '过期', '到期', '初期', '末期', '晚期', '盛期', '前期', '工期', '档期', '花期', '佳期', '死期', '如期', '按期', '延期', '改期',
+      '一层', '二层', '三层', '四层', '五层', '六层', '七层', '八层', '九层', '十层', '楼层', '表层', '深层', '高层', '底层', '外层', '内层', '中层', '上层', '下层', '基层', '阶层', '涂层', '云层', '岩层', '冰层', '气层', '皮层', '地层', '薄层', '厚层', '双层', '单层', '多层', '夹层',
+    ])
+    const commonList = [...COMMON_NON_REALM]
+    const unknownSet = new Set<string>()
+    for (const m of bodyNoHeading.matchAll(/([\u4e00-\u9fff]{2}[境期层])/g)) {
+      const term = m[1]!
+      if (COMMON_NON_REALM.has(term) || commonList.some((c) => term.endsWith(c))) continue
+      const known = powerLevels.some((lv) => lv === term || lv.includes(term) || term.includes(lv))
+      if (!known) unknownSet.add(term)
+    }
+    if (unknownSet.size > 0) {
+      const sample = [...unknownSet].slice(0, 5).join('、')
+      issues.push({
+        level: 'warn',
+        rule: 'unknown-realm',
+        chapter: cid,
+        message: `正文出现未在 bible/power-system.md 定义的疑似境界词：${sample}（请核对是否为自创境界或补充进力量体系）`,
+      })
+    }
+  }
+
+  // 核心角色长期失踪提醒（仅对 ≥5 章后的写作提示）
+  if (chapterNum >= 5) {
+    for (const c of charIdx) {
+      const imp = c.importance ?? 'supporting'
+      if (imp === 'minor') continue
+      const st = stateMap[c.id]
+      if (!st?.lastChapter) continue
+      if (st.status && /^(dead|已死|身亡|陨落|退场|retired)$/i.test(st.status.trim())) continue
+      const gap = chapterNum - parseChapterNum(st.lastChapter)
+      const threshold = imp === 'main' ? 5 : 8
+      if (gap < threshold) continue
+      const names = [c.name, ...(c.aliases ?? [])].filter((n) => n.length >= 2)
+      const mentioned = names.some((n) => body.includes(n))
+      if (!mentioned) {
+        issues.push({
+          level: 'info',
+          rule: 'missing-character',
+          chapter: cid,
+          message: `${imp === 'main' ? '主要' : '重要'}角色「${c.name}」已连续 ${gap} 章未出场（上次：${st.lastChapter}），建议顺手交代近况或标记退场`,
+        })
+      }
+    }
+  }
+
   return issues
 }
 
@@ -1010,8 +1170,13 @@ export async function commitChapter(
     const cur = stateMap[sc.who] ?? {}
     cur.lastChapter = id
     if (sc.field === 'status' && sc.to) cur.status = sc.to
-    else if (sc.field === 'realm' && sc.to) cur.realm = sc.to
-    else if (sc.field === 'location' && sc.to) cur.location = sc.to
+    else if (sc.field === 'realm' && sc.to) {
+      cur.realm = sc.to
+      cur.realmHistory = [...(cur.realmHistory ?? []), { chapter: id, realm: sc.to, ...(cur.publicRealm ? { publicRealm: cur.publicRealm } : {}) }]
+    } else if (sc.field === 'publicRealm' && sc.to) {
+      cur.publicRealm = sc.to
+      cur.realmHistory = [...(cur.realmHistory ?? []), { chapter: id, ...(cur.realm ? { realm: cur.realm } : {}), publicRealm: sc.to }]
+    } else if (sc.field === 'location' && sc.to) cur.location = sc.to
     else if (sc.field === 'items') {
       const set = new Set(cur.items ?? [])
       for (const a of sc.add ?? []) set.add(a)
@@ -1088,8 +1253,8 @@ export async function commitChapter(
   return { id, words, issues, committed: true }
 }
 
-/** 重建实体倒排索引（.index/entities.json）：实体名 → 出现过的章节与行号 */
-export async function reindexNovel(novelDir: string): Promise<{ chapters: number; entities: number }> {
+/** 重建实体倒排索引（.index/entities.json）与 SQLite FTS5 全文索引（.index/search.db） */
+export async function reindexNovel(novelDir: string): Promise<{ chapters: number; entities: number; ftsDocs: number }> {
   const charIdx = await readJsonSafe<CharacterIndexEntry[]>(join(novelDir, 'characters/_index.json'), [])
   const glossary = parseGlossaryRules(await readTextSafe(join(novelDir, 'bible/glossary.md')))
   const terms = new Map<string, string[]>()
@@ -1122,7 +1287,8 @@ export async function reindexNovel(novelDir: string): Promise<{ chapters: number
 
   await mkdir(join(novelDir, '.index'), { recursive: true })
   await writeJson(join(novelDir, '.index/entities.json'), index)
-  return { chapters: chapters.length, entities: Object.keys(index).length }
+  const fts = await rebuildNovelFtsIndex(novelDir).catch(() => ({ docs: 0, chapters: chapters.length }))
+  return { chapters: chapters.length, entities: Object.keys(index).length, ftsDocs: fts.docs }
 }
 
 /** 核心：按分层预算组装写作上下文包（不变前缀在前以吃满 Prompt Cache） */
@@ -1168,15 +1334,19 @@ export async function buildContextPack(
   }
 
   // L0 恒定层（最前，稳定命中 Prompt Cache）
+  const customRules = await readTextSafe(join(novelDir, 'style/writing-rules.md'))
+  const styleKey = meta.genreStyle ?? detectGenreStyle(meta.genre)
+  const writingRules = buildWritingRulesText(styleKey, customRules)
   const l0 = [
-    `书名：《${meta.title}》 · 类型：${meta.genre.join('/')} · 人称：${meta.pov} · 目标字数：${meta.chapterWords.min}~${meta.chapterWords.max}（目标 ${meta.chapterWords.target}）`,
+    `书名：《${meta.title}》 · 类型：${meta.genre.join('/')} · 流派：${GENRE_STYLE_LABELS[styleKey]} · 人称：${meta.pov} · 目标字数：${meta.chapterWords.min}~${meta.chapterWords.max}（目标 ${meta.chapterWords.target}）`,
     meta.taboo.length ? `禁忌：${meta.taboo.join('、')}` : '',
     guide.trim(),
     rules.trim(),
+    writingRules,
   ]
     .filter(Boolean)
     .join('\n\n')
-  addLayer('L0', '【L0】写作约束与硬设定', l0, Math.min(2000, Math.round(budget * 0.14)), true)
+  addLayer('L0', '【L0】写作约束与硬设定', l0, Math.min(2800, Math.round(budget * 0.16)), true)
 
   // L1-a 总纲与卷纲（跨章稳定）
   const l1a = [master.trim(), volOutline.trim()].filter(Boolean).join('\n\n')
@@ -1248,13 +1418,29 @@ export async function buildContextPack(
     addLayer('L2', '【L2】近期剧情与上章结尾', recentParts.join('\n'), Math.round(budget * 0.22))
   }
 
-  // L5 实体检索层（利用余量）
+  // L5 实体与历史情节检索层（利用余量：实体倒排 + SQLite FTS5 模糊召回）
   const entIndex = await readJsonSafe<Record<string, Array<{ chapter: string; line: number; snippet: string }>>>(join(novelDir, '.index/entities.json'), {})
   const refs: string[] = []
+  const seenRef = new Set<string>()
   for (const id of activeIds) {
     const hits = entIndex[id] ?? []
     for (const h of hits.filter((x) => parseChapterNum(x.chapter) < Math.max(1, opts.chapter - 5)).slice(-3)) {
+      const key = `${h.chapter}:${h.line}`
+      if (seenRef.has(key)) continue
+      seenRef.add(key)
       refs.push(`- [${id}] ${h.chapter}:${h.line} ${h.snippet}`)
+    }
+  }
+  if (chPlan.trim() && opts.chapter > 6) {
+    const ftsHits = await searchNovelFts(novelDir, chPlan.slice(0, 200), {
+      limit: 6,
+      kinds: ['summary', 'chapter'],
+      maxChapter: Math.max(1, opts.chapter - 6),
+    }).catch(() => [])
+    for (const h of ftsHits) {
+      if (seenRef.has(h.ref)) continue
+      seenRef.add(h.ref)
+      refs.push(`- [模糊召回/${h.kind}] ${h.ref}《${h.title}》 ${h.snippet}`)
     }
   }
   if (refs.length) {
@@ -1280,27 +1466,51 @@ export async function buildContextPack(
   return `${header}\n\n${body}\n\n${manifest}`
 }
 
-export async function searchNovel(novelDir: string, keyword: string, maxResults = 50): Promise<string> {
-  let re: RegExp
+export async function searchNovel(
+  novelDir: string,
+  keyword: string,
+  maxResults = 50,
+  opts: { mode?: 'auto' | 'exact' | 'fuzzy'; kinds?: FtsDocKind[] } = {},
+): Promise<string> {
+  const mode = opts.mode ?? 'auto'
+  const formatFts = async (prefix = ''): Promise<string> => {
+    const hits = await searchNovelFts(novelDir, keyword, { limit: maxResults, kinds: opts.kinds })
+    if (!hits.length) return `全书模糊检索未命中「${keyword}」`
+    const kindLabel: Record<FtsDocKind, string> = { chapter: '正文', summary: '摘要', bible: '设定' }
+    const lines = hits.map((h) => `- [${kindLabel[h.kind]}] ${h.ref}《${h.title}》：${h.snippet}`)
+    return `${prefix}FTS5 模糊检索命中 ${hits.length} 条（按 BM25 相关度排序）：\n${lines.join('\n')}`
+  }
+
+  if (mode === 'fuzzy') return formatFts()
+
+  let re: RegExp | null = null
   try {
     re = new RegExp(keyword, 'i')
   } catch (e) {
-    throw new Error(`非法正则：${(e as Error).message}`)
+    if (mode === 'exact') throw new Error(`非法正则：${(e as Error).message}`)
   }
   const chapters = await listChapters(novelDir)
   const hits: string[] = []
   let total = 0
-  for (const ch of chapters) {
-    const lines = parseFrontmatter(await readTextSafe(join(novelDir, ch.relPath))).body.split(/\r?\n/)
-    for (let i = 0; i < lines.length; i++) {
-      if (!re.test(lines[i]!)) continue
-      total++
-      if (hits.length < maxResults) {
-        hits.push(`${ch.id}《${ch.title}》:${i + 1}: ${lines[i]!.trim().slice(0, 220)}`)
+  if (re) {
+    for (const ch of chapters) {
+      const lines = parseFrontmatter(await readTextSafe(join(novelDir, ch.relPath))).body.split(/\r?\n/)
+      for (let i = 0; i < lines.length; i++) {
+        if (!re.test(lines[i]!)) continue
+        total++
+        if (hits.length < maxResults) {
+          hits.push(`${ch.id}《${ch.title}》:${i + 1}: ${lines[i]!.trim().slice(0, 220)}`)
+        }
       }
     }
   }
-  if (!total) return `全书未命中「${keyword}」（共检索 ${chapters.length} 章）`
+  if (!total) {
+    if (mode === 'auto') {
+      const ftsOut = await formatFts('精确匹配未命中，已自动切换 ')
+      if (!ftsOut.startsWith('全书模糊检索未命中')) return ftsOut
+    }
+    return `全书未命中「${keyword}」（共检索 ${chapters.length} 章）`
+  }
   const more = total > hits.length ? `\n…（共 ${total} 处命中，仅显示前 ${hits.length} 条）` : ''
   return hits.join('\n') + more
 }
@@ -1352,4 +1562,285 @@ export async function statsNovel(novelDir: string): Promise<string> {
 
 export async function resetIndex(novelDir: string): Promise<void> {
   await rm(join(novelDir, '.index'), { recursive: true, force: true }).catch(() => {})
+}
+
+/** 零 token 全书角色轨迹排查：扫描每章出场与角色名 ±40 字窗口内的境界词，标出变化点与疑似倒退 */
+export async function trackCharacter(novelDir: string, nameOrId: string): Promise<string> {
+  const query = nameOrId.trim()
+  if (!query) throw new Error('必须提供角色名或 id')
+  const hit = await resolveCharacterId(novelDir, query)
+  const stateMap = await readJsonSafe<Record<string, CharacterLiveState>>(join(novelDir, 'memory/state.json'), {})
+  const st = hit ? stateMap[hit.id] : undefined
+  const names = hit
+    ? [hit.name, ...(hit.aliases ?? [])].filter((n) => n.length >= 1)
+    : [query]
+  const displayName = hit ? `${hit.name} (${hit.id})` : query
+  const levels = parsePowerLevels(await readTextSafe(join(novelDir, 'bible/power-system.md')))
+  // 长词优先匹配（如「炼气三层」优先于「炼气」）
+  const sortedLevels = [...levels].sort((a, b) => b.length - a.length)
+
+  const chapters = await listChapters(novelDir)
+  const appearances: Array<{ num: number; id: string; title: string; realm?: string; dist?: number; snippet?: string }> = []
+
+  for (const ch of chapters) {
+    const { body } = parseFrontmatter(await readTextSafe(join(novelDir, ch.relPath)))
+    let firstPos = -1
+    let matchedName = ''
+    for (const n of names) {
+      const idx = body.indexOf(n)
+      if (idx >= 0 && (firstPos === -1 || idx < firstPos)) {
+        firstPos = idx
+        matchedName = n
+      }
+    }
+    if (firstPos < 0) continue
+
+    // 在角色每次出场位置 ±40 字窗口内找最近的境界词
+    let bestRealm: string | undefined
+    let bestDist = Infinity
+    let bestSnippet = ''
+    if (sortedLevels.length) {
+      for (const n of names) {
+        let from = 0
+        while (from < body.length) {
+          const pos = body.indexOf(n, from)
+          if (pos < 0) break
+          from = pos + n.length
+          const winStart = Math.max(0, pos - 40)
+          const winEnd = Math.min(body.length, pos + n.length + 40)
+          const win = body.slice(winStart, winEnd)
+          for (const lv of sortedLevels) {
+            const lvIdx = win.indexOf(lv)
+            if (lvIdx < 0) continue
+            const absLv = winStart + lvIdx
+            const dist = Math.abs(absLv - pos)
+            if (dist < bestDist) {
+              bestDist = dist
+              bestRealm = lv
+              bestSnippet = win.replace(/\s+/g, ' ').trim()
+            }
+          }
+        }
+      }
+    }
+    if (!bestSnippet) {
+      bestSnippet = body.slice(Math.max(0, firstPos - 20), Math.min(body.length, firstPos + matchedName.length + 40)).replace(/\s+/g, ' ').trim()
+    }
+    appearances.push({
+      num: ch.num,
+      id: ch.id,
+      title: ch.title,
+      ...(bestRealm ? { realm: bestRealm, dist: bestDist } : {}),
+      snippet: bestSnippet,
+    })
+  }
+
+  const lines: string[] = [`# 角色轨迹排查：${displayName}`]
+  if (st) {
+    const stateDesc = [
+      st.status ? `状态:${st.status}` : '',
+      st.realm ? `真实境界:${st.realm}` : '',
+      st.publicRealm ? `对外展示:${st.publicRealm}` : '',
+      st.location ? `位置:${st.location}` : '',
+      st.lastChapter ? `最近记录:${st.lastChapter}` : '',
+    ].filter(Boolean)
+    if (stateDesc.length) lines.push(`当前档案：${stateDesc.join(' · ')}`)
+  }
+  lines.push(`出场统计：共 ${appearances.length} / ${chapters.length} 章`)
+
+  if (!appearances.length) {
+    lines.push('全书正文中尚未检索到该角色出场。')
+    return lines.join('\n')
+  }
+
+  // 境界变化点与倒退预警
+  const withRealm = appearances.filter((a) => a.realm)
+  if (withRealm.length) {
+    lines.push('\n## 境界变化轨迹')
+    let prevRealm = ''
+    let prevIdx = -1
+    for (const a of withRealm) {
+      const curIdx = levels.indexOf(a.realm!)
+      const regressed = prevIdx >= 0 && curIdx >= 0 && curIdx < prevIdx
+      if (a.realm !== prevRealm || regressed) {
+        const flag = regressed ? ' ⚠ 疑似倒退' : ''
+        lines.push(`- ${a.id}《${a.title}》 → **${a.realm}**${flag}（距角色名 ${a.dist} 字）：…${a.snippet?.slice(0, 90)}…`)
+        prevRealm = a.realm!
+        prevIdx = curIdx
+      }
+    }
+  } else if (sortedLevels.length) {
+    lines.push('\n（正文中未在角色名 ±40 字内匹配到 `bible/power-system.md` 中的境界词）')
+  }
+
+  // 连续缺席统计
+  const lastCh = chapters[chapters.length - 1]
+  const lastApp = appearances[appearances.length - 1]!
+  if (lastCh && lastCh.num - lastApp.num >= 3) {
+    lines.push(`\n⚠ 缺席提示：自 ${lastApp.id} 后已连续 ${lastCh.num - lastApp.num} 章未出场（当前最新：${lastCh.id}）。`)
+  }
+
+  lines.push('\n## 最近出场明细')
+  for (const a of appearances.slice(-12)) {
+    lines.push(`- ${a.id}《${a.title}》${a.realm ? ` [${a.realm}]` : ''}：…${a.snippet?.slice(0, 80)}…`)
+  }
+  return lines.join('\n')
+}
+
+/** 记录章节审校评分到 memory/quality.json */
+export async function recordQuality(
+  novelDir: string,
+  opts: {
+    chapter: number
+    score: number
+    maxScore?: number
+    highIssues?: number
+    summary?: string
+  },
+): Promise<{ record: QualityRecord; avg: number; total: number }> {
+  const meta = await readMeta(novelDir)
+  if (!meta) throw new Error('未初始化小说工程（请先 novel_write action=init）')
+  const cid = formatChapterId(opts.chapter)
+  const maxScore = Math.max(1, Math.round(opts.maxScore ?? 40))
+  const score = Math.max(0, Math.min(maxScore, Number(opts.score)))
+  const highIssues = Math.max(0, Math.round(opts.highIssues ?? 0))
+  const passed = score >= Math.round(maxScore * 0.8) && highIssues === 0
+  const record: QualityRecord = {
+    chapter: cid,
+    score,
+    maxScore,
+    passed,
+    highIssues,
+    ...(opts.summary?.trim() ? { summary: opts.summary.trim().slice(0, 300) } : {}),
+    reviewedAt: Date.now(),
+  }
+  const qPath = join(novelDir, 'memory/quality.json')
+  const list = await readJsonSafe<QualityRecord[]>(qPath, [])
+  const idx = list.findIndex((r) => r.chapter === cid)
+  if (idx >= 0) list[idx] = record
+  else list.push(record)
+  list.sort((a, b) => parseChapterNum(a.chapter) - parseChapterNum(b.chapter))
+  await writeJson(qPath, list)
+  const avg = Number((list.reduce((a, r) => a + r.score, 0) / list.length).toFixed(1))
+  return { record, avg, total: list.length }
+}
+
+/** 读取全书质量评分与趋势报告 */
+export async function readQualityReport(novelDir: string): Promise<string> {
+  const list = await readJsonSafe<QualityRecord[]>(join(novelDir, 'memory/quality.json'), [])
+  if (!list.length) return '暂无审校评分记录（审校后可用 novel_write action=quality_record 落盘）。'
+  const recent = list.slice(-20)
+  const lines = ['# 章节审校质量评分', '']
+  for (const r of recent) {
+    const icon = r.passed ? '✓ 达标' : '✗ 需修'
+    lines.push(`- ${r.chapter}：${r.score}/${r.maxScore} [${icon}] 高危:${r.highIssues}${r.summary ? ` — ${r.summary}` : ''}`)
+  }
+  const avg = (list.reduce((a, r) => a + r.score, 0) / list.length).toFixed(1)
+  const passRate = Math.round((list.filter((r) => r.passed).length / list.length) * 100)
+  const trend =
+    recent.length >= 2
+      ? recent[recent.length - 1]!.score > recent[0]!.score
+        ? '↑ 上升'
+        : recent[recent.length - 1]!.score < recent[0]!.score
+          ? '↓ 下降'
+          : '→ 持平'
+      : '→'
+  lines.push('', `统计：共评 ${list.length} 章 · 均分 ${avg} · 达标率 ${passRate}% · 趋势 ${trend}`)
+  return lines.join('\n')
+}
+
+/** 跨章节安全批量替换：自动备份到 .backup/<ts>/，仅替换正文并重算 frontmatter.words，完成后重建索引 */
+export async function batchReplaceChapters(
+  novelDir: string,
+  opts: {
+    oldText: string
+    newText: string
+    fromChapter?: number
+    toChapter?: number
+    regex?: boolean
+    dryRun?: boolean
+  },
+): Promise<{
+  dryRun: boolean
+  scanned: number
+  modifiedChapters: number
+  totalReplacements: number
+  backupDir?: string
+  details: Array<{ id: string; title: string; count: number }>
+}> {
+  if (!opts.oldText) throw new Error('old_text 不能为空')
+  let re: RegExp | null = null
+  if (opts.regex) {
+    try {
+      re = new RegExp(opts.oldText, 'g')
+    } catch (e) {
+      throw new Error(`非法正则：${(e as Error).message}`)
+    }
+  }
+
+  const all = await listChapters(novelDir)
+  const targets = all.filter((c) => {
+    if (opts.fromChapter && c.num < opts.fromChapter) return false
+    if (opts.toChapter && c.num > opts.toChapter) return false
+    return true
+  })
+
+  const details: Array<{ id: string; title: string; count: number }> = []
+  let totalReplacements = 0
+  let backupDir: string | undefined
+
+  for (const ch of targets) {
+    const fullPath = join(novelDir, ch.relPath)
+    const raw = await readTextSafe(fullPath)
+    const { fm, body } = parseFrontmatter(raw)
+    let count = 0
+    let nextBody = body
+    if (re) {
+      re.lastIndex = 0
+      nextBody = body.replace(re, (...args) => {
+        count++
+        return opts.newText.replace(/\$(\d+|&)/g, (m, g) => (g === '&' ? String(args[0]) : String(args[Number(g)] ?? m)))
+      })
+    } else {
+      const parts = body.split(opts.oldText)
+      count = parts.length - 1
+      if (count > 0) nextBody = parts.join(opts.newText)
+    }
+    if (count === 0) continue
+
+    totalReplacements += count
+    details.push({ id: ch.id, title: ch.title, count })
+
+    if (!opts.dryRun) {
+      if (!backupDir) {
+        backupDir = join(novelDir, '.backup', new Date().toISOString().replace(/[:.]/g, '-'))
+        await mkdir(backupDir, { recursive: true })
+      }
+      await writeFile(join(backupDir, `${ch.id}.md`), raw, 'utf8')
+      const words = countWords(nextBody)
+      const nextFm: ChapterFrontmatter = {
+        id: fm.id || ch.id,
+        volume: fm.volume || ch.volume,
+        title: fm.title || ch.title,
+        status: fm.status === 'committed' || fm.status === 'reviewed' ? fm.status : 'draft',
+        words,
+        ...(fm.pov ? { pov: fm.pov } : {}),
+        ...(fm.storyTime ? { storyTime: fm.storyTime } : {}),
+      }
+      await writeFile(fullPath, serializeFrontmatter(nextFm, nextBody), 'utf8')
+    }
+  }
+
+  if (!opts.dryRun && details.length > 0) {
+    await reindexNovel(novelDir).catch(() => {})
+  }
+
+  return {
+    dryRun: Boolean(opts.dryRun),
+    scanned: targets.length,
+    modifiedChapters: details.length,
+    totalReplacements,
+    ...(backupDir ? { backupDir } : {}),
+    details,
+  }
 }

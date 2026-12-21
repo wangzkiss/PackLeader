@@ -10,11 +10,13 @@ import type { Tool, ToolOutcome } from '../core/tools.ts'
 import { needString, optNumber, optString } from '../core/tools.ts'
 import type { SkillState } from '../core/skills.ts'
 import {
+  batchReplaceChapters,
   buildContextPack,
   checkAllChapters,
   commitChapter,
   exportNovel,
   formatChapterId,
+  GENRE_STYLE_LABELS,
   getNovelStatus,
   initNovel,
   parseChapterNum,
@@ -24,6 +26,8 @@ import {
   readCharacter,
   readMeta,
   readOutline,
+  readQualityReport,
+  recordQuality,
   reindexNovel,
   resetIndex,
   resolveNovelDir,
@@ -32,6 +36,7 @@ import {
   sanitizeVolume,
   searchNovel,
   statsNovel,
+  trackCharacter,
   updateBible,
   updateCharacter,
   updateOutline,
@@ -40,17 +45,21 @@ import {
   type ChapterSummary,
   type StateChange,
 } from '../core/novel.ts'
+import { buildReviewGuide, detectGenreStyle, NOVEL_GENRE_STYLES } from '../core/novel-rules.ts'
 
 const READ_ACTIONS = [
   'status',
   'bible',
   'character',
+  'character_track',
   'outline',
   'context_pack',
   'chapter_read',
   'threads',
   'search',
   'check',
+  'quality',
+  'review_guide',
   'stats',
 ] as const
 
@@ -61,6 +70,8 @@ const WRITE_ACTIONS = [
   'outline_update',
   'chapter_write',
   'chapter_commit',
+  'quality_record',
+  'batch_replace',
   'export',
   'reindex',
 ] as const
@@ -107,6 +118,7 @@ export function createNovelTools(opts: {
         offset: { type: 'integer', description: 'chapter_read 起始行号（1 起）' },
         limit: { type: 'integer', description: 'chapter_read 最大行数' },
         status_filter: { type: 'string', enum: ['all', 'open', 'advanced', 'closed'], description: 'threads 状态过滤' },
+        mode: { type: 'string', enum: ['auto', 'exact', 'fuzzy'], description: 'search 检索模式：auto（默认，精确未命中自动回落 FTS5 模糊）/ exact / fuzzy' },
         max_results: { type: 'integer', description: 'search 最大返回条数，默认 50' },
       },
       required: ['action'],
@@ -132,16 +144,22 @@ export function createNovelTools(opts: {
           const overdue = rep.overdueThreads.length
             ? `\n- ⚠ 当前卷待收伏笔：${rep.overdueThreads.map((t) => `${t.id}(${t.title})`).join('、')}`
             : ''
+          const styleKey = rep.meta.genreStyle ?? detectGenreStyle(rep.meta.genre)
+          const trendIcon = rep.quality?.trend === 'up' ? '↑' : rep.quality?.trend === 'down' ? '↓' : '→'
+          const qualityLine = rep.quality
+            ? `\n- 审校质量：已评 ${rep.quality.count} 章 · 均分 ${rep.quality.avg} · 趋势 ${trendIcon}` +
+              (rep.quality.latest ? `（最新 ${rep.quality.latest.chapter}: ${rep.quality.latest.score}/${rep.quality.latest.maxScore}）` : '')
+            : ''
           const recent = rep.chapters
             .slice(-5)
             .map((c) => `  - ${c.id} [${c.status}] 《${c.title}》（${c.words} 字）`)
             .join('\n')
           return {
             content:
-              `《${rep.meta.title}》(${rep.meta.genre.join('/')}) · 工程目录：${novelDir}\n` +
+              `《${rep.meta.title}》(${rep.meta.genre.join('/')} · ${GENRE_STYLE_LABELS[styleKey]}) · 工程目录：${novelDir}\n` +
               `- 进度：${rep.meta.currentVolume} 第 ${rep.meta.currentChapter} 章 · 共 ${rep.chapterCount} 章（已提交 ${rep.committedCount}）\n` +
               `- 字数：${rep.totalWords.toLocaleString()} / ${rep.meta.targetWords.toLocaleString()}（${pct}%）\n` +
-              `- 人物：${rep.characters.length} 位 · 伏笔：未收 ${rep.openThreads} / 共 ${rep.threads.length}${overdue}` +
+              `- 人物：${rep.characters.length} 位 · 伏笔：未收 ${rep.openThreads} / 共 ${rep.threads.length}${overdue}${qualityLine}` +
               (recent ? `\n- 最近章节：\n${recent}` : ''),
             exitCode: 0,
           }
@@ -154,6 +172,12 @@ export function createNovelTools(opts: {
 
         if (action === 'character') {
           const out = await readCharacter(novelDir, optString(args, 'name'))
+          return { content: out, exitCode: 0 }
+        }
+
+        if (action === 'character_track') {
+          const name = needString(args, 'name')
+          const out = await trackCharacter(novelDir, name)
           return { content: out, exitCode: 0 }
         }
 
@@ -208,7 +232,9 @@ export function createNovelTools(opts: {
 
         if (action === 'search') {
           const kw = needString(args, 'keyword')
-          const out = await searchNovel(novelDir, kw, optNumber(args, 'max_results') ?? 50)
+          const rawMode = optString(args, 'mode')
+          const mode = rawMode === 'exact' || rawMode === 'fuzzy' ? rawMode : 'auto'
+          const out = await searchNovel(novelDir, kw, optNumber(args, 'max_results') ?? 50, { mode })
           return { content: out, exitCode: 0 }
         }
 
@@ -217,6 +243,21 @@ export function createNovelTools(opts: {
           const { checked, issues } = await checkAllChapters(novelDir, ch ? { chapter: ch } : { limit: 10 })
           if (!checked) return { content: '没有可检查的章节。', exitCode: 0 }
           return { content: formatIssues(issues), exitCode: issues.some((i) => i.level === 'error') ? 1 : 0 }
+        }
+
+        if (action === 'quality') {
+          return { content: await readQualityReport(novelDir), exitCode: 0 }
+        }
+
+        if (action === 'review_guide') {
+          const meta = await readMeta(novelDir)
+          const styleKey = meta?.genreStyle ?? detectGenreStyle(meta?.genre, st.config.genreStyle)
+          const out = buildReviewGuide({
+            genreStyle: styleKey,
+            reviewerModel: st.config.reviewerModel?.trim() || undefined,
+            chapter: optNumber(args, 'chapter'),
+          })
+          return { content: out, exitCode: 0 }
         }
 
         if (action === 'stats') {
@@ -240,6 +281,11 @@ export function createNovelTools(opts: {
         action: { type: 'string', enum: [...WRITE_ACTIONS], description: '要执行的写入动作' },
         title: { type: 'string', description: 'init 的书名，或 chapter_write 的章节标题' },
         genre: { type: 'array', items: { type: 'string' }, description: 'init 的小说类型列表' },
+        genre_style: {
+          type: 'string',
+          enum: [...NOVEL_GENRE_STYLES],
+          description: 'init 的流派写作风格（general/lowkey/reversal/farming/epic/daily），留空自动按类型推断',
+        },
         pov: { type: 'string', description: '视角（如 third-limited / first）' },
         target_words: { type: 'integer', description: 'init 的全书目标字数' },
         chapter_words: { type: 'integer', description: 'init 的每章目标字数' },
@@ -266,6 +312,16 @@ export function createNovelTools(opts: {
         threads: { type: 'object', description: 'chapter_commit 的伏笔变化 { opened, advanced, closed }' },
         hook: { type: 'string', description: 'chapter_commit 的章末钩子' },
         force: { type: 'boolean', description: 'chapter_commit 强制忽略非致命校验错误' },
+        score: { type: 'number', description: 'quality_record 的审校总分（默认满分 40）' },
+        max_score: { type: 'integer', description: 'quality_record 的满分，默认 40' },
+        high_issues: { type: 'integer', description: 'quality_record 的高危/P0 问题数量，默认 0' },
+        review_summary: { type: 'string', description: 'quality_record 的一句话审校结论或亮点' },
+        old_text: { type: 'string', description: 'batch_replace 要替换的原文（或正则）' },
+        new_text: { type: 'string', description: 'batch_replace 替换后的新文本' },
+        from_chapter: { type: 'integer', description: 'batch_replace 起始章节号（可选）' },
+        to_chapter: { type: 'integer', description: 'batch_replace 结束章节号（可选）' },
+        regex: { type: 'boolean', description: 'batch_replace 是否按正则替换，默认 false' },
+        dry_run: { type: 'boolean', description: 'batch_replace 仅预览命中统计不写盘，默认 false' },
         format: { type: 'string', enum: ['md', 'txt'], description: 'export 导出格式，默认 md' },
       },
       required: ['action'],
@@ -339,6 +395,12 @@ export function createNovelTools(opts: {
             return { why: `提交章节包含角色死亡变更（${lethal.who} → ${lethal.to}），请作者确认`, match: `${lethal.who} dead` }
           }
         }
+        if (action === 'batch_replace' && args.dry_run !== true) {
+          return {
+            why: `跨章节批量替换正文（${String(args.old_text ?? '').slice(0, 30)} → ${String(args.new_text ?? '').slice(0, 30)}），将自动备份后修改多章`,
+            match: 'batch_replace',
+          }
+        }
       } catch {
         /* ignore */
       }
@@ -389,6 +451,7 @@ export function createNovelTools(opts: {
           const meta = await initNovel(novelDir, {
             title,
             genre: asStringArray(args.genre),
+            genreStyle: optString(args, 'genre_style') ?? st.config.genreStyle,
             pov: optString(args, 'pov'),
             targetWords: optNumber(args, 'target_words'),
             chapterTarget: optNumber(args, 'chapter_words') ?? cfgWords,
@@ -396,7 +459,11 @@ export function createNovelTools(opts: {
             audience: optString(args, 'audience'),
           })
           return {
-            content: `已初始化小说工程《${meta.title}》于 ${novelDir}\n- 每章字数区间：${meta.chapterWords.min}~${meta.chapterWords.max}（目标 ${meta.chapterWords.target}）\n- 下一步：补充 bible/ 设定、characters/ 人物卡与 outline/ 大纲。`,
+            content:
+              `已初始化小说工程《${meta.title}》于 ${novelDir}\n` +
+              `- 流派风格：${GENRE_STYLE_LABELS[meta.genreStyle ?? 'general']}（${meta.genreStyle ?? 'general'}）\n` +
+              `- 每章字数区间：${meta.chapterWords.min}~${meta.chapterWords.max}（目标 ${meta.chapterWords.target}）\n` +
+              `- 下一步：补充 bible/ 设定、characters/ 人物卡与 outline/ 大纲。`,
             exitCode: 0,
           }
         }
@@ -491,6 +558,50 @@ export function createNovelTools(opts: {
           }
         }
 
+        if (action === 'quality_record') {
+          const chapter = optNumber(args, 'chapter')
+          if (!chapter) return { content: 'quality_record 必须传 chapter（章节号）', exitCode: 2 }
+          const score = optNumber(args, 'score')
+          if (score === undefined) return { content: 'quality_record 必须传 score（审校分数）', exitCode: 2 }
+          const res = await recordQuality(novelDir, {
+            chapter,
+            score,
+            maxScore: optNumber(args, 'max_score'),
+            highIssues: optNumber(args, 'high_issues'),
+            summary: optString(args, 'review_summary'),
+          })
+          return {
+            content:
+              `已记录 ${res.record.chapter} 审校评分：${res.record.score}/${res.record.maxScore}（${res.record.passed ? '达标' : '需修改'}，高危:${res.record.highIssues}）；` +
+              `全书已评 ${res.total} 章，均分 ${res.avg}。`,
+            exitCode: 0,
+          }
+        }
+
+        if (action === 'batch_replace') {
+          const oldText = needString(args, 'old_text')
+          const newText = typeof args.new_text === 'string' ? args.new_text : String(args.new_text ?? '')
+          const res = await batchReplaceChapters(novelDir, {
+            oldText,
+            newText,
+            fromChapter: optNumber(args, 'from_chapter'),
+            toChapter: optNumber(args, 'to_chapter'),
+            regex: args.regex === true,
+            dryRun: args.dry_run === true,
+          })
+          if (!res.modifiedChapters) {
+            return { content: `扫描 ${res.scanned} 章，未找到匹配「${oldText}」的内容。`, exitCode: 0 }
+          }
+          const lines = res.details.map((d) => `- ${d.id}《${d.title}》：${d.count} 处`).join('\n')
+          return {
+            content:
+              `${res.dryRun ? '[预览模式，未写盘] ' : ''}共扫描 ${res.scanned} 章，命中 ${res.modifiedChapters} 章共 ${res.totalReplacements} 处` +
+              (res.backupDir ? `（已备份至 ${res.backupDir} 并重建索引）` : '') +
+              `：\n${lines}`,
+            exitCode: 0,
+          }
+        }
+
         if (action === 'export') {
           const fmt = optString(args, 'format') === 'txt' ? 'txt' : 'md'
           const res = await exportNovel(novelDir, fmt)
@@ -503,7 +614,10 @@ export function createNovelTools(opts: {
         if (action === 'reindex') {
           await resetIndex(novelDir)
           const res = await reindexNovel(novelDir)
-          return { content: `索引重建完成：扫描 ${res.chapters} 章，建立 ${res.entities} 个实体索引。`, exitCode: 0 }
+          return {
+            content: `索引重建完成：扫描 ${res.chapters} 章，建立 ${res.entities} 个实体索引与 ${res.ftsDocs} 条 FTS5 全文检索块。`,
+            exitCode: 0,
+          }
         }
 
         return { content: `未知 action：${action}`, exitCode: 2 }

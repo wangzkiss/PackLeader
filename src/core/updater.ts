@@ -7,10 +7,11 @@
  */
 
 import { createHash } from 'node:crypto'
-import { createWriteStream } from 'node:fs'
+import { createWriteStream, existsSync, readFileSync } from 'node:fs'
 import { mkdir, rename, stat, unlink } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
-import { basename, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const DEFAULT_UPDATE_FEED_URL = 'http://47.119.57.113:9000/packleader/latest.json'
 
@@ -18,6 +19,10 @@ export type UpdateMode = 'auto' | 'notify' | 'manual'
 
 export interface UpdateManifest {
   version: string
+  /** 构建产物内容指纹（同版本多次发版时用于检测文件改动） */
+  buildHash?: string
+  /** 对应 Git 短提交号 */
+  commit?: string
   publishedAt?: string
   notes?: string
   url: string
@@ -30,11 +35,46 @@ export interface UpdateManifest {
   portableUrl?: string
 }
 
+export interface LocalBuildMeta {
+  buildHash?: string
+  commit?: string
+  builtAt?: string
+  isPackaged: boolean
+}
+
 export interface UpdateCheckResult {
   currentVersion: string
+  currentBuildHash?: string
   latest: UpdateManifest
   hasUpdate: boolean
+  /** 触发更新的原因：version = 版本号升级；content = 同版本文件有改动 */
+  updateReason?: 'version' | 'content'
   checkedAt: number
+}
+
+/** 读取本机安装目录的 build-meta.json（由 build-dist.ps1 生成并随安装包落盘） */
+export function readLocalBuildMeta(installRoot?: string): LocalBuildMeta {
+  const root = installRoot
+    ? resolve(installRoot)
+    : resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+  const isPackaged = existsSync(join(root, 'PackLeader.exe'))
+  const metaPath = join(root, 'build-meta.json')
+  if (!existsSync(metaPath)) return { isPackaged }
+  try {
+    const raw = JSON.parse(readFileSync(metaPath, 'utf8').replace(/^\uFEFF/, '')) as {
+      buildHash?: string
+      commit?: string
+      builtAt?: string
+    }
+    return {
+      buildHash: typeof raw.buildHash === 'string' && raw.buildHash.trim() ? raw.buildHash.trim().toLowerCase() : undefined,
+      commit: typeof raw.commit === 'string' && raw.commit.trim() ? raw.commit.trim() : undefined,
+      builtAt: typeof raw.builtAt === 'string' ? raw.builtAt : undefined,
+      isPackaged,
+    }
+  } catch {
+    return { isPackaged }
+  }
 }
 
 export interface DownloadProgress {
@@ -71,11 +111,12 @@ export function compareVersions(a: string, b: string): number {
   return 0
 }
 
-/** 从远程 latest.json 检查更新 */
+/** 从远程 latest.json 检查更新（同时比较语义化版本号与同版本构建内容指纹 buildHash） */
 export async function checkForUpdate(
   feedUrl: string,
   currentVersion: string,
   signal?: AbortSignal,
+  opts?: { currentBuildHash?: string; isPackaged?: boolean },
 ): Promise<UpdateCheckResult> {
   const rawUrl = (feedUrl || DEFAULT_UPDATE_FEED_URL).trim()
   let parsed: URL
@@ -109,6 +150,8 @@ export async function checkForUpdate(
     }
     const latest: UpdateManifest = {
       version,
+      buildHash: typeof data.buildHash === 'string' && data.buildHash.trim() ? data.buildHash.trim().toLowerCase() : undefined,
+      commit: typeof data.commit === 'string' && data.commit.trim() ? data.commit.trim() : undefined,
       url,
       publishedAt: typeof data.publishedAt === 'string' ? data.publishedAt : undefined,
       notes: typeof data.notes === 'string' ? data.notes : undefined,
@@ -120,10 +163,31 @@ export async function checkForUpdate(
       liteSize: typeof data.liteSize === 'number' ? data.liteSize : undefined,
       portableUrl: typeof data.portableUrl === 'string' ? data.portableUrl : undefined,
     }
+    const verCmp = compareVersions(latest.version, currentVersion)
+    const curHash = opts?.currentBuildHash?.trim().toLowerCase()
+    let hasUpdate = false
+    let updateReason: 'version' | 'content' | undefined
+    if (verCmp > 0) {
+      hasUpdate = true
+      updateReason = 'version'
+    } else if (verCmp === 0 && latest.buildHash) {
+      if (curHash) {
+        if (latest.buildHash !== curHash) {
+          hasUpdate = true
+          updateReason = 'content'
+        }
+      } else if (opts?.isPackaged) {
+        // 旧版已安装客户端尚未带 build-meta.json，但服务端已有新构建指纹 → 允许平滑更新
+        hasUpdate = true
+        updateReason = 'content'
+      }
+    }
     return {
       currentVersion,
+      ...(curHash ? { currentBuildHash: curHash } : {}),
       latest,
-      hasUpdate: compareVersions(latest.version, currentVersion) > 0,
+      hasUpdate,
+      ...(updateReason ? { updateReason } : {}),
       checkedAt: Date.now(),
     }
   } catch (e) {
@@ -167,7 +231,7 @@ export async function downloadUpdate(
     }
   }
 
-  const res = await fetch(manifest.url, { signal, redirect: 'follow' })
+  const res = await fetch(manifest.url, { cache: 'no-store', signal, redirect: 'follow' })
   if (!res.ok) {
     throw new Error(`下载安装包失败（HTTP ${res.status}）`)
   }

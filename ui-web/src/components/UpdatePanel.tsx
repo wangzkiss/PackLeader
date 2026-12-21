@@ -43,7 +43,9 @@ export function UpdatePanel({ update, version, nodeVersion, onCheck, onDownload,
       case 'checking':
         return '正在检查更新…'
       case 'available':
-        return `发现新版本 v${update.latest?.version ?? ''}`
+        return update.updateReason === 'content'
+          ? `发现同版本新构建 v${update.latest?.version ?? ''}`
+          : `发现新版本 v${update.latest?.version ?? ''}`
       case 'up-to-date':
         return '已是最新版本'
       case 'downloading':
@@ -71,6 +73,11 @@ export function UpdatePanel({ update, version, nodeVersion, onCheck, onDownload,
           <div>
             <div className="update-app-name">
               PackLeader <span className="mono">v{curVer}</span>
+              {(update.currentCommit || update.currentBuildHash) && (
+                <span className="update-release-date mono" style={{ marginLeft: 8, fontSize: 11.5 }}>
+                  ({update.currentCommit || update.currentBuildHash?.slice(0, 7)})
+                </span>
+              )}
             </div>
             <div className="update-app-meta">
               {nodeVersion ? `运行环境 Node ${nodeVersion}` : '轻量单机 Agent'}
@@ -95,13 +102,19 @@ export function UpdatePanel({ update, version, nodeVersion, onCheck, onDownload,
         {update.latest && (update.status === 'available' || update.status === 'downloading' || update.status === 'ready' || update.status === 'installing') && (
           <div className="update-release-box">
             <div className="update-release-head">
-              <span className="mono">v{update.latest.version}</span>
+              <span className="mono">
+                v{update.latest.version}
+                {update.updateReason === 'content' ? ' · 同版本内容更新' : ''}
+                {update.latest.commit ? ` (${update.latest.commit})` : update.latest.buildHash ? ` (${update.latest.buildHash.slice(0, 7)})` : ''}
+              </span>
               {update.latest.size ? <span className="update-release-size">{fmtSize(update.latest.size)}</span> : null}
               {update.latest.publishedAt ? (
-                <span className="update-release-date">{update.latest.publishedAt.slice(0, 10)}</span>
+                <span className="update-release-date">{update.latest.publishedAt.slice(0, 16).replace('T', ' ')}</span>
               ) : null}
             </div>
-            {update.latest.notes && <div className="update-release-notes">{update.latest.notes}</div>}
+            <div className="update-release-notes" style={{ whiteSpace: 'pre-wrap' }}>
+              {update.latest.notes?.trim() ? update.latest.notes.trim() : '本次发版包含文件改动，建议更新以获取最新修复与优化。'}
+            </div>
           </div>
         )}
 

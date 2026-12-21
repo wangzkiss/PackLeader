@@ -64,7 +64,7 @@ import { JobManager } from './tools/jobs.ts'
 import type { Audit } from './core/audit.ts'
 import { PREVIEW_CHARS, TurnTimeline } from './core/timeline.ts'
 import { APP_VERSION } from './core/version.ts'
-import { checkForUpdate, downloadUpdate, launchInstaller, type DownloadProgress, type UpdateManifest, type UpdateMode } from './core/updater.ts'
+import { checkForUpdate, downloadUpdate, launchInstaller, readLocalBuildMeta, type DownloadProgress, type UpdateManifest, type UpdateMode } from './core/updater.ts'
 import {
   HostApprover,
   HostAsker,
@@ -155,8 +155,11 @@ async function main(): Promise<void> {
     error: string
     checkedAt: number
   }
-  const updateState: HostUpdateState = {
+  const localBuild = readLocalBuildMeta()
+  const updateState: HostUpdateState & { currentBuildHash?: string; currentCommit?: string; updateReason?: 'version' | 'content' } = {
     currentVersion: APP_VERSION,
+    ...(localBuild.buildHash ? { currentBuildHash: localBuild.buildHash } : {}),
+    ...(localBuild.commit ? { currentCommit: localBuild.commit } : {}),
     feedUrl: initUpd.feedUrl,
     mode: initUpd.mode,
     status: 'idle',
@@ -214,16 +217,25 @@ async function main(): Promise<void> {
     updateState.error = ''
     pushUpdateState()
     try {
-      const r = await checkForUpdate(updateState.feedUrl, APP_VERSION)
+      const r = await checkForUpdate(updateState.feedUrl, APP_VERSION, undefined, {
+        currentBuildHash: localBuild.buildHash,
+        isPackaged: localBuild.isPackaged,
+      })
       updateState.latest = r.latest
       updateState.checkedAt = r.checkedAt
+      updateState.updateReason = r.updateReason
       if (r.hasUpdate) {
         updateState.status = 'available'
         pushUpdateState()
         if (!manual && updateState.mode === 'auto') {
           void runUpdateDownload()
         } else if (!manual && updateState.mode === 'notify') {
-          send({ type: 'notice', text: `发现新版本 PackLeader v${r.latest.version}，可在「设置 → 更新与关于」中更新` })
+          const kindLabel = r.updateReason === 'content' ? `同版本新构建 v${r.latest.version}` : `新版本 v${r.latest.version}`
+          const brief = (r.latest.notes || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 2).join('；')
+          send({
+            type: 'notice',
+            text: `发现 PackLeader ${kindLabel}${brief ? `：${brief.slice(0, 120)}` : ''}（可在右上角更新图标中查看并更新）`,
+          })
         }
       } else {
         updateState.status = 'up-to-date'

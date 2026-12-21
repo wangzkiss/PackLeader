@@ -15,6 +15,7 @@
  * 凭据读取优先级：环境变量 (PL_RELEASE_ACCESS_KEY / PL_RELEASE_SECRET_KEY) > .publish.local.json（已加入 .gitignore）。
  */
 
+import { execFileSync } from 'node:child_process'
 import { createHash, createHmac } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
@@ -161,6 +162,48 @@ async function uploadFile(cfg: PublishConfig, key: string, filePath: string, con
   }
 }
 
+/** 读取远端已有 latest.json 的 commit，便于自动生成「自上次发版以来的改动清单」 */
+async function fetchPreviousCommit(feedUrl: string): Promise<string> {
+  try {
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 5000)
+    try {
+      const res = await fetch(feedUrl, { cache: 'no-store', signal: ac.signal })
+      if (!res.ok) return ''
+      const data = (await res.json()) as { commit?: string }
+      return typeof data.commit === 'string' ? data.commit.trim() : ''
+    } finally {
+      clearTimeout(timer)
+    }
+  } catch {
+    return ''
+  }
+}
+
+function autoReleaseNotes(prevCommit: string, fallbackNotes: string): string {
+  const git = (args: string[]): string => {
+    try {
+      return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    } catch {
+      return ''
+    }
+  }
+  let log = ''
+  if (prevCommit && /^[0-9a-f]{6,40}$/i.test(prevCommit)) {
+    const head = git(['rev-parse', '--short', 'HEAD'])
+    if (head && !head.startsWith(prevCommit) && !prevCommit.startsWith(head)) {
+      log = git(['log', '--no-merges', '-n', '15', '--pretty=format:- %s (%h)', `${prevCommit}..HEAD`])
+    }
+  }
+  if (!log) {
+    log = git(['log', '--no-merges', '-n', '6', '--pretty=format:- %s (%h)'])
+  }
+  const parts: string[] = []
+  if (fallbackNotes) parts.push(fallbackNotes)
+  if (log) parts.push(log)
+  return parts.join('\n')
+}
+
 async function main(): Promise<void> {
   const flags = parseArgs(process.argv.slice(2))
   const dryRun = flags['dry-run'] === true
@@ -171,8 +214,34 @@ async function main(): Promise<void> {
     : null
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string }
   const version = (verCfg?.version || pkg.version).trim()
-  const notes = String(flags.notes || process.env.PL_RELEASE_NOTES || verCfg?.notes || '').trim()
   const cfg = loadConfig(flags)
+
+  // 读取打包时写入的构建内容指纹与 commit
+  const metaPaths = [join(distDir, 'build-meta.json'), join(distDir, 'stage', 'build-meta.json')]
+  let buildHash = ''
+  let commit = ''
+  for (const mp of metaPaths) {
+    if (!existsSync(mp)) continue
+    try {
+      const m = JSON.parse(readFileSync(mp, 'utf8').replace(/^\uFEFF/, '')) as { buildHash?: string; commit?: string }
+      if (m.buildHash) buildHash = m.buildHash.trim().toLowerCase()
+      if (m.commit) commit = m.commit.trim()
+      break
+    } catch {
+      /* ignore */
+    }
+  }
+  if (!commit) {
+    try {
+      commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    } catch {
+      commit = ''
+    }
+  }
+
+  const explicitNotes = String(flags.notes || process.env.PL_RELEASE_NOTES || '').trim()
+  const prevCommit = explicitNotes ? '' : await fetchPreviousCommit(`${cfg.publicBaseUrl}/${cfg.bucket}/latest.json`)
+  const notes = explicitNotes || autoReleaseNotes(prevCommit, String(verCfg?.notes || '').trim())
 
   // 每次发布只上传精简安装包（PackLeader-Setup-<ver>.exe）与 latest.json，不上传便携 zip 或全量包
   const slimSetup = join(distDir, `PackLeader-Setup-${version}.exe`)
@@ -210,6 +279,8 @@ async function main(): Promise<void> {
 
   const manifest: Record<string, unknown> = {
     version,
+    ...(buildHash ? { buildHash } : { buildHash: primaryInfo.sha256 }),
+    ...(commit ? { commit } : {}),
     publishedAt: new Date().toISOString(),
     notes,
     url: primaryInfo.url,

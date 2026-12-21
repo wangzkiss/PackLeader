@@ -455,6 +455,8 @@ export type UpdateMode = 'auto' | 'notify' | 'manual'
 
 export interface UpdateManifest {
   version: string
+  buildHash?: string
+  commit?: string
   publishedAt?: string
   notes?: string
   url: string
@@ -466,6 +468,9 @@ export interface UpdateManifest {
 
 export interface UpdateState {
   currentVersion: string
+  currentBuildHash?: string
+  currentCommit?: string
+  updateReason?: 'version' | 'content'
   feedUrl: string
   mode: UpdateMode
   status: 'idle' | 'checking' | 'available' | 'up-to-date' | 'downloading' | 'ready' | 'installing' | 'error'

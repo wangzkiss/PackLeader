@@ -291,6 +291,34 @@ using System.Reflection;
   & $csc @uninstArgs
   if ($LASTEXITCODE -ne 0) { throw '卸载程序编译失败' }
 
+  # ---------- 3.5 生成构建内容指纹 build-meta.json（同版本多次发版时据此判定文件改动） ----------
+  $stageFilesForHash = Get-ChildItem $stage -Recurse -File | Sort-Object FullName
+  $shaAll = [System.Security.Cryptography.SHA256]::Create()
+  foreach ($sf in $stageFilesForHash) {
+    $relHashPath = $sf.FullName.Substring($stage.Length + 1).Replace('\', '/')
+    $pathBytes = [System.Text.Encoding]::UTF8.GetBytes($relHashPath + "`n")
+    [void]$shaAll.TransformBlock($pathBytes, 0, $pathBytes.Length, $null, 0)
+    $fileBytes = [System.IO.File]::ReadAllBytes($sf.FullName)
+    [void]$shaAll.TransformBlock($fileBytes, 0, $fileBytes.Length, $null, 0)
+  }
+  [void]$shaAll.TransformFinalBlock([byte[]]@(), 0, 0)
+  $buildHash = ([BitConverter]::ToString($shaAll.Hash) -replace '-', '').ToLowerInvariant()
+  $shaAll.Dispose()
+  $gitCommit = ''
+  try {
+    $gc = (& git -C $root rev-parse --short HEAD 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $gc) { $gitCommit = $gc.Trim() }
+  } catch {}
+  $buildMetaObj = [ordered]@{
+    version   = $version
+    buildHash = $buildHash
+    commit    = $gitCommit
+    builtAt   = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+  }
+  $buildMetaJson = ($buildMetaObj | ConvertTo-Json -Depth 3) + "`n"
+  [System.IO.File]::WriteAllText((Join-Path $stage 'build-meta.json'), $buildMetaJson, (New-Object System.Text.UTF8Encoding $false))
+  [System.IO.File]::WriteAllText((Join-Path $dist 'build-meta.json'), $buildMetaJson, (New-Object System.Text.UTF8Encoding $false))
+
   # ---------- 4. 负载打包（PLGZ 流式 GZip 压缩容器） ----------
   $payload = Join-Path $dist 'payload.bin'
   $files = Get-ChildItem $stage -Recurse -File | Sort-Object FullName

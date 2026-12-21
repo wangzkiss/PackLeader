@@ -105,3 +105,53 @@ test('settings: update 配置读写与默认值回落', async () => {
   assert.equal(saved.feedUrl, 'http://example.com/latest.json')
   assert.equal(saved.mode, 'auto')
 })
+
+test('updater: 同版本多次发版时按 buildHash 判定内容更新并返回更新日志', async () => {
+  const srv = createServer((req, res) => {
+    if (req.url === '/latest.json') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          version: '0.1.7',
+          buildHash: 'bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222',
+          commit: 'fba0610',
+          notes: '- 修复上下文连续压缩\n- 修复字号与滚轮缩放同步',
+          url: 'http://127.0.0.1/PackLeader-Setup-0.1.7.exe',
+          fileName: 'PackLeader-Setup-0.1.7.exe',
+          size: 1024,
+        }),
+      )
+      return
+    }
+    res.writeHead(404).end()
+  })
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve))
+  const port = (srv.address() as { port: number }).port
+  const feedUrl = `http://127.0.0.1:${port}/latest.json`
+  try {
+    // 同版本但 buildHash 不同 → 识别为内容更新
+    const rDiff = await checkForUpdate(feedUrl, '0.1.7', undefined, {
+      currentBuildHash: 'aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111',
+      isPackaged: true,
+    })
+    assert.equal(rDiff.hasUpdate, true)
+    assert.equal(rDiff.updateReason, 'content')
+    assert.equal(rDiff.latest.commit, 'fba0610')
+    assert.ok(rDiff.latest.notes?.includes('修复上下文连续压缩'))
+
+    // 同版本且 buildHash 一致 → 已是最新版本
+    const rSame = await checkForUpdate(feedUrl, '0.1.7', undefined, {
+      currentBuildHash: 'bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222',
+      isPackaged: true,
+    })
+    assert.equal(rSame.hasUpdate, false)
+    assert.equal(rSame.updateReason, undefined)
+
+    // 旧版已安装客户端尚无 build-meta.json（isPackaged=true）→ 也能检测到更新
+    const rLegacy = await checkForUpdate(feedUrl, '0.1.7', undefined, { isPackaged: true })
+    assert.equal(rLegacy.hasUpdate, true)
+    assert.equal(rLegacy.updateReason, 'content')
+  } finally {
+    srv.close()
+  }
+})

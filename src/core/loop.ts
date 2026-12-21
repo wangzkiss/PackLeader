@@ -19,6 +19,7 @@ import type { Session } from './session.ts'
 import type { Asker, Tool, ToolRegistry } from './tools.ts'
 import {
   COMPACTION_INSTRUCTION,
+  IMAGE_TOKEN_WEIGHT,
   buildFallbackSummary,
   collectPrunedToolMap,
   compactMessages,
@@ -208,6 +209,8 @@ export class Agent {
   signal?: AbortSignal
   /** 当前正在等待审批的请求 id */
   pendingApproval: string | null = null
+  /** 本轮上一次触发自动压缩的 step（用于短冷却防连续抖动） */
+  private lastAutoCompactStep = -999
 
   constructor(opts: AgentOptions) {
     this.opts = opts
@@ -311,37 +314,60 @@ export class Agent {
     return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : null
   }
 
-  private pressureSpec(contextWindow: number): { thresholdTokens: number; retainTokens: number } {
+  private pressureSpec(contextWindow: number): { thresholdTokens: number; pruneReleaseTokens: number; retainTokens: number } {
     const headroom = contextWindow > 32_000 ? 16_000 : Math.floor(contextWindow * 0.15)
     const thresholdTokens = Math.max(1_000, Math.floor(Math.min(contextWindow * 0.8, contextWindow - headroom)))
+    // 迟滞泄压目标（约 68% 窗口）：阶段 1 剪枝只有压到该线以下才跳过阶段 2，避免刚压到 79% 下一步立刻二次触发
+    const pruneReleaseTokens = Math.max(800, Math.floor(thresholdTokens * 0.85))
     const retainTokens = Math.max(500, Math.floor(contextWindow * 0.16))
-    return { thresholdTokens, retainTokens }
+    return { thresholdTokens, pruneReleaseTokens, retainTokens }
   }
 
   /**
    * 估算当前模型可见上下文的 token 占用：
-   *  - 若最新 `llm/usage` 之后未发生过压缩/剪枝，以真实 `usage.prompt` 为锚点累加增量事件（最贴近服务端计费）
-   *  - 否则直接按当前投影消息 + 工具 schema 估算
+   *  - 若最新 `llm/usage` 之后未发生过全量摘要（`compaction/summary`），继续以真实 `usage.prompt` 为锚点：
+   *    对后续 `compaction/prune` 按保守系数扣减释放量、对新消息累加增量（保留图片与真实分词口径，避免剪枝后估算跳变）
+   *  - 仅在摘要检查点之后尚无新 `llm/usage` 时，按当前投影消息 + 工具 schema + 活跃图片占位估算
    */
   estimateCurrentContextTokens(): number {
     const { session, tools } = this.opts
     const events = session.events
-    const { lastUsageIdx, lastMutationIdx, prevSummarySeq } = session.contextMarkers
-    if (lastUsageIdx >= 0 && lastUsageIdx > lastMutationIdx) {
+    const { lastUsageIdx, lastSummaryIdx, prevSummarySeq } = session.contextMarkers
+    if (lastUsageIdx >= 0 && lastUsageIdx > lastSummaryIdx) {
       const usageEv = events[lastUsageIdx]! as Extract<(typeof events)[number], { kind: 'llm/usage' }>
       const prunedMap = collectPrunedToolMap(events, prevSummarySeq)
       let delta = 0
+      let prunedSavings = 0
       for (let i = lastUsageIdx + 1; i < events.length; i++) {
-        delta += estimateEventTokens(events[i]!, prunedMap)
+        const ev = events[i]!
+        if (ev.kind === 'compaction/prune') {
+          if (ev.targetSeq <= usageEv.seq && ev.charsBefore > ev.charsAfter) {
+            // 保守按 4 字符 ≈ 1 token 扣减，避免高估剪枝收益导致误放行
+            prunedSavings += Math.floor((ev.charsBefore - ev.charsAfter) / 4)
+          }
+          continue
+        }
+        delta += estimateEventTokens(ev, prunedMap)
       }
-      return usageEv.prompt + delta
+      return Math.max(0, usageEv.prompt - prunedSavings + delta)
     }
     const msgs: LlmMessage[] = [
       { role: 'system', content: this.systemPrompt() },
       ...session.deriveMessages({ vision: false }),
     ]
+    let activeImages = 0
+    if (this.opts.vision !== false) {
+      for (const ev of events) {
+        if (ev.seq <= prevSummarySeq) continue
+        if (ev.kind === 'user/message') {
+          activeImages += (ev.files ?? []).filter((f) => f.mime.startsWith('image/')).length
+        } else if (ev.kind === 'tool/result') {
+          activeImages += ev.images?.length ?? 0
+        }
+      }
+    }
     const toolsTokens = estimateTextTokens(JSON.stringify(tools.schemas()))
-    return estimateMessagesTokens(msgs) + toolsTokens
+    return estimateMessagesTokens(msgs) + activeImages * IMAGE_TOKEN_WEIGHT + toolsTokens
   }
 
   private messages(maxCharsOverride?: number): LlmMessage[] {
@@ -356,18 +382,24 @@ export class Agent {
   }
 
   /** pre-step 自动压力检查：达到 80% 水位线时触发两阶段压缩（先无模型剪枝，不够再生成摘要） */
-  async compactIfNeeded(): Promise<CompactionOutcome | null> {
+  async compactIfNeeded(step?: number): Promise<CompactionOutcome | null> {
     if (this.signal?.aborted) return null
     const win = this.resolveContextWindow()
     if (!win) return null
     const spec = this.pressureSpec(win)
     const curTokens = this.estimateCurrentContextTokens()
     if (curTokens < spec.thresholdTokens) return null
+    // 短冷却：刚自动压过 1~2 步内若未逼近 92% 溢出红线，不重复抖动
+    if (typeof step === 'number' && step - this.lastAutoCompactStep < 2 && curTokens < Math.floor(win * 0.92)) {
+      return null
+    }
     const r = await this.compactNow('auto')
     if (r) {
+      if (typeof step === 'number') this.lastAutoCompactStep = step
       if (r.summary) {
         const pct = r.beforeChars > 0 ? Math.max(0, Math.round((1 - r.afterChars / r.beforeChars) * 100)) : 0
-        this.opts.renderer?.onNotice?.(`上下文接近窗口上限，已自动压缩早期历史（约缩减 ${pct}%）`)
+        const prunePart = r.prunedTools > 0 ? `精简 ${r.prunedTools} 条大工具输出并` : ''
+        this.opts.renderer?.onNotice?.(`上下文接近窗口上限，已自动${prunePart}压缩早期历史（约缩减 ${pct}%）`)
       } else if (r.prunedTools > 0) {
         this.opts.renderer?.onNotice?.(
           `上下文接近窗口上限，已自动精简 ${r.prunedTools} 条大工具输出（释放约 ${r.prunedChars} 字符）`,
@@ -409,8 +441,8 @@ export class Agent {
       prunedChars += item.charsBefore - item.charsAfter
     }
 
-    // 自动压力模式：剪枝后重新计量，若压力已解除直接返回，省去一次 LLM 摘要调用
-    if (mode === 'auto' && prunedTools > 0 && spec && this.estimateCurrentContextTokens() < spec.thresholdTokens) {
+    // 自动压力模式：剪枝后重新计量，只有降到迟滞泄压线（约 68% 窗口）以下才跳过阶段 2，避免刚压到 79% 过两步又二次触发
+    if (mode === 'auto' && prunedTools > 0 && spec && this.estimateCurrentContextTokens() < spec.pruneReleaseTokens) {
       return {
         coveredTurns: 0,
         throughSeq: 0,
@@ -849,6 +881,7 @@ export class Agent {
     const seenCalls = new Map<string, { step: number; tool: string; path?: string }>()
     const repeatGuard = new RepeatToolGuard()
     let userMsgCount = session.userMessageCount
+    this.lastAutoCompactStep = -999
 
     try {
       for (;;) {
@@ -876,7 +909,7 @@ export class Agent {
         // 也不在轮内调完 remember 等工具后突然追加上下文快照导致模型误判为用户新提问
         if (i === 1 && verifyRound === 0) await this.syncRuntimeContext()
         // pre-step 自动压力检查：达到 80% 窗口水位时主动压缩，避免拖到服务端 400 溢出
-        await this.compactIfNeeded()
+        await this.compactIfNeeded(step)
 
         const buildStepMessages = (maxCharsOverride?: number): LlmMessage[] => {
           const msgs = this.messages(maxCharsOverride)

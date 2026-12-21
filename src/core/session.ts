@@ -265,6 +265,7 @@ export class Session {
   private _maxTurn = 0
   private _firstUserText: string | null = null
   private _lastUsageIdx = -1
+  private _lastSummaryIdx = -1
   private _lastMutationIdx = -1
   private _prevSummarySeq = 0
 
@@ -288,6 +289,7 @@ export class Session {
     } else if (e.kind === 'llm/usage') {
       this._lastUsageIdx = idx
     } else if (e.kind === 'compaction/summary') {
+      this._lastSummaryIdx = idx
       this._lastMutationIdx = idx
       if (e.throughSeq > this._prevSummarySeq) this._prevSummarySeq = e.throughSeq
     } else if (e.kind === 'compaction/prune') {
@@ -305,6 +307,7 @@ export class Session {
       this._maxTurn = 0
       this._firstUserText = null
       this._lastUsageIdx = -1
+      this._lastSummaryIdx = -1
       this._lastMutationIdx = -1
       this._prevSummarySeq = 0
     }
@@ -736,10 +739,11 @@ export class Session {
     return this._turnCount
   }
 
-  get contextMarkers(): { lastUsageIdx: number; lastMutationIdx: number; prevSummarySeq: number } {
+  get contextMarkers(): { lastUsageIdx: number; lastSummaryIdx: number; lastMutationIdx: number; prevSummarySeq: number } {
     this.syncCounters()
     return {
       lastUsageIdx: this._lastUsageIdx,
+      lastSummaryIdx: this._lastSummaryIdx,
       lastMutationIdx: this._lastMutationIdx,
       prevSummarySeq: this._prevSummarySeq,
     }

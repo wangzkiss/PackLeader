@@ -10,6 +10,66 @@ import type { SendEvent } from './protocol.ts'
 
 const MAX_VIEW_BYTES = 2 * 1024 * 1024 // 2 MB 上限，避免大文件卡死前端渲染
 const SKIP_DIRS = new Set(['.git'])
+const SEARCH_SKIP_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'target',
+  'dist',
+  'build',
+  'out',
+  'bin',
+  'obj',
+  '.idea',
+  '.vscode',
+  '.gradle',
+  '__pycache__',
+  '.venv',
+  'venv',
+])
+const MAX_SEARCH_DIRS = 2500
+
+/**
+ * 当模型在对话中只写了文件名或省略了前缀目录（如 `ScheduledReportPdfRenderer.java`、`components/App.tsx`）时，
+ * 在当前工作目录内按 BFS 后缀匹配查找真实路径，避免直接报 ENOENT。
+ */
+export async function findFileBySuffix(rawPath: string, rootDir: string): Promise<string | null> {
+  const norm = rawPath.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '')
+  if (!norm) return null
+  const ci = process.platform === 'win32'
+  const want = ci ? norm.toLowerCase() : norm
+  const wantSuffix = `/${want}`
+  const wantBase = want.includes('/') ? want.slice(want.lastIndexOf('/') + 1) : want
+
+  const queue: string[] = [resolve(rootDir)]
+  let visited = 0
+  while (queue.length > 0 && visited < MAX_SEARCH_DIRS) {
+    const dir = queue.shift()!
+    visited++
+    let items
+    try {
+      items = await readdir(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const e of items) {
+      if (e.isDirectory()) {
+        if (!SEARCH_SKIP_DIRS.has(e.name)) {
+          queue.push(join(dir, e.name))
+        }
+        continue
+      }
+      if (!e.isFile()) continue
+      const nameCmp = ci ? e.name.toLowerCase() : e.name
+      if (nameCmp !== wantBase) continue
+      const full = join(dir, e.name)
+      if (!want.includes('/')) return full
+      const relNorm = relative(rootDir, full).replace(/\\/g, '/')
+      const relCmp = ci ? relNorm.toLowerCase() : relNorm
+      if (relCmp === want || relCmp.endsWith(wantSuffix)) return full
+    }
+  }
+  return null
+}
 
 function normalizeInputPath(raw: string, rootDir: string): string {
   const s = raw.trim()
@@ -84,13 +144,44 @@ export async function handleFsRead(cmd: Record<string, unknown>, rootDir: string
     return
   }
 
-  const target = normalizeInputPath(rawPath, rootDir)
+  let target = normalizeInputPath(rawPath, rootDir)
+  let st
+  try {
+    st = await stat(target)
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT' && !isAbsolute(rawPath) && !/^file:\/\//i.test(rawPath)) {
+      const found = await findFileBySuffix(rawPath, rootDir)
+      if (found) {
+        target = found
+        try {
+          st = await stat(target)
+        } catch {
+          st = null
+        }
+      }
+    }
+    if (!st) {
+      const rel0 = relative(rootDir, target)
+      const inside0 = rel0 && !rel0.startsWith('..') && !isAbsolute(rel0)
+      const relPath0 = inside0 ? rel0.replace(/\\/g, '/') : target.replace(/\\/g, '/')
+      send({
+        type: 'fs-read',
+        requestId: reqId,
+        path: target,
+        relPath: relPath0,
+        name: basename(target),
+        error: code === 'ENOENT' ? `未在当前工作目录中找到文件：${rawPath}` : (e as Error).message || '读取文件失败',
+      })
+      return
+    }
+  }
+
   const rel = relative(rootDir, target)
   const insideRoot = rel && !rel.startsWith('..') && !isAbsolute(rel)
   const relPath = insideRoot ? rel.replace(/\\/g, '/') : target.replace(/\\/g, '/')
 
   try {
-    const st = await stat(target)
     if (!st.isFile()) {
       send({ type: 'fs-read', requestId: reqId, path: target, relPath, name: basename(target), error: '目标不是普通文件' })
       return

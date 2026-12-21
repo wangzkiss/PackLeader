@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
+  APPEARANCE_CHANGE_EVENT,
   applyAppearance,
   DARK_PRESETS,
   FONT_SIZE_OPTIONS,
@@ -85,6 +86,17 @@ export function GeneralSettingsPanel({
 } = {}) {
   const [cfg, setCfg] = useState<AppearanceConfig>(() => loadAppearance())
   const [codePreviewOpen, setCodePreviewOpen] = useState(false)
+
+  // Ctrl+滚轮 / Ctrl+± 调整字号时，通用设置面板里的「字号」下拉框实时同步刷新
+  useEffect(() => {
+    const onSync = (ev: Event) => {
+      const next = (ev as CustomEvent<AppearanceConfig>).detail
+      if (next && typeof next.fontSize === 'number') setCfg(next)
+      else setCfg(loadAppearance())
+    }
+    window.addEventListener(APPEARANCE_CHANGE_EVENT, onSync)
+    return () => window.removeEventListener(APPEARANCE_CHANGE_EVENT, onSync)
+  }, [])
 
   const activeKind = resolveThemeKind(cfg.theme)
   const presets = activeKind === 'light' ? LIGHT_PRESETS : DARK_PRESETS

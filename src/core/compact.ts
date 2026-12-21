@@ -25,7 +25,7 @@ const TOOL_KEEP_HARD = 200
 const ASSISTANT_KEEP = 1200
 const USER_KEEP = 1500
 const IMAGE_CHAR_WEIGHT = 2000
-const IMAGE_TOKEN_WEIGHT = 1000
+export const IMAGE_TOKEN_WEIGHT = 1000
 
 /** 工具结果持久化剪枝的默认预算（与 deepseek-harness 对齐） */
 export const PRUNE_DEFAULTS = {

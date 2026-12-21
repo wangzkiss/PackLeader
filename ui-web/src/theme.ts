@@ -6,6 +6,8 @@
  *  - 主题预设与自定义：背景色 / 前景色 / 强调色（自动派生 5 级表面阶梯与边框色）
  */
 
+import { setDeskZoom } from './bridge'
+
 export type ThemeMode = 'system' | 'light' | 'dark'
 export type ContrastMode = 'default' | 'strong'
 
@@ -46,12 +48,44 @@ export const LIGHT_PRESETS: ThemePreset[] = [
   { id: 'cool-slate', label: '冷灰白', background: '#F1F5F9', foreground: '#0F172A', accent: '#2563EB' },
 ]
 
-export const FONT_SIZE_OPTIONS = [12, 13, 14, 15, 16, 18] as const
+export const FONT_SIZE_OPTIONS = [11, 12, 13, 14, 15, 16, 17, 18] as const
+
+/** 字号(px) 与 WebView2 缩放倍率的一一对应表（避免与 CSS 字号双重叠加） */
+const FONT_SIZE_ZOOM: Record<number, number> = {
+  11: 0.85,
+  12: 0.92,
+  13: 1.0,
+  14: 1.07,
+  15: 1.14,
+  16: 1.2,
+  17: 1.25,
+  18: 1.3,
+}
+
+export const APPEARANCE_CHANGE_EVENT = 'pl:appearance-change'
+
+export function fontSizeToZoom(fontSize: number): number {
+  const clamped = Math.max(11, Math.min(18, Math.round(fontSize)))
+  return FONT_SIZE_ZOOM[clamped] ?? 1.2
+}
+
+export function zoomToFontSize(zoom: number): number {
+  let best: number = FONT_SIZE_OPTIONS[0]
+  let bestDiff = Infinity
+  for (const px of FONT_SIZE_OPTIONS) {
+    const d = Math.abs((FONT_SIZE_ZOOM[px] ?? 1) - zoom)
+    if (d < bestDiff) {
+      bestDiff = d
+      best = px
+    }
+  }
+  return best
+}
 
 export const DEFAULT_APPEARANCE: AppearanceConfig = {
   theme: 'dark',
   contrast: 'default',
-  fontSize: 13,
+  fontSize: 16,
   dark: {
     preset: DARK_PRESETS[0]!.id,
     background: DARK_PRESETS[0]!.background,
@@ -130,7 +164,7 @@ export function loadAppearance(): AppearanceConfig {
       const contrast: ContrastMode = o.contrast === 'strong' || o.contrast === 'default' ? o.contrast : DEFAULT_APPEARANCE.contrast
       const fontSize =
         typeof o.fontSize === 'number' && Number.isFinite(o.fontSize)
-          ? Math.max(12, Math.min(18, Math.round(o.fontSize)))
+          ? Math.max(11, Math.min(18, Math.round(o.fontSize)))
           : DEFAULT_APPEARANCE.fontSize
       return {
         theme,
@@ -143,8 +177,20 @@ export function loadAppearance(): AppearanceConfig {
   } catch {
     /* 存储损坏时回落默认 */
   }
+  // 首次迁移：若用户此前通过 Ctrl+滚轮保存过 pl.zoom，自动映射到对应字号保持手感一致
+  let migratedFontSize = DEFAULT_APPEARANCE.fontSize
+  try {
+    const rawZoom = localStorage.getItem('pl.zoom')
+    if (rawZoom && rawZoom.trim() !== '') {
+      const z = Number(rawZoom)
+      if (Number.isFinite(z)) migratedFontSize = zoomToFontSize(z)
+    }
+  } catch {
+    /* ignore */
+  }
   return {
     ...DEFAULT_APPEARANCE,
+    fontSize: migratedFontSize,
     dark: { ...DEFAULT_APPEARANCE.dark },
     light: { ...DEFAULT_APPEARANCE.light },
   }
@@ -153,9 +199,29 @@ export function loadAppearance(): AppearanceConfig {
 export function saveAppearance(cfg: AppearanceConfig): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg))
+    localStorage.setItem('pl.zoom', String(fontSizeToZoom(cfg.fontSize)))
   } catch {
     /* ignore */
   }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(APPEARANCE_CHANGE_EVENT, { detail: cfg }))
+  }
+}
+
+/** 步进调整字号（供 Ctrl+滚轮 / Ctrl+± / Ctrl+0 调用），与通用设置双向实时同步 */
+export function stepAppearanceFontSize(deltaSteps: number | 'reset'): AppearanceConfig {
+  const cur = loadAppearance()
+  let nextSize = DEFAULT_APPEARANCE.fontSize
+  if (deltaSteps !== 'reset') {
+    const idx = FONT_SIZE_OPTIONS.indexOf(cur.fontSize as (typeof FONT_SIZE_OPTIONS)[number])
+    const baseIdx = idx >= 0 ? idx : FONT_SIZE_OPTIONS.indexOf(DEFAULT_APPEARANCE.fontSize as (typeof FONT_SIZE_OPTIONS)[number])
+    const nextIdx = Math.max(0, Math.min(FONT_SIZE_OPTIONS.length - 1, baseIdx + deltaSteps))
+    nextSize = FONT_SIZE_OPTIONS[nextIdx]!
+  }
+  const next: AppearanceConfig = { ...cur, fontSize: nextSize }
+  saveAppearance(next)
+  applyAppearance(next)
+  return next
 }
 
 export function applyAppearance(cfg: AppearanceConfig): void {
@@ -168,7 +234,10 @@ export function applyAppearance(cfg: AppearanceConfig): void {
   root.dataset.theme = kind
   root.dataset.contrast = cfg.contrast
   s.colorScheme = kind
-  s.setProperty('--user-font-size', `${cfg.fontSize}px`)
+  // 桌面 WebView2 环境下由 ZoomFactor 统一缩放整个界面，CSS 基准保持 13px 防止双重放大；
+  // 浏览器开发模式下回退为直接调整 --user-font-size
+  const zoomed = setDeskZoom(fontSizeToZoom(cfg.fontSize))
+  s.setProperty('--user-font-size', zoomed ? '13px' : `${cfg.fontSize}px`)
   s.removeProperty('font-size')
 
   const bg = palette.background

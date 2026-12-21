@@ -19,10 +19,10 @@ import {
   requestFile,
   sendCmd,
   sendFiles,
-  setDeskZoom,
   windowResize,
   type ResizeEdge,
 } from './bridge'
+import { applyAppearance, loadAppearance, stepAppearanceFontSize } from './theme'
 import { loadWebPlugins, saveWebPlugins, type WebPluginItem } from './webPlugins'
 import { initialState, reducer, type QueuedMessage } from './store'
 import type { HostEvent, Mode, NovelStatusReport, ReasoningEffort, SessionItem, UsageRange, UsageReport } from './types'
@@ -148,13 +148,6 @@ export default function App() {
     const v = Number(localStorage.getItem('pl.side.w'))
     return Number.isFinite(v) && v >= 180 ? v : 252
   })
-  const DEFAULT_ZOOM = 1.2
-  const zoomRef = useRef((() => {
-    const raw = localStorage.getItem('pl.zoom')
-    if (raw === null || raw.trim() === '') return DEFAULT_ZOOM
-    const v = Number(raw)
-    return Number.isFinite(v) ? Math.max(0.85, Math.min(1.3, Math.round(v * 20) / 20)) : DEFAULT_ZOOM
-  })())
   const reqRef = useRef(0)
   const requestedTurns = useRef(new Set<string>())
   const requestedFiles = useRef(new Set<string>())
@@ -332,7 +325,7 @@ export default function App() {
     })
     void sendCmd({ cmd: 'list-sessions' })
     void sendCmd({ cmd: 'resync' })
-    setDeskZoom(zoomRef.current)
+    applyAppearance(loadAppearance())
     return () => {
       off()
       offShell()
@@ -410,38 +403,24 @@ export default function App() {
     }
   }, [state.running])
 
-  // Ctrl + 滚轮 / Ctrl + +/-/0 缩放边界控制（85% ~ 130%，避免字体过小看不清或把布局撑乱）
+  // Ctrl + 滚轮 / Ctrl + +/-/0 与通用设置「字号」双向同步（11px ~ 18px 对应 85% ~ 130%）
   useEffect(() => {
-    const MIN_ZOOM = 0.85
-    const MAX_ZOOM = 1.3
-    const STEP = 0.05
-    const applyZoom = (next: number) => {
-      const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(next * 100) / 100))
-      if (!setDeskZoom(clamped)) return
-      zoomRef.current = clamped
-      try {
-        localStorage.setItem('pl.zoom', String(clamped))
-      } catch {
-        /* ignore */
-      }
-    }
     const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey || e.deltaY === 0 || !hasWebView()) return
+      if (!e.ctrlKey || e.deltaY === 0) return
       e.preventDefault()
-      const delta = e.deltaY < 0 ? STEP : -STEP
-      applyZoom(zoomRef.current + delta)
+      stepAppearanceFontSize(e.deltaY < 0 ? 1 : -1)
     }
     const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.altKey || e.metaKey || !hasWebView()) return
+      if (!e.ctrlKey || e.altKey || e.metaKey) return
       if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
         e.preventDefault()
-        applyZoom(zoomRef.current + STEP)
+        stepAppearanceFontSize(1)
       } else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
         e.preventDefault()
-        applyZoom(zoomRef.current - STEP)
+        stepAppearanceFontSize(-1)
       } else if (e.key === '0' || e.code === 'Numpad0') {
         e.preventDefault()
-        applyZoom(DEFAULT_ZOOM)
+        stepAppearanceFontSize('reset')
       }
     }
     window.addEventListener('wheel', onWheel, { passive: false })

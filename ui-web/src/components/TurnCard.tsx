@@ -70,8 +70,20 @@ function TurnCardView({
         break
       }
     }
-    // 系统提示（如「已自动压缩早期历史」）常驻显示，不藏进过程折叠里
-    const systemNotices = model.blocks.filter((b): b is NoticeBlock => b.kind === 'notice')
+    // 系统提示（如「已自动压缩早期历史」）常驻显示，不藏进过程折叠里；
+    // 同一轮若跨多步触发了多次上下文自动压缩，合并为一条汇总提示，避免连续堆叠
+    const rawNotices = model.blocks.filter((b): b is NoticeBlock => b.kind === 'notice')
+    const compactNotices = rawNotices.filter((n) => n.text.includes('上下文接近窗口上限') || n.text.includes('已自动精简') || n.text.includes('已自动压缩'))
+    const systemNotices: NoticeBlock[] =
+      compactNotices.length <= 1
+        ? rawNotices
+        : [
+            ...rawNotices.filter((n) => !compactNotices.includes(n)),
+            {
+              ...compactNotices[compactNotices.length - 1]!,
+              text: `本轮共自动优化上下文 ${compactNotices.length} 次 · 最近一次：${compactNotices[compactNotices.length - 1]!.text.replace(/^上下文接近窗口上限，/, '')}`,
+            },
+          ]
     const trace = model.blocks.filter((b) => b !== pickedFinal && b.kind !== 'notice')
     return { finalBlock: pickedFinal, traceBlocks: trace, notices: systemNotices }
   }, [model.blocks])

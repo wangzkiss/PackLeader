@@ -463,3 +463,77 @@ test('ReadModel：手动 /compact 轮在对话流中投影为可见任务卡，�
     rm.close()
   }
 })
+
+test('Agent.compactIfNeeded：剪枝仅小幅泄压（未低于迟滞目标线 68%）时直接继续摘要，不拆成连续两次压缩', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-compact-hyst-'))
+  const s = await Session.create(dataDir, { cwd: dataDir, model: 'test-model', baseURL: 'u', mode: 'full', version: '0' })
+
+  // 制造 3 轮历史，第 1 轮带一条 12KB 大工具输出（剪枝大约只省 ~7KB ≈ 1750 token）
+  await s.append({ kind: 'turn/start', turn: 1 })
+  await s.append({ kind: 'user/message', text: '第 1 轮分析' })
+  await s.append({
+    kind: 'assistant/message',
+    text: '先读文件',
+    reasoning: '',
+    toolCalls: [{ id: 'c1', name: 'read', args: { path: 'big.txt' } }],
+    ms: 10,
+    finish: 'tool_calls',
+  })
+  await s.append({ kind: 'tool/result', callId: 'c1', name: 'read', ok: true, content: 'A'.repeat(12_000), ms: 5 })
+  await s.append({ kind: 'assistant/message', text: '第 1 轮结论', reasoning: '', toolCalls: [], ms: 10, finish: 'stop' })
+  await s.append({ kind: 'turn/end', turn: 1, reason: 'done' })
+
+  for (let t = 2; t <= 3; t++) {
+    await s.append({ kind: 'turn/start', turn: t })
+    await s.append({ kind: 'user/message', text: `第 ${t} 轮提问 ` + 'Q'.repeat(3000) })
+    await s.append({ kind: 'assistant/message', text: `第 ${t} 轮回答 ` + 'R'.repeat(3000), reasoning: '', toolCalls: [], ms: 10, finish: 'stop' })
+    await s.append({ kind: 'turn/end', turn: t, reason: 'done' })
+  }
+
+  // 窗口 12k → 触发线 9.6k，迟滞目标线 8.16k，retainTokens = 1.92k；当前真实 usage.prompt = 10.2k
+  // 剪枝 12KB 仅省 ~1.7k token，剩余 ~8.5k 仍在 8.16k 迟滞线以上，必须当次直接进入阶段 2 摘要
+  await s.append({ kind: 'llm/usage', prompt: 10_200, completion: 200, cacheRead: 0, model: 'test-model' })
+
+  const notices: string[] = []
+  let llmCalls = 0
+  const fakeLlm = {
+    cfg: { model: 'test-model' },
+    async chat() {
+      llmCalls++
+      return {
+        text: '## 原始目标与约束\n- 压缩摘要',
+        reasoning: '',
+        toolCalls: [],
+        usage: { prompt: 2000, completion: 50, cacheRead: 0, cacheWrite: 0 },
+        ms: 5,
+        finish: 'stop',
+      }
+    },
+  } as unknown as OpenAiClient
+
+  const audit = await Audit.open(join(dataDir, 'audit.db'))
+  try {
+    const agent = new Agent({
+      session: s,
+      llm: fakeLlm,
+      tools: new ToolRegistry(),
+      policy: new Policy(dataDir, 'full'),
+      broker: new ApprovalBroker('allow'),
+      checkpoints: new Checkpoints(dataDir),
+      audit,
+      dataDir,
+      contextWindow: 12_000,
+      renderer: { onNotice: (msg) => notices.push(msg) },
+    })
+
+    const r = await agent.compactIfNeeded(10)
+    assert.ok(r)
+    assert.ok(r.prunedTools >= 1, '阶段 1 应执行剪枝')
+    assert.ok(r.summary.length > 0, '剪枝后仍在 68% 迟滞线以上，应同一次直接完成阶段 2 摘要')
+    assert.equal(llmCalls, 1)
+    assert.equal(notices.length, 1, '只发一条合并后的压缩通知')
+    assert.match(notices[0]!, /精简.*并压缩早期历史/)
+  } finally {
+    audit.close()
+  }
+})

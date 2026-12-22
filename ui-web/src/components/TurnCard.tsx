@@ -40,6 +40,7 @@ function TurnCardView({
   onRetry,
   onEdit,
   running,
+  isLast,
   fileUrls,
   onPreview,
 }: {
@@ -51,6 +52,7 @@ function TurnCardView({
   onRetry?: (text: string) => void
   onEdit?: (text: string) => void
   running?: boolean
+  isLast?: boolean
   fileUrls?: Record<string, string>
   onPreview?: (path: string) => void
 }) {
@@ -197,6 +199,74 @@ function TurnCardView({
         </div>
       )}
       <TodoCard items={todo} />
+      {isLast && !running && t.status !== 'done' && (
+        <TurnInterruptBanner
+          status={t.status}
+          error={
+            t.error ||
+            (() => {
+              const endEv = events?.find((ev) => ev.kind === 'turn/end' && typeof ev.error === 'string' && ev.error)
+              return endEv ? String(endEv.error) : ''
+            })()
+          }
+          userText={t.userText}
+          onContinue={() => onRetry?.('继续完成刚才未完成的任务')}
+          onRetryOriginal={t.userText && t.status === 'error' ? () => onRetry?.(t.userText) : undefined}
+        />
+      )}
+    </div>
+  )
+}
+
+export function TurnInterruptBanner({
+  status,
+  error,
+  userText,
+  onContinue,
+  onRetryOriginal,
+}: {
+  status: string
+  error?: string
+  userText?: string
+  onContinue: () => void
+  onRetryOriginal?: () => void
+}) {
+  const title =
+    status === 'error'
+      ? '本轮因异常中断'
+      : status === 'cancelled'
+        ? '本轮已手动中断'
+        : status === 'max-steps'
+          ? '本轮已达步数上限，任务可能尚未全部完成'
+          : '本轮上次未正常收尾'
+  const hint =
+    error?.trim() ||
+    (status === 'error'
+      ? '执行过程中发生错误（已完成的前序结果仍保留在上下文中），可直接点击「继续」从断点恢复。'
+      : status === 'cancelled'
+        ? '已完成的前序结果仍保留在上下文中，需要时可点击「继续」接着往下做。'
+        : '可点击「继续」从当前进度接着完成剩余步骤。')
+  return (
+    <div className={`turn-interrupt-card ${status === 'error' ? 'err' : 'warn'}`} role="alert">
+      <div className="turn-interrupt-body">
+        <div className="turn-interrupt-title">
+          <span className="turn-interrupt-icon" aria-hidden>
+            {status === 'error' ? '!' : '↻'}
+          </span>
+          <span>{title}</span>
+        </div>
+        <div className="turn-interrupt-detail">{hint}</div>
+      </div>
+      <div className="turn-interrupt-actions">
+        <button type="button" className="turn-interrupt-btn primary" onClick={onContinue}>
+          继续执行
+        </button>
+        {onRetryOriginal && userText && (
+          <button type="button" className="turn-interrupt-btn" onClick={onRetryOriginal} title="重新发送本轮原问题">
+            重发原问题
+          </button>
+        )}
+      </div>
     </div>
   )
 }

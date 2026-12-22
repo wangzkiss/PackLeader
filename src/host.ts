@@ -1298,11 +1298,13 @@ async function main(): Promise<void> {
           run.turnPerf = null
         }
         if (activeRuns.get(sid) === run) {
-          send({ type: 'error', session: sid, message: (e as Error).message })
+          const errMsg = (e as Error).message
+          send({ type: 'error', session: sid, message: errMsg })
           send({
             type: 'turn-end',
             session: sid,
             reason: 'error',
+            error: errMsg,
             ms: Date.now() - t0,
             text: '',
             stats: run.timeline.stats(),
@@ -2643,7 +2645,7 @@ async function main(): Promise<void> {
           const msg = `压缩失败：${(e as Error).message}`
           await session.append({ kind: 'turn/end', turn, reason: 'error', error: msg })
           send({ type: 'assistant-end', session: session.id, text: msg })
-          send({ type: 'turn-end', session: session.id, turn, reason: 'error', ms: Date.now() - t0, text: msg })
+          send({ type: 'turn-end', session: session.id, turn, reason: 'error', error: msg, ms: Date.now() - t0, text: msg })
           send({ type: 'error', message: msg })
         }
         break

@@ -705,9 +705,17 @@ const applyEvent = (s: State, e: HostEvent): State => {
       const status = String(e.reason ?? 'done') as LiveTurn['status']
       const now = typeof e.at === 'number' && e.at > 0 ? e.at : Date.now()
       const steps = updateLastStep(s.live, (cur) => closeStepThought(cur, now))
+      const errText = typeof e.error === 'string' && e.error.trim() ? e.error.trim() : undefined
       return {
         ...next,
-        live: { ...s.live, status, ms: Number(e.ms ?? 0), text: s.live.text || String(e.text ?? ''), steps },
+        live: {
+          ...s.live,
+          status,
+          ...(errText ? { error: errText } : {}),
+          ms: Number(e.ms ?? 0),
+          text: s.live.text || String(e.text ?? ''),
+          steps,
+        },
         running: runningHere,
         runningSessions,
         runningSession: runningSessions[0] ?? null,

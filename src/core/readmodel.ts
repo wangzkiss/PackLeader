@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS turns (
   todo_json TEXT NOT NULL DEFAULT '[]',
   user_files_json TEXT NOT NULL DEFAULT '[]',
   segments_json TEXT NOT NULL DEFAULT '[]',
+  error_text TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (session_id, turn)
 );
 CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id, seq);
@@ -114,6 +115,8 @@ export interface TurnSummary {
   tools: Array<{ id?: string; name: string; ok?: boolean; ms?: number }>
   todo: TodoItem[]
   segments?: TurnSegment[]
+  /** 本轮异常中断时的具体错误信息（来自 turn/end.error） */
+  error?: string
 }
 
 export interface SessionRow {
@@ -180,6 +183,7 @@ const summaryOf = (events: SessionEvent[], span: TurnSpan): TurnSummary => {
   let userFiles: Array<{ name: string; path: string; bytes?: number }> = []
   let finalText = ''
   let status = 'running'
+  let errorText = ''
   let startedAt = 0
   let endedAt = 0
   let steps = 0
@@ -378,6 +382,7 @@ const summaryOf = (events: SessionEvent[], span: TurnSpan): TurnSummary => {
     } else if (e.kind === 'turn/end') {
       status = e.reason
       endedAt = e.at
+      if (typeof e.error === 'string' && e.error.trim()) errorText = clip(e.error.trim(), 1000)
     }
   }
   flushProc()
@@ -427,6 +432,7 @@ const summaryOf = (events: SessionEvent[], span: TurnSpan): TurnSummary => {
     startSeq: events[span.from]?.seq ?? 0,
     endSeq: events[span.to - 1]?.seq ?? 0,
     status,
+    ...(errorText ? { error: errorText } : {}),
     userText,
     ...(userFiles.length ? { files: userFiles } : {}),
     finalText,
@@ -453,6 +459,7 @@ export class ReadModel {
     try { db.exec("ALTER TABLE turns ADD COLUMN todo_json TEXT NOT NULL DEFAULT '[]'") } catch { /* 已经是新表 */ }
     try { db.exec("ALTER TABLE turns ADD COLUMN user_files_json TEXT NOT NULL DEFAULT '[]'") } catch { /* 已经是新表 */ }
     try { db.exec("ALTER TABLE turns ADD COLUMN segments_json TEXT NOT NULL DEFAULT '[]'") } catch { /* 已经是新表 */ }
+    try { db.exec("ALTER TABLE turns ADD COLUMN error_text TEXT NOT NULL DEFAULT ''") } catch { /* 已经是新表 */ }
     // 全文检索表（FTS5 trigram 支持中英文子串）；老库升级时自动从 turns 回填
     let ftsOk = false
     try {
@@ -584,18 +591,19 @@ export class ReadModel {
     try {
       this.stmt(
         `INSERT INTO turns(session_id, turn, start_seq, end_seq, status, user_text, final_text,
-                           started_at, ended_at, ms, steps, tool_count, tools_json, todo_json, user_files_json, segments_json)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                           started_at, ended_at, ms, steps, tool_count, tools_json, todo_json, user_files_json, segments_json, error_text)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(session_id, turn) DO UPDATE SET
            start_seq=excluded.start_seq, end_seq=excluded.end_seq, status=excluded.status,
            user_text=excluded.user_text, final_text=excluded.final_text,
            started_at=excluded.started_at, ended_at=excluded.ended_at, ms=excluded.ms,
            steps=excluded.steps, tool_count=excluded.tool_count, tools_json=excluded.tools_json,
-           todo_json=excluded.todo_json, user_files_json=excluded.user_files_json, segments_json=excluded.segments_json`,
+           todo_json=excluded.todo_json, user_files_json=excluded.user_files_json, segments_json=excluded.segments_json,
+           error_text=excluded.error_text`,
       ).run(
         sessionId, t.turn, t.startSeq, t.endSeq, t.status, t.userText, t.finalText,
         t.startedAt, t.endedAt, t.ms, t.steps, t.toolCount, JSON.stringify(t.tools), JSON.stringify(t.todo),
-        JSON.stringify(t.files ?? []), JSON.stringify(t.segments ?? []),
+        JSON.stringify(t.files ?? []), JSON.stringify(t.segments ?? []), t.error ?? '',
       )
       if (this.hasFts) {
         // FTS 索引合并所有阶段结论与中途插话，让侧边栏搜索能搜到中间结论
@@ -727,16 +735,18 @@ export class ReadModel {
     try {
       return (this.stmt(
         `SELECT turn, start_seq, end_seq, status, user_text, final_text, started_at, ended_at,
-                ms, steps, tool_count, tools_json, todo_json, user_files_json, segments_json
+                ms, steps, tool_count, tools_json, todo_json, user_files_json, segments_json, error_text
          FROM turns WHERE session_id=? ORDER BY turn`,
       ).all(sessionId) as Array<Record<string, unknown>>).map((r) => {
         const files = JSON.parse(String(r.user_files_json ?? '[]')) as NonNullable<TurnSummary['files']>
         const segments = JSON.parse(String(r.segments_json ?? '[]')) as TurnSegment[]
+        const errorText = String(r.error_text ?? '')
         return {
           turn: Number(r.turn),
           startSeq: Number(r.start_seq),
           endSeq: Number(r.end_seq),
           status: String(r.status ?? 'running'),
+          ...(errorText ? { error: errorText } : {}),
           userText: String(r.user_text ?? ''),
           ...(files.length ? { files } : {}),
           finalText: String(r.final_text ?? ''),

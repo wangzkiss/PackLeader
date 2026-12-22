@@ -777,9 +777,13 @@ export default function App() {
 
   const followUpSuggestion = useMemo(() => {
     if (state.running) return ''
-    const liveText = state.live && state.live.status !== 'running' ? state.live.text : ''
-    const lastTurnText = state.turns.length > 0 ? state.turns[state.turns.length - 1]!.finalText : ''
-    return extractFollowUpSuggestion(liveText || lastTurnText)
+    if (state.live && state.live.status !== 'running') {
+      if (state.live.status !== 'done') return '继续完成刚才未完成的任务'
+      if (state.live.text) return extractFollowUpSuggestion(state.live.text)
+    }
+    const lastTurn = state.turns.length > 0 ? state.turns[state.turns.length - 1] : undefined
+    if (lastTurn && lastTurn.status !== 'done') return '继续完成刚才未完成的任务'
+    return extractFollowUpSuggestion(lastTurn?.finalText)
   }, [state.running, state.live, state.turns])
 
   const sendQueuedNow = useCallback(
@@ -1147,6 +1151,8 @@ export default function App() {
                           live={state.live}
                           onUndoMemory={onUndoMemory}
                           onEdit={(text) => setComposerDraft({ id: Date.now(), text })}
+                          onContinue={() => sendText('继续完成刚才未完成的任务')}
+                          onRetryOriginal={sendText}
                           fileUrls={fileUrls}
                           onPreview={setPreview}
                         />
@@ -1154,6 +1160,7 @@ export default function App() {
                         (() => {
                           const t = state.turns.find((x) => x.turn === (item as { turn: number }).turn)
                           if (!t) return null
+                          const isLast = !state.live && state.turns[state.turns.length - 1]?.turn === t.turn
                           return (
                             <TurnCard
                               t={t}
@@ -1164,6 +1171,7 @@ export default function App() {
                               onRetry={sendText}
                               onEdit={(text) => setComposerDraft({ id: Date.now(), text })}
                               running={state.running}
+                              isLast={isLast}
                               fileUrls={fileUrls}
                               onPreview={setPreview}
                             />

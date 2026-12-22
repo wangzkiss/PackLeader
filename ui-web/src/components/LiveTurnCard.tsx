@@ -4,6 +4,7 @@ import type { LiveTurn } from '../types'
 import { TodoCard } from './TodoCard'
 import { TurnTimelineFlow } from './TurnTimelineFlow'
 import { UserBubble } from './UserBubble'
+import { TurnInterruptBanner } from './TurnCard'
 
 const mmss = (ms: number): string => {
   const s = Math.max(0, Math.floor(ms / 1000))
@@ -25,12 +26,16 @@ function LiveTurnCardView({
   live,
   onUndoMemory,
   onEdit,
+  onContinue,
+  onRetryOriginal,
   fileUrls,
   onPreview,
 }: {
   live: LiveTurn
   onUndoMemory: (ids: string[]) => void
   onEdit?: (text: string) => void
+  onContinue?: () => void
+  onRetryOriginal?: (text: string) => void
   fileUrls?: Record<string, string>
   onPreview?: (path: string) => void
 }) {
@@ -149,6 +154,15 @@ function LiveTurnCardView({
             </div>
           ))}
         </div>
+      )}
+      {!running && live.status !== 'done' && onContinue && (
+        <TurnInterruptBanner
+          status={live.status}
+          error={live.error}
+          userText={live.userText}
+          onContinue={onContinue}
+          onRetryOriginal={live.userText && live.status === 'error' && onRetryOriginal ? () => onRetryOriginal(live.userText) : undefined}
+        />
       )}
     </div>
   )

@@ -113,6 +113,7 @@ export interface SessionTurn {
   tools: Array<{ id?: string; name: string; ok?: boolean; ms?: number }>
   todo?: TodoItem[]
   segments?: TurnSegment[]
+  error?: string
 }
 
 export interface ToolImage {
@@ -185,6 +186,7 @@ export interface LiveTurn {
   memories: MemoryItem[]
   todo: TodoItem[]
   status: 'running' | 'done' | 'error' | 'cancelled' | 'max-steps'
+  error?: string
   ms: number
   step: number
   startedAt: number

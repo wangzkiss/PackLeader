@@ -381,7 +381,7 @@ export async function initNovel(
   await writeJson(join(novelDir, 'memory/quality.json'), [])
   await writeFile(
     join(novelDir, 'style/guide.md'),
-    `# 文风指南\n\n- 人称：${meta.pov}\n- 节奏：段落精炼、每 600~800 字有情绪推进或信息增量、章末留钩子\n- 禁用词：\n`,
+    `# 文风指南\n\n- 人称：${meta.pov}\n- 节奏：段落精炼、每 600~800 字有情绪推进或信息增量、章末留钩子\n- 对话与旁白：严禁连续 ≥4 段无对话的纯旁白/内心戏；多人戏隔 2~3 段必有台词交锋，单人独处/修炼/试验戏隔 2~3 段穿插带引号的短促自语/低念或外部声响打断\n- 禁用词：\n`,
     'utf8',
   )
   return meta
@@ -961,20 +961,29 @@ export async function checkChapterText(
       .map((p) => p.trim())
       .filter((p) => p.length >= 40)
     let streak = 0
+    let streakStart = 0
     let maxStreak = 0
-    for (const p of paras) {
-      if (/[「」“”"『』]/.test(p)) streak = 0
-      else {
+    let maxStart = 0
+    for (let i = 0; i < paras.length; i++) {
+      const p = paras[i]!
+      if (/[「」“”"『』]/.test(p)) {
+        streak = 0
+      } else {
+        if (streak === 0) streakStart = i
         streak++
-        if (streak > maxStreak) maxStreak = streak
+        if (streak > maxStreak) {
+          maxStreak = streak
+          maxStart = streakStart
+        }
       }
     }
     if (maxStreak >= 4) {
+      const head = (paras[maxStart] ?? '').slice(0, 18).replace(/\s+/g, ' ')
       issues.push({
-        level: 'info',
+        level: maxStreak >= 6 ? 'warn' : 'info',
         rule: 'ai-cliche',
         chapter: cid,
-        message: `检测到连续 ${maxStreak} 段无对话的纯旁白/内心戏，建议穿插动作交锋或人物对话以提节奏`,
+        message: `检测到连续 ${maxStreak} 段无对话的纯旁白/内心戏（起于「${head}…」），请在其中穿插人物短对话、低念自语或动作交锋以提节奏`,
       })
     }
   }

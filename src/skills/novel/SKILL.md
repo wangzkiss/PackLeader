@@ -52,6 +52,6 @@
 ## 写作纪律
 
 1. **先装包再动笔**：写任何一章前，必须先调用 `novel(action=status)` 与 `novel(action=context_pack, chapter=N)`，严禁凭对话记忆编造设定或人物状态。
-2. **一章一审一提交**：正文写完先 `novel_write(action=chapter_write)` 按规则检查修正；若开启自动审校，按 `novel(action=review_guide)` 派 `subagent`（如插件配置了 `reviewerModel` 则显式指定 `model`）做 40 分制审校（≥32 且无 P0 不碰全文，否则只改问题段落），并用 `novel_write(action=quality_record)` 落盘评分；最后 `novel_write(action=chapter_commit)` 提交。
+2. **一章一审一提交**：正文写完先 `novel_write(action=chapter_write)`；若返回任何 `error`、`warn` 或 `ai-cliche`（如连续 ≥4 段无对话纯旁白、高频「不是…而是…」），**必须先针对提示的起始段落做局部改写并重新 `chapter_write` 消除问题**；若开启自动审校，再按 `novel(action=review_guide)` 派 `subagent`（如插件配置了 `reviewerModel` 则显式指定 `model`）做 40 分制审校（≥32 且无 P0 不碰全文，否则只改问题段落），并用 `novel_write(action=quality_record)` 落盘评分；最后 `novel_write(action=chapter_commit)` 提交。
 3. **重大变更先问作者**：总纲、卷纲、硬设定（`rules.md`）、核心人物生死、覆盖已提交章节、跨章批量替换，先征得作者同意。
 4. **保持原创**：不得复制他人作品；风格参考仅来自用户自己放入 `style/samples/` 的样章。

@@ -521,8 +521,12 @@ export function createNovelTools(opts: {
             storyTime: optString(args, 'story_time'),
             status: statusRaw === 'reviewed' ? 'reviewed' : 'draft',
           })
+          const mustFix = res.issues.some((it) => it.level === 'error' || it.level === 'warn' || it.rule === 'ai-cliche')
+          const fixHint = mustFix
+            ? '\n[提交前必做] 检测到上述规则或节奏问题（含 ai-cliche 连续纯旁白），请先针对对应起始段落局部改写并重新调用 chapter_write 验证消除后再 chapter_commit。'
+            : ''
           return {
-            content: `已写入章节草稿 ${res.id}《${title}》（${res.words} 字）→ ${res.path}\n${formatIssues(res.issues)}`,
+            content: `已写入章节草稿 ${res.id}《${title}》（${res.words} 字）→ ${res.path}\n${formatIssues(res.issues)}${fixHint}`,
             exitCode: 0,
           }
         }

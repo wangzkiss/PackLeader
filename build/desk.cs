@@ -357,6 +357,7 @@ namespace PackLeader
         }
 
         private NotifyIcon _tray;
+        private MiniPlayerForm _miniPlayer;
         private bool _exiting;
         private System.Windows.Forms.Timer _resTimer;
         private DateTime _resAt = DateTime.MinValue;
@@ -707,11 +708,13 @@ namespace PackLeader
                 if (t == "pick-files") { PickFiles(); return; }
                 if (t == "pick-images") { PickImages(); return; }
                 if (t == "pick-kb") { PickKnowledge(); return; }
+                if (t == "pick-txt") { PickTxtBook(); return; }
                 if (t == "paste-image") { PasteImage(); return; }
                 if (t == "pick-folder") { PickFolder(); return; }
                 if (t == "read-file") { ReadFileForUi(line); return; }
                 if (t == "window") { WindowAction(line); return; }
                 if (t == "zoom") { HandleZoomMessage(line); return; }
+                if (t == "mini-player") { HandleMiniPlayerMessage(line); return; }
                 if (t == "web-plugin") { HandleWebPluginMessage(line); return; }
                 if (t == "perf") { ReadPerf(line); return; }
             }
@@ -1113,6 +1116,27 @@ namespace PackLeader
             catch (Exception ex) { Log("pick-images: " + ex.Message); }
         }
 
+        private void PickTxtBook()
+        {
+            try
+            {
+                using (OpenFileDialog dlg = new OpenFileDialog())
+                {
+                    dlg.Title = "导入 TXT 小说文档";
+                    dlg.Multiselect = false;
+                    dlg.Filter = "TXT 小说文档 (*.txt)|*.txt|所有文件 (*.*)|*.*";
+                    if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dlg.FileName))
+                    {
+                        if (_web != null && _web.CoreWebView2 != null)
+                        {
+                            _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"txt-picked\",\"path\":" + SimpleJson.Quote(dlg.FileName) + "}");
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { Log("pick-txt: " + ex.Message); }
+        }
+
         private void PickKnowledge()
         {
             try
@@ -1230,6 +1254,83 @@ namespace PackLeader
             return "\"" + (s ?? "").Replace("\"", "\\\"") + "\"";
         }
 
+        private void HandleMiniPlayerMessage(string json)
+        {
+            bool visible = JsonBool(json, "visible", false);
+            if (!visible)
+            {
+                if (_miniPlayer != null && !_miniPlayer.IsDisposed && _miniPlayer.Visible)
+                {
+                    _miniPlayer.Hide();
+                }
+                return;
+            }
+            string status = JsonField(json, "status");
+            if (string.IsNullOrEmpty(status)) status = "播放中";
+            bool playing = JsonBool(json, "playing", false);
+            bool loading = JsonBool(json, "loading", false);
+            bool canPrev = JsonBool(json, "canPrev", false);
+            bool canNext = JsonBool(json, "canNext", false);
+            double progress = JsonDouble(json, "progress", 0);
+
+            if (_miniPlayer == null || _miniPlayer.IsDisposed)
+            {
+                _miniPlayer = new MiniPlayerForm(OnMiniPlayerAction);
+                _miniPlayer.PositionNear(this.Bounds);
+            }
+            _miniPlayer.UpdateState(status, playing, loading, canPrev, canNext, progress);
+            if (!_miniPlayer.Visible)
+            {
+                _miniPlayer.ShowInactive();
+            }
+        }
+
+        private void OnMiniPlayerAction(string action)
+        {
+            if (action == "restore")
+            {
+                Restore();
+            }
+            if (_web == null || _web.CoreWebView2 == null) return;
+            try
+            {
+                _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"mini-player-action\",\"action\":\"" + action + "\"}");
+            }
+            catch { }
+        }
+
+        private static bool JsonBool(string json, string key, bool fallback)
+        {
+            if (string.IsNullOrEmpty(json)) return fallback;
+            string pat = "\"" + key + "\":";
+            int i = json.IndexOf(pat, StringComparison.Ordinal);
+            if (i < 0) return fallback;
+            int p = i + pat.Length;
+            while (p < json.Length && (json[p] == ' ' || json[p] == '\t')) p++;
+            if (p + 4 <= json.Length && json.Substring(p, 4) == "true") return true;
+            if (p + 5 <= json.Length && json.Substring(p, 5) == "false") return false;
+            return fallback;
+        }
+
+        private static double JsonDouble(string json, string key, double fallback)
+        {
+            if (string.IsNullOrEmpty(json)) return fallback;
+            string pat = "\"" + key + "\":";
+            int i = json.IndexOf(pat, StringComparison.Ordinal);
+            if (i < 0) return fallback;
+            int p = i + pat.Length;
+            while (p < json.Length && (json[p] == ' ' || json[p] == '\t')) p++;
+            int start = p;
+            while (p < json.Length && ((json[p] >= '0' && json[p] <= '9') || json[p] == '.' || json[p] == '-')) p++;
+            if (p <= start) return fallback;
+            double v;
+            if (double.TryParse(json.Substring(start, p - start), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v))
+            {
+                return v;
+            }
+            return fallback;
+        }
+
         private void OnClosing(object sender, FormClosingEventArgs e)
         {
             if (!_exiting && _tray != null && e.CloseReason == CloseReason.UserClosing)
@@ -1239,6 +1340,7 @@ namespace PackLeader
                 return;
             }
             _closing = true;
+            try { if (_miniPlayer != null && !_miniPlayer.IsDisposed) _miniPlayer.Close(); } catch { }
             try { if (_hostIn != null) _hostIn.Close(); } catch { }
             try
             {
@@ -1387,6 +1489,471 @@ namespace PackLeader
             p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
             p.CloseFigure();
             return p;
+        }
+    }
+
+
+    /** 桌面级原生悬浮迷你播放窗：置顶、无边框圆角、支持跨屏全桌面任意拖拽，主窗口最小化后仍可操控 */
+    internal sealed class MiniPlayerForm : Form
+    {
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        private const int SW_SHOWNOACTIVATE = 4;
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOSIZE = 0x0001;
+
+        private readonly Action<string> _onAction;
+        private string _status = "播放中";
+        private bool _playing;
+        private bool _loading;
+        private bool _canPrev;
+        private bool _canNext;
+        private double _progress;
+        private int _hoverBtn = -1;
+        private int _animTick;
+        private readonly System.Windows.Forms.Timer _animTimer;
+
+        private bool _dragging;
+        private Point _dragStartScreen;
+        private Point _dragStartForm;
+
+        // 5 个按钮区域：0=prev, 1=toggle, 2=next, 3=restore, 4=close
+        private readonly Rectangle[] _btns = new Rectangle[5];
+        private static readonly string[] BtnActions = new string[] { "prev", "toggle", "next", "restore", "close" };
+        private static readonly string[] BtnTips = new string[] { "上一节", "暂停 / 继续", "下一节", "展开阅读界面", "停止并关闭" };
+        private readonly ToolTip _tip;
+        private int _tipBtn = -1;
+
+        public MiniPlayerForm(Action<string> onAction)
+        {
+            _onAction = onAction;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            ShowInTaskbar = false;
+            DoubleBuffered = true;
+            ClientSize = new Size(324, 52);
+            BackColor = Color.FromArgb(0x13, 0x15, 0x1A);
+
+            // 布局右侧 5 个按钮（高 28，垂直居中 y=11）
+            _btns[0] = new Rectangle(170, 11, 26, 28);
+            _btns[1] = new Rectangle(200, 10, 30, 30);
+            _btns[2] = new Rectangle(234, 11, 26, 28);
+            _btns[3] = new Rectangle(264, 11, 26, 28);
+            _btns[4] = new Rectangle(292, 11, 26, 28);
+
+            _tip = new ToolTip();
+            _tip.InitialDelay = 350;
+
+            _animTimer = new System.Windows.Forms.Timer();
+            _animTimer.Interval = 90;
+            _animTimer.Tick += delegate
+            {
+                if (_playing || _loading)
+                {
+                    _animTick++;
+                    Invalidate(new Rectangle(10, 10, 30, 30));
+                }
+            };
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW（不在 Alt+Tab 中出现）
+                cp.ExStyle |= 0x00000008; // WS_EX_TOPMOST
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                int round = 2; // DWMWCP_ROUND
+                DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
+            }
+            catch { }
+        }
+
+        public void ShowInactive()
+        {
+            if (!IsHandleCreated) CreateHandle();
+            ShowWindow(Handle, SW_SHOWNOACTIVATE);
+            SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            Visible = true;
+            _animTimer.Start();
+            Invalidate();
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (!Visible) _animTimer.Stop();
+            else _animTimer.Start();
+        }
+
+        public void UpdateState(string status, bool playing, bool loading, bool canPrev, bool canNext, double progress)
+        {
+            _status = status;
+            _playing = playing;
+            _loading = loading;
+            _canPrev = canPrev;
+            _canNext = canNext;
+            _progress = Math.Max(0, Math.Min(100, progress));
+            Invalidate();
+        }
+
+        private static string PosFilePath()
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PackLeader");
+            return Path.Combine(dir, "mini-player-pos.txt");
+        }
+
+        public void PositionNear(Rectangle ownerBounds)
+        {
+            Point saved;
+            if (TryLoadPos(out saved) && IsOnAnyScreen(saved, Size))
+            {
+                Location = saved;
+                return;
+            }
+            Rectangle wa = Screen.FromRectangle(ownerBounds).WorkingArea;
+            int x = ownerBounds.Right - Width - 28;
+            int y = ownerBounds.Bottom - Height - 28;
+            if (x < wa.Left + 8) x = wa.Left + 8;
+            if (y < wa.Top + 8) y = wa.Top + 8;
+            if (x + Width > wa.Right - 8) x = wa.Right - Width - 8;
+            if (y + Height > wa.Bottom - 8) y = wa.Bottom - Height - 8;
+            Location = new Point(x, y);
+        }
+
+        private static bool IsOnAnyScreen(Point loc, Size sz)
+        {
+            Rectangle r = new Rectangle(loc, sz);
+            foreach (Screen s in Screen.AllScreens)
+            {
+                Rectangle inter = Rectangle.Intersect(r, s.WorkingArea);
+                if (inter.Width >= 80 && inter.Height >= 24) return true;
+            }
+            return false;
+        }
+
+        private static bool TryLoadPos(out Point pt)
+        {
+            pt = Point.Empty;
+            try
+            {
+                string p = PosFilePath();
+                if (!File.Exists(p)) return false;
+                string[] parts = File.ReadAllText(p, Encoding.UTF8).Trim().Split(',');
+                int x, y;
+                if (parts.Length == 2 && int.TryParse(parts[0], out x) && int.TryParse(parts[1], out y))
+                {
+                    pt = new Point(x, y);
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private void SavePos()
+        {
+            try
+            {
+                string p = PosFilePath();
+                string dir = Path.GetDirectoryName(p);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllText(p, Location.X + "," + Location.Y, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private int HitButton(Point p)
+        {
+            for (int i = 0; i < _btns.Length; i++)
+            {
+                if (_btns[i].Contains(p)) return i;
+            }
+            return -1;
+        }
+
+        private bool IsBtnEnabled(int idx)
+        {
+            if (idx == 0) return _canPrev;
+            if (idx == 2) return _canNext;
+            return true;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            int hit = HitButton(e.Location);
+            if (hit >= 0)
+            {
+                if (IsBtnEnabled(hit) && _onAction != null)
+                {
+                    _onAction(BtnActions[hit]);
+                }
+                return;
+            }
+            // 非按钮区域自由拖拽到全桌面任意位置（支持多显示器）
+            _dragging = true;
+            _dragStartScreen = Cursor.Position;
+            _dragStartForm = Location;
+            Capture = true;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (_dragging)
+            {
+                Point cur = Cursor.Position;
+                Location = new Point(_dragStartForm.X + (cur.X - _dragStartScreen.X), _dragStartForm.Y + (cur.Y - _dragStartScreen.Y));
+                return;
+            }
+            int hit = HitButton(e.Location);
+            Cursor = (hit >= 0 && IsBtnEnabled(hit)) ? Cursors.Hand : Cursors.SizeAll;
+            if (hit != _hoverBtn)
+            {
+                _hoverBtn = hit;
+                Invalidate();
+            }
+            if (hit != _tipBtn)
+            {
+                _tipBtn = hit;
+                if (hit >= 0) _tip.SetToolTip(this, BtnTips[hit]);
+                else _tip.SetToolTip(this, "按住可拖动到桌面任意位置");
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (_dragging)
+            {
+                _dragging = false;
+                Capture = false;
+                SavePos();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_hoverBtn != -1)
+            {
+                _hoverBtn = -1;
+                Invalidate();
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+            // 外框
+            using (Pen border = new Pen(Color.FromArgb(0x2D, 0x33, 0x40), 1f))
+            {
+                g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+            }
+
+            // 左侧蓝色音柱方块底板
+            Rectangle eqBox = new Rectangle(12, 13, 24, 24);
+            using (SolidBrush br = new SolidBrush(Color.FromArgb(0x1D, 0x24, 0x34)))
+            using (var gp = RoundPath(eqBox, 6))
+            {
+                g.FillPath(br, gp);
+            }
+            // 3 根律动音柱
+            int[] heights = new int[3];
+            if (_playing)
+            {
+                double t = _animTick * 0.55;
+                heights[0] = 5 + (int)(Math.Abs(Math.Sin(t)) * 9);
+                heights[1] = 6 + (int)(Math.Abs(Math.Sin(t + 1.1)) * 10);
+                heights[2] = 5 + (int)(Math.Abs(Math.Sin(t + 2.2)) * 8);
+            }
+            else if (_loading)
+            {
+                int h = 5 + (int)(Math.Abs(Math.Sin(_animTick * 0.3)) * 5);
+                heights[0] = h; heights[1] = h; heights[2] = h;
+            }
+            else
+            {
+                heights[0] = 6; heights[1] = 10; heights[2] = 7;
+            }
+            using (SolidBrush barBr = new SolidBrush(_playing ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0x88, 0x99, 0xB4)))
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    int bx = eqBox.X + 5 + i * 5;
+                    int bh = heights[i];
+                    int by = eqBox.Bottom - 5 - bh;
+                    g.FillRectangle(barBr, bx, by, 3, bh);
+                }
+            }
+
+            // 状态文字（如 播放中 · 2/84）
+            Rectangle textRect = new Rectangle(44, 10, 122, 30);
+            using (Font f = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Regular))
+            {
+                TextRenderer.DrawText(
+                    g,
+                    _status,
+                    f,
+                    textRect,
+                    Color.FromArgb(0xE2, 0xE6, 0xEF),
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            }
+
+            // 右侧 5 个按钮
+            for (int i = 0; i < _btns.Length; i++)
+            {
+                Rectangle r = _btns[i];
+                bool enabled = IsBtnEnabled(i);
+                bool hover = (_hoverBtn == i) && enabled;
+                bool isPrimary = (i == 1);
+
+                if (isPrimary)
+                {
+                    Color fill = hover ? Color.FromArgb(0x28, 0x2F, 0x3D) : Color.FromArgb(0x1C, 0x20, 0x2A);
+                    Color stroke = hover ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0x3B, 0x42, 0x52);
+                    using (var gp = RoundPath(r, 8))
+                    using (SolidBrush br = new SolidBrush(fill))
+                    using (Pen pen = new Pen(stroke, 1f))
+                    {
+                        g.FillPath(br, gp);
+                        g.DrawPath(pen, gp);
+                    }
+                }
+                else if (hover)
+                {
+                    Color fill = (i == 4) ? Color.FromArgb(0x3D, 0x1F, 0x24) : Color.FromArgb(0x24, 0x29, 0x36);
+                    using (var gp = RoundPath(r, 6))
+                    using (SolidBrush br = new SolidBrush(fill))
+                    {
+                        g.FillPath(br, gp);
+                    }
+                }
+
+                Color fg = !enabled
+                    ? Color.FromArgb(0x4A, 0x50, 0x5E)
+                    : (i == 4 && hover)
+                        ? Color.FromArgb(0xFC, 0xA5, 0xA5)
+                        : isPrimary
+                            ? Color.FromArgb(0xF1, 0xF5, 0xF9)
+                            : Color.FromArgb(0xB4, 0xBC, 0xCA);
+
+                DrawButtonGlyph(g, i, r, fg);
+            }
+
+            // 底部 2px 进度条
+            Rectangle progBg = new Rectangle(1, Height - 3, Width - 2, 2);
+            using (SolidBrush bgBr = new SolidBrush(Color.FromArgb(0x1E, 0x22, 0x2B)))
+            {
+                g.FillRectangle(bgBr, progBg);
+            }
+            int pw = (int)Math.Round((Width - 2) * (_progress / 100.0));
+            if (pw > 0)
+            {
+                using (SolidBrush fgBr = new SolidBrush(Color.FromArgb(0x4F, 0x8F, 0xF7)))
+                {
+                    g.FillRectangle(fgBr, 1, Height - 3, pw, 2);
+                }
+            }
+        }
+
+        private void DrawButtonGlyph(Graphics g, int idx, Rectangle r, Color color)
+        {
+            int cx = r.X + r.Width / 2;
+            int cy = r.Y + r.Height / 2;
+            using (Pen p = new Pen(color, 1.5f))
+            {
+                p.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                p.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                p.LineJoin = System.Drawing.Drawing2D.LineJoin.Round;
+
+                if (idx == 0) // <
+                {
+                    g.DrawLines(p, new Point[] { new Point(cx + 2, cy - 4), new Point(cx - 2, cy), new Point(cx + 2, cy + 4) });
+                }
+                else if (idx == 1) // 暂停 / 播放
+                {
+                    if (_playing)
+                    {
+                        using (SolidBrush br = new SolidBrush(color))
+                        {
+                            g.FillRectangle(br, cx - 4, cy - 5, 2.5f, 10f);
+                            g.FillRectangle(br, cx + 1.5f, cy - 5, 2.5f, 10f);
+                        }
+                    }
+                    else
+                    {
+                        using (SolidBrush br = new SolidBrush(color))
+                        {
+                            g.FillPolygon(br, new Point[] { new Point(cx - 3, cy - 5), new Point(cx + 5, cy), new Point(cx - 3, cy + 5) });
+                        }
+                    }
+                }
+                else if (idx == 2) // >
+                {
+                    g.DrawLines(p, new Point[] { new Point(cx - 2, cy - 4), new Point(cx + 2, cy), new Point(cx - 2, cy + 4) });
+                }
+                else if (idx == 3) // ⤢ 展开
+                {
+                    g.DrawLine(p, cx - 4, cy + 4, cx + 4, cy - 4);
+                    g.DrawLines(p, new Point[] { new Point(cx, cy - 4), new Point(cx + 4, cy - 4), new Point(cx + 4, cy) });
+                    g.DrawLines(p, new Point[] { new Point(cx - 4, cy), new Point(cx - 4, cy + 4), new Point(cx, cy + 4) });
+                }
+                else if (idx == 4) // × 关闭
+                {
+                    g.DrawLine(p, cx - 4, cy - 4, cx + 4, cy + 4);
+                    g.DrawLine(p, cx + 4, cy - 4, cx - 4, cy + 4);
+                }
+            }
+        }
+
+        private static System.Drawing.Drawing2D.GraphicsPath RoundPath(Rectangle r, int rad)
+        {
+            int d = rad * 2;
+            var p = new System.Drawing.Drawing2D.GraphicsPath();
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _animTimer.Stop();
+                _animTimer.Dispose();
+                _tip.Dispose();
+            }
+            base.Dispose(disposing);
         }
     }
 

@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } f
 import type { ClipboardEvent, DragEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { createStickController, type StickController } from './stick'
+import { extractFollowUpSuggestion } from './suggestion'
 import {
   closeWebPlugin,
   hasBridge,
@@ -774,6 +775,13 @@ export default function App() {
     [state.sessionId, state.queuedBySession],
   )
 
+  const followUpSuggestion = useMemo(() => {
+    if (state.running) return ''
+    const liveText = state.live && state.live.status !== 'running' ? state.live.text : ''
+    const lastTurnText = state.turns.length > 0 ? state.turns[state.turns.length - 1]!.finalText : ''
+    return extractFollowUpSuggestion(liveText || lastTurnText)
+  }, [state.running, state.live, state.turns])
+
   const sendQueuedNow = useCallback(
     (id: string) => {
       const sid = state.sessionId
@@ -1223,6 +1231,15 @@ export default function App() {
               onKillJob={onKillJob}
               onClearJobs={onClearJobs}
               draft={composerDraft}
+              suggestion={followUpSuggestion}
+              modalOpen={
+                settingsOpen ||
+                skillsOpen ||
+                folderOpen ||
+                (novelOpen && !novelMinimized) ||
+                Boolean(state.dialog) ||
+                Boolean(preview)
+              }
             />
           </div>
         </main>

@@ -65,7 +65,17 @@ import type { Audit } from './core/audit.ts'
 import { PREVIEW_CHARS, TurnTimeline } from './core/timeline.ts'
 import { APP_VERSION } from './core/version.ts'
 import { checkForUpdate, downloadUpdate, launchInstaller, readLocalBuildMeta, type DownloadProgress, type UpdateManifest, type UpdateMode } from './core/updater.ts'
-import { closeTtsWorker, detectEdgeTts, detectSapiNaturalVoices, installEdgeTts, synthesizeEdgeTts, synthesizeSapiTts } from './core/tts.ts'
+import {
+  closeTtsWorker,
+  detectEdgeTts,
+  detectSapiNaturalVoices,
+  detectWin11NaturalVoicePackages,
+  installEdgeTts,
+  installSapiAdapter,
+  synthesizeEdgeTts,
+  synthesizeSapiTts,
+} from './core/tts.ts'
+import { deleteImportedBook, importTxtBook, listImportedBooks, readImportedChapter } from './core/novel-books.ts'
 import {
   HostApprover,
   HostAsker,
@@ -1343,7 +1353,11 @@ async function main(): Promise<void> {
   }
 
   // 紧急控制命令绕过串行队列立即执行，防止 stopSessionTurn / Session.open / rebuild-readmodel 等长耗时操作阻塞 stdin
-  const FAST_CMDS = new Set(['abort', 'approve', 'answer', 'job-kill', 'job-clear', 'ping', 'fs-tree', 'fs-read', 'tts-speak', 'tts-status', 'tts-install'])
+  const FAST_CMDS = new Set([
+    'abort', 'approve', 'answer', 'job-kill', 'job-clear', 'ping',
+    'fs-tree', 'fs-read', 'tts-speak', 'tts-status', 'tts-install',
+    'book-list', 'book-import', 'book-chapter', 'book-delete',
+  ])
   const handleCommand = async (cmd: Record<string, unknown>): Promise<void> => {
     switch (cmd.cmd) {
       case 'task': {
@@ -2245,6 +2259,8 @@ async function main(): Promise<void> {
         const reqId = cmd.requestId ?? null
         const edge = detectEdgeTts()
         const sapiVoices = detectSapiNaturalVoices()
+        const win11NaturalVoices = detectWin11NaturalVoicePackages()
+        const needsSapiBridge = win11NaturalVoices.length > 0 && sapiVoices.length === 0
         send({
           type: 'tts-status',
           requestId: reqId,
@@ -2253,13 +2269,74 @@ async function main(): Promise<void> {
           edgeInstalled: edge.installed,
           edgeDetail: edge.detail ?? '',
           sapiVoices: sapiVoices.map((v) => ({ id: v.id, label: v.label, lang: v.lang })),
+          win11NaturalVoices,
+          needsSapiBridge,
         })
         break
       }
       case 'tts-install': {
         const reqId = cmd.requestId ?? null
+        const engine = String(cmd.engine ?? 'edge')
+        if (engine === 'sapi-adapter') {
+          const res = await installSapiAdapter()
+          send({
+            type: 'tts-install',
+            requestId: reqId,
+            engine: 'sapi-adapter',
+            ok: res.ok,
+            message: res.message,
+            sapiVoices: res.voices.map((v) => ({ id: v.id, label: v.label, lang: v.lang })),
+          })
+          break
+        }
         const res = await installEdgeTts()
         send({ type: 'tts-install', requestId: reqId, engine: 'edge', ok: res.ok, message: res.message })
+        break
+      }
+      case 'book-list': {
+        const reqId = cmd.requestId ?? null
+        try {
+          const books = await listImportedBooks(opts.dataDir)
+          send({ type: 'book-list', requestId: reqId, books })
+        } catch (e) {
+          send({ type: 'book-list', requestId: reqId, books: [], error: (e as Error).message })
+        }
+        break
+      }
+      case 'book-import': {
+        const reqId = cmd.requestId ?? null
+        const filePath = String(cmd.path ?? '').trim()
+        try {
+          const book = await importTxtBook(opts.dataDir, filePath)
+          const books = await listImportedBooks(opts.dataDir)
+          send({ type: 'book-import', requestId: reqId, ok: true, book, books })
+        } catch (e) {
+          send({ type: 'book-import', requestId: reqId, ok: false, error: (e as Error).message })
+        }
+        break
+      }
+      case 'book-chapter': {
+        const reqId = cmd.requestId ?? null
+        const bookId = String(cmd.bookId ?? '').trim()
+        const chapter = Number(cmd.chapter ?? 0)
+        try {
+          const content = await readImportedChapter(opts.dataDir, bookId, chapter)
+          send({ type: 'book-chapter', requestId: reqId, bookId, chapter, content })
+        } catch (e) {
+          send({ type: 'book-chapter', requestId: reqId, bookId, chapter, content: '', error: (e as Error).message })
+        }
+        break
+      }
+      case 'book-delete': {
+        const reqId = cmd.requestId ?? null
+        const bookId = String(cmd.bookId ?? '').trim()
+        try {
+          await deleteImportedBook(opts.dataDir, bookId)
+          const books = await listImportedBooks(opts.dataDir)
+          send({ type: 'book-delete', requestId: reqId, ok: true, bookId, books })
+        } catch (e) {
+          send({ type: 'book-delete', requestId: reqId, ok: false, bookId, error: (e as Error).message })
+        }
         break
       }
       case 'tts-speak': {

@@ -9,8 +9,11 @@
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, stat, unlink } from 'node:fs/promises'
-import { join } from 'node:path'
+import { existsSync, readdirSync } from 'node:fs'
+import { copyFile, mkdir, readdir, readFile, rename, stat, unlink } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export interface TtsVoiceOption {
   id: string
@@ -245,6 +248,7 @@ export interface SapiVoiceInfo {
 }
 
 const SAPI_FRIENDLY_MAP: Array<{ match: RegExp; label: string }> = [
+  { match: /\bXiaoxiaoHD\b/i, label: '晓晓 HD · 高清自然女声' },
   { match: /\bXiaoxiao\b/i, label: '晓晓 · 温暖自然女声' },
   { match: /\bYunxi\b/i, label: '云希 · 沉稳叙事男声' },
   { match: /\bYunjian\b/i, label: '云健 · 热血武侠男声' },
@@ -256,6 +260,132 @@ const SAPI_FRIENDLY_MAP: Array<{ match: RegExp; label: string }> = [
   { match: /\bHsiaoChen\b/i, label: '晓臻 · 台湾温柔女声' },
   { match: /\bHiuMaan\b/i, label: '晓曼 · 粤语女声' },
 ]
+
+/**
+ * 毫秒级检测本机 Windows 11 是否已通过系统设置下载「讲述人自然语音包」（MicrosoftWindows.Voice.*）。
+ * 直接扫描 %LOCALAPPDATA%\Packages 目录，不拉起 PowerShell，耗时 < 5ms。
+ */
+export function detectWin11NaturalVoicePackages(): string[] {
+  if (process.platform !== 'win32') return []
+  const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
+  const pkgDir = join(localAppData, 'Packages')
+  if (!existsSync(pkgDir)) return []
+  try {
+    const entries = readdirSync(pkgDir)
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const name of entries) {
+      const m = /^MicrosoftWindows\.Voice\.zh-[^.]+\.([A-Za-z0-9]+)\./i.exec(name)
+      if (!m) continue
+      const raw = m[1]!
+      const hit = SAPI_FRIENDLY_MAP.find((x) => x.match.test(raw))
+      const shortLabel = hit ? hit.label.split('·')[0]!.trim() : raw
+      if (seen.has(shortLabel)) continue
+      seen.add(shortLabel)
+      out.push(shortLabel)
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 一键启用内置的 NaturalVoiceSAPIAdapter (x64)：
+ * 将随包内置的 x64 桥接 DLL 复制到固定目录 %LOCALAPPDATA%\PackLeader\NaturalVoiceSAPIAdapter\x64，
+ * 通过 UAC 提权执行 regsvr32 /s 完成 64 位 COM 注册，并立即刷新 SAPI5 离线自然音色列表。
+ */
+export async function installSapiAdapter(): Promise<{ ok: boolean; message: string; voices: SapiVoiceInfo[] }> {
+  if (process.platform !== 'win32') {
+    return { ok: false, message: '仅 Windows 11 支持本机自然语音桥接', voices: [] }
+  }
+  const here = dirname(fileURLToPath(import.meta.url))
+  const bundledDir = resolve(here, '../assets/natural-voice-sapi-adapter/x64')
+  const srcDll = join(bundledDir, 'NaturalVoiceSAPIAdapter.dll')
+  if (!existsSync(srcDll)) {
+    return { ok: false, message: '未找到内置的 NaturalVoiceSAPIAdapter (x64) 组件文件', voices: [] }
+  }
+
+  const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
+  const targetDir = join(localAppData, 'PackLeader', 'NaturalVoiceSAPIAdapter', 'x64')
+  const targetDll = join(targetDir, 'NaturalVoiceSAPIAdapter.dll')
+
+  try {
+    await mkdir(targetDir, { recursive: true })
+    const files = await readdir(bundledDir)
+    for (const f of files) {
+      const from = join(bundledDir, f)
+      const to = join(targetDir, f)
+      const stFrom = await stat(from)
+      if (!stFrom.isFile()) continue
+      try {
+        // 若目标已存在且大小一致则跳过，避免已被其他进程加载的 DLL 触发 EBUSY
+        const stTo = await stat(to).catch(() => null)
+        if (stTo && stTo.size === stFrom.size) continue
+        await copyFile(from, to)
+      } catch (e) {
+        if (!existsSync(to)) throw e
+      }
+    }
+  } catch (e) {
+    return { ok: false, message: `准备桥接文件失败：${(e as Error).message}`, voices: [] }
+  }
+
+  const psScript = `
+$ErrorActionPreference = 'Stop'
+$dll = '${targetDll.replace(/'/g, "''")}'
+$regsvr = Join-Path $env:WINDIR 'System32\\regsvr32.exe'
+try {
+  $p = Start-Process -FilePath $regsvr -ArgumentList @('/s', $dll) -Verb RunAs -Wait -PassThru
+  exit $p.ExitCode
+} catch {
+  if ($_.Exception.Message -match 'canceled|取消|1223') { exit 1223 }
+  Write-Error $_.Exception.Message
+  exit 1
+}
+`.trim()
+
+  const regResult = await new Promise<{ code: number; err: string }>((done) => {
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodePsCommand(psScript)],
+      { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+    let err = ''
+    child.stderr?.on('data', (d: Buffer) => {
+      err += d.toString('utf8')
+    })
+    child.on('error', (e) => done({ code: 1, err: e.message }))
+    child.on('close', (code) => done({ code: code ?? 1, err: err.trim() }))
+  })
+
+  if (regResult.code === 1223) {
+    return { ok: false, message: '已取消管理员授权，未能注册本机自然语音桥接', voices: [] }
+  }
+  if (regResult.code !== 0) {
+    return {
+      ok: false,
+      message: `注册 NaturalVoiceSAPIAdapter 失败（退出码 ${regResult.code}）${regResult.err ? '：' + regResult.err.slice(-200) : ''}`,
+      voices: [],
+    }
+  }
+
+  sapiWorker.close()
+  const voices = detectSapiNaturalVoices(true)
+  if (!voices.length) {
+    return {
+      ok: true,
+      message: '已注册本机语音桥接组件，但暂未识别到中文自然语音（请确认已在 Win11「设置 → 辅助功能 → 讲述人」添加中文自然语音）',
+      voices: [],
+    }
+  }
+  const names = voices.map((v) => v.label.replace(/^✨\s*/, '').replace(/（离线）$/, '')).join(' / ')
+  return {
+    ok: true,
+    message: `已启用 ${voices.length} 个 Win11 离线自然音色：${names}`,
+    voices,
+  }
+}
 
 function encodePsCommand(script: string): string {
   return Buffer.from(script, 'utf16le').toString('base64')
@@ -581,6 +711,7 @@ export function installEdgeTts(timeoutMs = 120_000): Promise<{ ok: boolean; mess
     const child = spawn(py, ['-m', 'pip', 'install', '--upgrade', 'edge-tts'], {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
     })
     let out = ''
     let err = ''

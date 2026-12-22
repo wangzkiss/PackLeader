@@ -197,15 +197,21 @@ let ttsReqSeq = 1
 /** 向 host 查询本机 Edge-TTS 与 Windows SAPI5 离线自然语音就绪状态 */
 export function queryEdgeTtsStatus(
   timeoutMs = 6000,
-): Promise<{ installed: boolean; detail: string; sapiVoices: SapiNaturalVoice[] }> {
+): Promise<{
+  installed: boolean
+  detail: string
+  sapiVoices: SapiNaturalVoice[]
+  win11NaturalVoices: string[]
+  needsSapiBridge: boolean
+}> {
   if (!hasBridge()) {
-    return Promise.resolve({ installed: false, detail: '', sapiVoices: [] })
+    return Promise.resolve({ installed: false, detail: '', sapiVoices: [], win11NaturalVoices: [], needsSapiBridge: false })
   }
   return new Promise((resolve) => {
     const reqId = `tts-st-${Date.now()}-${ttsReqSeq++}`
     const timer = window.setTimeout(() => {
       off()
-      resolve({ installed: false, detail: '', sapiVoices: [] })
+      resolve({ installed: false, detail: '', sapiVoices: [], win11NaturalVoices: [], needsSapiBridge: false })
     }, timeoutMs)
     const off = onHostLine((line) => {
       try {
@@ -215,6 +221,8 @@ export function queryEdgeTtsStatus(
           installed?: boolean
           detail?: string
           sapiVoices?: SapiNaturalVoice[]
+          win11NaturalVoices?: string[]
+          needsSapiBridge?: boolean
         }
         if (ev.type !== 'tts-status' || ev.requestId !== reqId) return
         window.clearTimeout(timer)
@@ -223,12 +231,50 @@ export function queryEdgeTtsStatus(
           installed: Boolean(ev.installed),
           detail: ev.detail ?? '',
           sapiVoices: Array.isArray(ev.sapiVoices) ? ev.sapiVoices : [],
+          win11NaturalVoices: Array.isArray(ev.win11NaturalVoices) ? ev.win11NaturalVoices : [],
+          needsSapiBridge: Boolean(ev.needsSapiBridge),
         })
       } catch {
         /* ignore */
       }
     })
     void sendCmd({ cmd: 'tts-status', requestId: reqId })
+  })
+}
+
+/** 触发后端一键注册内置的 NaturalVoiceSAPIAdapter (x64)，解锁本机已下载的 Win11 离线自然语音 */
+export function requestInstallSapiAdapter(
+  timeoutMs = 120_000,
+): Promise<{ ok: boolean; message: string; sapiVoices: SapiNaturalVoice[] }> {
+  if (!hasBridge()) return Promise.resolve({ ok: false, message: '当前环境无后端连接', sapiVoices: [] })
+  return new Promise((resolve) => {
+    const reqId = `tts-sapi-${Date.now()}-${ttsReqSeq++}`
+    const timer = window.setTimeout(() => {
+      off()
+      resolve({ ok: false, message: '启用超时', sapiVoices: [] })
+    }, timeoutMs)
+    const off = onHostLine((line) => {
+      try {
+        const ev = JSON.parse(line) as {
+          type?: string
+          requestId?: string
+          ok?: boolean
+          message?: string
+          sapiVoices?: SapiNaturalVoice[]
+        }
+        if (ev.type !== 'tts-install' || ev.requestId !== reqId) return
+        window.clearTimeout(timer)
+        off()
+        resolve({
+          ok: Boolean(ev.ok),
+          message: ev.message ?? '',
+          sapiVoices: Array.isArray(ev.sapiVoices) ? ev.sapiVoices : [],
+        })
+      } catch {
+        /* ignore */
+      }
+    })
+    void sendCmd({ cmd: 'tts-install', requestId: reqId, engine: 'sapi-adapter' })
   })
 }
 

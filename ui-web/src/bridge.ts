@@ -123,6 +123,23 @@ export function setDeskZoom(factor: number): boolean {
   return true
 }
 
+export interface MiniPlayerPayload {
+  visible: boolean
+  status?: string
+  playing?: boolean
+  loading?: boolean
+  canPrev?: boolean
+  canNext?: boolean
+  progress?: number
+}
+
+/** 同步桌面级原生悬浮迷你播放窗（仅 WebView2 桌面壳生效，可跨屏全桌面任意拖拽） */
+export function syncMiniPlayer(state: MiniPlayerPayload): boolean {
+  if (!wv) return false
+  wv.postMessage(JSON.stringify({ t: 'mini-player', ...state }))
+  return true
+}
+
 /** 原生目录选择框；壳会用 {t:'folder', path} 回传 */
 export function pickFolder(): void {
   wv?.postMessage(JSON.stringify({ t: 'pick-folder' }))
@@ -159,6 +176,11 @@ export function pickImages(): void {
 /** 打开知识库文档选择框（只筛 md/markdown/txt，壳用 {t:'kb-files'} 发回来） */
 export function pickKnowledge(): void {
   wv?.postMessage(JSON.stringify({ t: 'pick-kb' }))
+}
+
+/** 打开系统 TXT 小说选择框（壳用 {t:'txt-picked', path} 发回来） */
+export function pickTxtBook(): void {
+  wv?.postMessage(JSON.stringify({ t: 'pick-txt' }))
 }
 
 /** 让壳把剪贴板里的图片存成临时文件，再走 {t:'files'} */

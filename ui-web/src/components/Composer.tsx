@@ -38,6 +38,10 @@ interface Props {
   onKillJob?: (id: string) => void
   onClearJobs?: (ids?: string[]) => void
   draft?: { id: number; text: string } | null
+  /** 从助手最后一条回复提取的下一步建议：输入框为空时显示，按 Tab 直接填入 */
+  suggestion?: string
+  /** 当前是否有模态弹窗打开（弹窗打开时不抢全局 Tab 焦点切换） */
+  modalOpen?: boolean
 }
 
 const MODE_LABEL: Record<Mode, string> = {
@@ -123,6 +127,8 @@ export function ComposerView({
   onKillJob,
   onClearJobs,
   draft,
+  suggestion,
+  modalOpen,
 }: Props) {
   const [text, setText] = useState('')
   const [slashIdx, setSlashIdx] = useState(0)
@@ -164,6 +170,42 @@ export function ComposerView({
       setText('')
     }
   }
+
+  const activeSuggestion = !running && !text && suggestion ? suggestion : ''
+
+  const acceptSuggestion = () => {
+    if (!activeSuggestion) return
+    setText(activeSuggestion)
+    requestAnimationFrame(() => {
+      const el = taRef.current
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(activeSuggestion.length, activeSuggestion.length)
+    })
+  }
+
+  // 看完回复后即使没点输入框，直接按一下 Tab 也能把建议写入对话框并自动聚焦
+  useEffect(() => {
+    if (!activeSuggestion || modalOpen) return
+    const onWinKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return
+      const target = e.target as HTMLElement | null
+      if (target && target !== taRef.current) {
+        const tag = target.tagName
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return
+      }
+      e.preventDefault()
+      setText(activeSuggestion)
+      requestAnimationFrame(() => {
+        const el = taRef.current
+        if (!el) return
+        el.focus()
+        el.setSelectionRange(activeSuggestion.length, activeSuggestion.length)
+      })
+    }
+    window.addEventListener('keydown', onWinKey)
+    return () => window.removeEventListener('keydown', onWinKey)
+  }, [activeSuggestion, modalOpen])
 
   const submit = () => {
     if (!text.trim() && files.length === 0) return
@@ -219,51 +261,72 @@ export function ComposerView({
             })}
           </div>
         )}
-        <textarea
-          ref={taRef}
-          value={text}
-          placeholder={
-            running
-              ? '这一轮还在跑：Enter 加入待发送队列（可点 → 立即插话）…'
-              : '说点什么…（Enter 发送 · Shift+Enter 换行 · 输入 / 用斜杠命令）'
-          }
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (slashMatches.length > 0) {
-              if (e.key === 'ArrowDown') {
-                e.preventDefault()
-                setSlashIdx((i) => (i + 1) % slashMatches.length)
-                return
-              }
-              if (e.key === 'ArrowUp') {
-                e.preventDefault()
-                setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length)
-                return
-              }
-              if (e.key === 'Tab') {
-                e.preventDefault()
-                const picked = slashMatches[slashIdx] ?? slashMatches[0]
-                if (picked) {
-                  setText(picked.takesArg ? `${picked.cmd} ` : picked.cmd)
+        <div className="composer-input-row">
+          <textarea
+            ref={taRef}
+            value={text}
+            placeholder={
+              running
+                ? '这一轮还在跑：Enter 加入待发送队列（可点 → 立即插话）…'
+                : activeSuggestion || '说点什么…（Enter 发送 · Shift+Enter 换行 · 输入 / 用斜杠命令）'
+            }
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (slashMatches.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  setSlashIdx((i) => (i + 1) % slashMatches.length)
+                  return
                 }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length)
+                  return
+                }
+                if (e.key === 'Tab') {
+                  e.preventDefault()
+                  const picked = slashMatches[slashIdx] ?? slashMatches[0]
+                  if (picked) {
+                    setText(picked.takesArg ? `${picked.cmd} ` : picked.cmd)
+                  }
+                  return
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  const picked = slashMatches[slashIdx] ?? slashMatches[0]
+                  if (picked && picked.cmd !== text.trim().toLowerCase()) {
+                    e.preventDefault()
+                    pickSlash(picked)
+                    return
+                  }
+                }
+              }
+              if (e.key === 'Tab' && !e.shiftKey && activeSuggestion) {
+                e.preventDefault()
+                acceptSuggestion()
                 return
               }
               if (e.key === 'Enter' && !e.shiftKey) {
-                const picked = slashMatches[slashIdx] ?? slashMatches[0]
-                if (picked && picked.cmd !== text.trim().toLowerCase()) {
-                  e.preventDefault()
-                  pickSlash(picked)
-                  return
-                }
+                e.preventDefault()
+                submit()
               }
-            }
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault()
-              submit()
-            }
-          }}
-          rows={1}
-        />
+            }}
+            rows={1}
+          />
+          {activeSuggestion && (
+            <button
+              type="button"
+              className="composer-tab-hint"
+              onMouseDown={(e) => {
+                e.preventDefault()
+                acceptSuggestion()
+              }}
+              title="按 Tab 键将建议填入输入框"
+            >
+              <kbd>Tab</kbd>
+              <span>填入</span>
+            </button>
+          )}
+        </div>
         <div className="composer-foot">
           <button className="icon-btn plus" title="添加附件（也可 Ctrl+V 贴图 / 拖文件进来）" onClick={onAttach}>
             ＋

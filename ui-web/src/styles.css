@@ -8599,6 +8599,8 @@ pre,
   right: 20px;
   bottom: 20px;
   z-index: 80;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
@@ -8925,4 +8927,120 @@ pre,
   color: var(--green);
   background: rgba(74, 222, 128, 0.12);
   border-color: rgba(74, 222, 128, 0.3);
+}
+
+
+/* ---------- 输入框 Tab 填入下一步建议 ---------- */
+.composer-input-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.composer-input-row textarea {
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-tab-hint {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.composer-tab-hint:hover {
+  background: rgba(96, 165, 250, 0.12);
+  border-color: rgba(96, 165, 250, 0.35);
+  color: var(--text);
+}
+
+.composer-tab-hint kbd {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+
+
+/* ---------- 本地 TXT 小说书架切换条 ---------- */
+.novel-shelf-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--sunken);
+  border: 1px solid var(--divider);
+}
+
+.novel-shelf-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.novel-shelf-chip:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+}
+
+.novel-shelf-chip.active {
+  background: rgba(96, 165, 250, 0.14);
+  border-color: rgba(96, 165, 250, 0.42);
+  color: var(--text);
+}
+
+.novel-shelf-chip-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+
+.novel-shelf-meta {
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+.novel-shelf-del {
+  border: none;
+  background: transparent;
+  color: var(--faint);
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+  margin-left: 2px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.novel-shelf-del:hover {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.16);
 }

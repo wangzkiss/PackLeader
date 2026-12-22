@@ -1,5 +1,47 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { NovelChapterBrief, NovelStatusReport } from '../types'
+import { hasWebView, onHostLine, onShellMessage, pickTxtBook, sendCmd, syncMiniPlayer } from '../bridge'
+
+interface ImportedChapterMeta {
+  num: number
+  id: string
+  title: string
+  chars: number
+}
+
+interface ImportedBookMeta {
+  id: string
+  title: string
+  sourcePath: string
+  encoding: string
+  importedAt: number
+  totalChars: number
+  chapterCount: number
+  chapters: ImportedChapterMeta[]
+}
+
+let bookReqSeq = 1
+function callBookHost<T>(cmd: Record<string, unknown>, expectType: string, timeoutMs = 30_000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const reqId = `bk-${Date.now()}-${bookReqSeq++}`
+    const timer = window.setTimeout(() => {
+      off()
+      reject(new Error('操作超时'))
+    }, timeoutMs)
+    const off = onHostLine((line) => {
+      try {
+        const ev = JSON.parse(line) as { type?: string; requestId?: string } & Record<string, unknown>
+        if (ev.type !== expectType || ev.requestId !== reqId) return
+        window.clearTimeout(timer)
+        off()
+        resolve(ev as unknown as T)
+      } catch {
+        /* ignore */
+      }
+    })
+    void sendCmd({ ...cmd, requestId: reqId })
+  })
+}
 import {
   listReaderVoices,
   pickDefaultVoice,
@@ -7,6 +49,7 @@ import {
   queryEdgeTtsStatus,
   requestBackendTts,
   requestInstallEdgeTts,
+  requestInstallSapiAdapter,
   splitParagraphForTts,
   type ReaderVoice,
 } from '../tts'
@@ -218,6 +261,9 @@ export function NovelPanel({
   const [ttsAutoNext, setTtsAutoNext] = useState<boolean>(loadTtsAutoNext)
   const [edgeCliReady, setEdgeCliReady] = useState<boolean>(false)
   const [sapiVoices, setSapiVoices] = useState<Array<{ id: string; label: string; lang: string }>>([])
+  const [win11NaturalVoices, setWin11NaturalVoices] = useState<string[]>([])
+  const [needsSapiBridge, setNeedsSapiBridge] = useState<boolean>(false)
+  const [installingSapi, setInstallingSapi] = useState<boolean>(false)
   const [installingTts, setInstallingTts] = useState<boolean>(false)
   const [ttsMenu, setTtsMenu] = useState<'voice' | 'rate' | null>(null)
   const [miniPos, setMiniPos] = useState<{ x: number; y: number } | null>(() => {
@@ -282,7 +328,137 @@ export function NovelPanel({
     })
   }, [onRestore, ttsParaIdx])
 
-  const chapters = report?.chapters ?? []
+  const [books, setBooks] = useState<ImportedBookMeta[]>([])
+  const [activeBookId, setActiveBookId] = useState<string | null>(null)
+  const [bookPreview, setBookPreview] = useState<{ bookId: string; chapter: number; content: string; loading: boolean } | null>(null)
+  const [bookNotice, setBookNotice] = useState<string>('')
+  const [importingBook, setImportingBook] = useState<boolean>(false)
+
+  const activeBook = useMemo(
+    () => (activeBookId ? books.find((b) => b.id === activeBookId) ?? null : null),
+    [books, activeBookId],
+  )
+
+  const chapters: NovelChapterBrief[] = useMemo(() => {
+    if (activeBook) {
+      return activeBook.chapters.map((c) => ({
+        num: c.num,
+        id: c.id,
+        title: c.title,
+        volume: '',
+        storyTime: '',
+        relPath: '',
+        status: 'committed' as const,
+        words: c.chars,
+        updatedAt: activeBook.importedAt,
+      }))
+    }
+    return report?.chapters ?? []
+  }, [activeBook, report?.chapters])
+
+  const effectivePreview = useMemo(() => {
+    if (activeBook) {
+      if (!bookPreview || bookPreview.bookId !== activeBook.id) return null
+      return { chapter: bookPreview.chapter, content: bookPreview.content, loading: bookPreview.loading }
+    }
+    return chapterPreview
+  }, [activeBook, bookPreview, chapterPreview])
+
+  const loadBookChapter = useCallback((bookId: string, num: number) => {
+    setBookPreview({ bookId, chapter: num, content: '', loading: true })
+    try {
+      localStorage.setItem(`pl.novel.bookLastCh.${bookId}`, String(num))
+    } catch {
+      /* ignore */
+    }
+    void callBookHost<{ bookId: string; chapter: number; content: string; error?: string }>(
+      { cmd: 'book-chapter', bookId, chapter: num },
+      'book-chapter',
+    )
+      .then((res) => {
+        setBookPreview((cur) =>
+          cur && cur.bookId === bookId && cur.chapter === num
+            ? { bookId, chapter: num, content: res.error ? `读取失败：${res.error}` : res.content, loading: false }
+            : cur,
+        )
+      })
+      .catch((e) => {
+        setBookPreview((cur) =>
+          cur && cur.bookId === bookId && cur.chapter === num
+            ? { bookId, chapter: num, content: `读取失败：${(e as Error).message}`, loading: false }
+            : cur,
+        )
+      })
+  }, [])
+
+  // 启动时加载本地已导入的 TXT 书架
+  useEffect(() => {
+    let alive = true
+    void callBookHost<{ books?: ImportedBookMeta[] }>({ cmd: 'book-list' }, 'book-list')
+      .then((res) => {
+        if (!alive) return
+        const list = Array.isArray(res.books) ? res.books : []
+        setBooks(list)
+        if (!report?.exists && list.length > 0) {
+          setActiveBookId((cur) => cur ?? list[0]!.id)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [report?.exists])
+
+  // 监听桌面壳选中的 TXT 文件路径并导入
+  useEffect(() => {
+    return onShellMessage((m) => {
+      if (m.t !== 'txt-picked' || typeof m.path !== 'string' || !m.path.trim()) return
+      const filePath = m.path.trim()
+      setImportingBook(true)
+      setBookNotice('正在解析并分章导入 TXT 小说…')
+      void callBookHost<{ ok?: boolean; book?: ImportedBookMeta; books?: ImportedBookMeta[]; error?: string }>(
+        { cmd: 'book-import', path: filePath },
+        'book-import',
+        60_000,
+      )
+        .then((res) => {
+          setImportingBook(false)
+          if (!res.ok || !res.book) {
+            setBookNotice(`导入失败：${res.error || '未知错误'}`)
+            return
+          }
+          if (Array.isArray(res.books)) setBooks(res.books)
+          else setBooks((prev) => [res.book!, ...prev.filter((x) => x.id !== res.book!.id)])
+          setActiveBookId(res.book.id)
+          setTab('chapters')
+          setSelectedChapter(null)
+          setBookNotice(
+            `已导入《${res.book.title}》（共 ${res.book.chapterCount} 章 · ${fmtWan(res.book.totalChars)} · ${res.book.encoding.toUpperCase()}）`,
+          )
+        })
+        .catch((e) => {
+          setImportingBook(false)
+          setBookNotice(`导入失败：${(e as Error).message}`)
+        })
+    })
+  }, [])
+
+  const handleDeleteBook = useCallback(
+    (bookId: string) => {
+      void callBookHost<{ ok?: boolean; books?: ImportedBookMeta[] }>({ cmd: 'book-delete', bookId }, 'book-delete')
+        .then((res) => {
+          const next = Array.isArray(res.books) ? res.books : books.filter((b) => b.id !== bookId)
+          setBooks(next)
+          if (activeBookId === bookId) {
+            setSelectedChapter(null)
+            setBookPreview(null)
+            setActiveBookId(report?.exists ? null : (next[0]?.id ?? null))
+          }
+        })
+        .catch(() => {})
+    },
+    [activeBookId, books, report?.exists],
+  )
 
   // 检测后端 edge-tts 与 Windows SAPI5 离线自然语音状态
   useEffect(() => {
@@ -291,6 +467,8 @@ export function NovelPanel({
       if (!alive) return
       setEdgeCliReady(st.installed)
       setSapiVoices(st.sapiVoices)
+      setWin11NaturalVoices(st.win11NaturalVoices)
+      setNeedsSapiBridge(st.needsSapiBridge)
       const list = listReaderVoices(st.sapiVoices)
       setVoices(list)
       setVoiceId((cur) => {
@@ -364,27 +542,40 @@ export function NovelPanel({
   // 卸载/关窗时务必停止朗读
   useEffect(() => stopTts, [stopTts])
 
-  // 打开看板且有章节时默认自动加载最新一章，避免右侧阅读区一片空白
+  // 打开看板或切换书籍时，自动加载上次阅读章节（外部 TXT 默认第 1 章 / 记忆章节；工程默认最新章）
   useEffect(() => {
-    if (!selectedChapter && chapters.length > 0) {
-      const latest = chapters[chapters.length - 1]!
-      setSelectedChapter(latest)
-      onReadChapter(latest.num)
+    if (!chapters.length) return
+    if (selectedChapter && chapters.some((c) => c.id === selectedChapter.id && c.title === selectedChapter.title)) {
+      return
     }
-  }, [chapters, selectedChapter, onReadChapter])
+    let target = activeBook ? chapters[0]! : chapters[chapters.length - 1]!
+    if (activeBook) {
+      try {
+        const savedNum = Number(localStorage.getItem(`pl.novel.bookLastCh.${activeBook.id}`))
+        const found = chapters.find((c) => c.num === savedNum)
+        if (found) target = found
+      } catch {
+        /* ignore */
+      }
+    }
+    setSelectedChapter(target)
+    if (activeBook) loadBookChapter(activeBook.id, target.num)
+    else onReadChapter(target.num)
+  }, [chapters, selectedChapter, activeBook, loadBookChapter, onReadChapter])
 
   // 切换章节时阅读区滚回顶部
   useEffect(() => {
     if (readerScrollRef.current) readerScrollRef.current.scrollTop = 0
-  }, [selectedChapter?.id, chapterPreview?.chapter])
+  }, [selectedChapter?.id, effectivePreview?.chapter, activeBookId])
 
   const selectChapter = useCallback(
     (c: NovelChapterBrief, keepAutoPlay = false) => {
       if (!keepAutoPlay) stopTts()
       setSelectedChapter(c)
-      onReadChapter(c.num)
+      if (activeBook) loadBookChapter(activeBook.id, c.num)
+      else onReadChapter(c.num)
     },
-    [onReadChapter, stopTts],
+    [activeBook, loadBookChapter, onReadChapter, stopTts],
   )
 
   const selectedIdx = useMemo(
@@ -447,9 +638,9 @@ export function NovelPanel({
   const overdueSet = useMemo(() => new Set((report?.overdueThreads ?? []).map((t) => t.id)), [report?.overdueThreads])
 
   const parsed = useMemo(() => {
-    if (!chapterPreview?.content) return null
-    return parseReadableChapter(chapterPreview.content, selectedChapter)
-  }, [chapterPreview?.content, selectedChapter])
+    if (!effectivePreview?.content) return null
+    return parseReadableChapter(effectivePreview.content, selectedChapter)
+  }, [effectivePreview?.content, selectedChapter])
 
   const activeVoice = useMemo(
     () => pickDefaultVoice(voices, voiceId, { edgeCliReady }),
@@ -649,11 +840,11 @@ export function NovelPanel({
   // 自动连播：切到下一章且正文加载完毕后自动从第 0 段续读
   useEffect(() => {
     if (!autoStartNextRef.current) return
-    if (chapterPreview?.loading || !parsed || !selectedChapter) return
-    if (chapterPreview?.chapter !== selectedChapter.num) return
+    if (effectivePreview?.loading || !parsed || !selectedChapter) return
+    if (effectivePreview?.chapter !== selectedChapter.num) return
     autoStartNextRef.current = false
     startTtsFrom(0)
-  }, [chapterPreview?.loading, chapterPreview?.chapter, parsed, selectedChapter, startTtsFrom])
+  }, [effectivePreview?.loading, effectivePreview?.chapter, parsed, selectedChapter, startTtsFrom])
 
   const togglePlayPause = () => {
     if (ttsState === 'idle') {
@@ -704,6 +895,33 @@ export function NovelPanel({
     if (ttsState === 'playing' || ttsState === 'paused' || ttsState === 'loading') {
       const idx = Math.max(0, ttsParaIdx)
       startTtsFrom(idx, { rate: nextRate })
+    }
+  }
+
+  const handleInstallSapiAdapter = async () => {
+    if (installingSapi) return
+    setInstallingSapi(true)
+    setTtsMenu(null)
+    setTtsNotice('正在启用 Win11 本机自然语音桥接，请在弹出的管理员授权框中点击「是」…')
+    const res = await requestInstallSapiAdapter()
+    setInstallingSapi(false)
+    if (res.ok) {
+      setSapiVoices(res.sapiVoices)
+      if (res.sapiVoices.length > 0) {
+        setNeedsSapiBridge(false)
+        const list = listReaderVoices(res.sapiVoices)
+        setVoices(list)
+        const firstSapi = res.sapiVoices[0]!.id
+        setVoiceId(firstSapi)
+        try {
+          localStorage.setItem('pl.novel.ttsVoice', firstSapi)
+        } catch {
+          /* ignore */
+        }
+      }
+      setTtsNotice(res.message || 'Win11 本机离线自然音色已启用')
+    } else {
+      setTtsNotice(`启用失败：${res.message}`)
     }
   }
 
@@ -786,7 +1004,7 @@ export function NovelPanel({
       const w = el.offsetWidth || 260
       const h = el.offsetHeight || 44
       const nx = Math.max(8, Math.min(window.innerWidth - w - 8, d.origX + dx))
-      const ny = Math.max(8, Math.min(window.innerHeight - h - 8, d.origY + dy))
+      const ny = Math.max(48, Math.min(window.innerHeight - h - 8, d.origY + dy))
       setMiniPos({ x: nx, y: ny })
     }
     const onUp = () => {
@@ -808,7 +1026,77 @@ export function NovelPanel({
     window.addEventListener('pointerup', onUp)
   }
 
+  const useNativeMini = hasWebView()
+  const miniStatusText = `${
+    ttsState === 'loading' ? '缓冲中' : ttsState === 'paused' ? '已暂停' : '播放中'
+  }${totalParas > 0 && ttsParaIdx >= 0 ? ` · ${ttsParaIdx + 1}/${totalParas}` : ''}`
+
+  // 桌面壳模式下，把后台迷你播放器交给原生置顶悬浮窗（支持拖到整个桌面任意位置、主窗口最小化仍可见）
+  useEffect(() => {
+    if (!useNativeMini) return
+    if (!minimized) {
+      syncMiniPlayer({ visible: false })
+      return
+    }
+    syncMiniPlayer({
+      visible: true,
+      status: miniStatusText,
+      playing: ttsState === 'playing',
+      loading: ttsState === 'loading',
+      canPrev: Boolean(prevChapter),
+      canNext: Boolean(nextChapter),
+      progress: ttsProgressPct,
+    })
+  }, [useNativeMini, minimized, miniStatusText, ttsState, prevChapter, nextChapter, ttsProgressPct])
+
+  useEffect(() => {
+    if (!useNativeMini) return
+    return () => {
+      syncMiniPlayer({ visible: false })
+    }
+  }, [useNativeMini])
+
+  const miniHandlersRef = useRef({
+    toggle: () => {},
+    prev: () => {},
+    next: () => {},
+    restore: () => {},
+    close: () => {},
+  })
+  miniHandlersRef.current = {
+    toggle: togglePlayPause,
+    prev: () => {
+      if (!prevChapter) return
+      autoStartNextRef.current = ttsState === 'playing' || ttsState === 'loading'
+      selectChapter(prevChapter, true)
+    },
+    next: () => {
+      if (!nextChapter) return
+      autoStartNextRef.current = ttsState === 'playing' || ttsState === 'loading'
+      selectChapter(nextChapter, true)
+    },
+    restore: restoreToImmersive,
+    close: () => {
+      stopTts()
+      onClose()
+    },
+  }
+
+  useEffect(() => {
+    if (!useNativeMini) return
+    return onShellMessage((m) => {
+      if (m.t !== 'mini-player-action') return
+      const act = String(m.action ?? '')
+      if (act === 'toggle') miniHandlersRef.current.toggle()
+      else if (act === 'prev') miniHandlersRef.current.prev()
+      else if (act === 'next') miniHandlersRef.current.next()
+      else if (act === 'restore') miniHandlersRef.current.restore()
+      else if (act === 'close') miniHandlersRef.current.close()
+    })
+  }, [useNativeMini])
+
   if (minimized) {
+    if (useNativeMini) return null
     const miniStyle: React.CSSProperties | undefined = miniPos
       ? { left: `${miniPos.x}px`, top: `${miniPos.y}px`, right: 'auto', bottom: 'auto' }
       : undefined
@@ -917,15 +1205,29 @@ export function NovelPanel({
       <div className={`settings novel-modal${immersive ? ' immersive' : ''}`} onClick={(e) => e.stopPropagation()}>
         <div className="settings-title">
           <span className="novel-modal-heading">
-            长篇网文工程看板
+            {activeBook ? `本地阅读 · 《${activeBook.title}》` : '长篇网文工程看板'}
             {immersive && selectedChapter && (
               <span className="novel-heading-sub">
-                · 第 {selectedChapter.num} 章 {selectedChapter.title}
+                · {activeBook ? selectedChapter.title : `第 ${selectedChapter.num} 章 ${selectedChapter.title}`}
               </span>
             )}
           </span>
           <div className="usage-head-actions">
-            {!immersive && report?.exists && (
+            {!immersive && (
+              <button
+                type="button"
+                className="usage-refresh-btn"
+                disabled={importingBook}
+                onClick={() => {
+                  if (hasWebView()) pickTxtBook()
+                  else setBookNotice('请在 PackLeader 桌面窗口中使用「导入 TXT」功能')
+                }}
+                title="导入本机任意 TXT 小说文档（自动识别 UTF-8 / GBK 编码并智能分章，支持全套朗读）"
+              >
+                {importingBook ? '导入中…' : '📥 导入 TXT'}
+              </button>
+            )}
+            {!immersive && !activeBook && report?.exists && (
               <>
                 <button
                   type="button"
@@ -1018,20 +1320,92 @@ export function NovelPanel({
             </div>
           )}
 
-          {loading && !report ? (
+          {!immersive && bookNotice && (
+            <div className="novel-banner">
+              <span>{bookNotice}</span>
+              <button type="button" className="usage-refresh-btn" onClick={() => setBookNotice('')}>
+                知道了
+              </button>
+            </div>
+          )}
+
+          {!immersive && books.length > 0 && (
+            <div className="novel-shelf-bar" role="tablist" aria-label="本地书架">
+              {report?.exists && (
+                <button
+                  type="button"
+                  className={`novel-shelf-chip${!activeBookId ? ' active' : ''}`}
+                  onClick={() => {
+                    stopTts()
+                    setActiveBookId(null)
+                    setSelectedChapter(null)
+                  }}
+                >
+                  📘 当前工程{meta ? `《${meta.title}》` : ''}
+                </button>
+              )}
+              {books.map((b) => {
+                const on = activeBookId === b.id
+                return (
+                  <div key={b.id} className={`novel-shelf-chip${on ? ' active' : ''}`}>
+                    <button
+                      type="button"
+                      className="novel-shelf-chip-main"
+                      onClick={() => {
+                        if (activeBookId === b.id) return
+                        stopTts()
+                        setActiveBookId(b.id)
+                        setTab('chapters')
+                        setSelectedChapter(null)
+                      }}
+                      title={`${b.title} · ${b.chapterCount} 章 · ${fmtWan(b.totalChars)}`}
+                    >
+                      📖 《{b.title}》
+                      <span className="novel-shelf-meta mono">{b.chapterCount}章</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="novel-shelf-del"
+                      title="从书架移除"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleDeleteBook(b.id)
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          {loading && !report && !activeBook ? (
             <div className="usage-empty-state">正在读取小说工程…</div>
-          ) : !report?.exists || !meta ? (
+          ) : !activeBook && (!report?.exists || !meta) ? (
             <div className="novel-empty-card">
               <div className="novel-empty-title">当前工作目录尚未初始化小说工程</div>
               <div className="novel-empty-desc">
-                启用「长篇网文写作」插件后，直接在对话里告诉模型“帮我立项一部玄幻小说《xxx》”，模型会调用{' '}
-                <code>novel_write(action=init)</code> 创建设定、人物、大纲、章节与伏笔骨架。
+                你可以直接点击下方按钮导入本机任意 <code>.txt</code> 小说文档阅读并朗读，或在对话里让模型立项新书。
+              </div>
+              <div style={{ marginTop: 14 }}>
+                <button
+                  type="button"
+                  className="novel-primary-btn"
+                  disabled={importingBook}
+                  onClick={() => {
+                    if (hasWebView()) pickTxtBook()
+                    else setBookNotice('请在 PackLeader 桌面窗口中使用「导入 TXT」功能')
+                  }}
+                >
+                  {importingBook ? '导入中…' : '📥 导入本地 TXT 小说阅读'}
+                </button>
               </div>
               {report?.novelDir && <div className="novel-empty-path mono">目标目录：{report.novelDir}</div>}
             </div>
           ) : (
             <>
-              {!immersive && (
+              {!immersive && !activeBook && report?.exists && meta && (
                 <>
                   {/* 顶部书籍概览卡片 */}
                   <div className="novel-hero">
@@ -1158,7 +1532,7 @@ export function NovelPanel({
                 </>
               )}
 
-              {(tab === 'chapters' || immersive) && (
+              {(tab === 'chapters' || immersive || Boolean(activeBook)) && (
                 <div className={`novel-split${immersive ? ' immersive' : ''}`}>
                   {!immersive && (
                     <div className="novel-list-pane">
@@ -1446,7 +1820,19 @@ export function NovelPanel({
                             </button>
                           )}
 
-                          {neuralVoices[0]?.group === 'edge-cli' && !edgeCliReady && (
+                          {needsSapiBridge && (
+                            <button
+                              type="button"
+                              className="novel-tts-install-btn"
+                              disabled={installingSapi}
+                              onClick={() => void handleInstallSapiAdapter()}
+                              title={`检测到本机已下载 Win11 自然语音（${win11NaturalVoices.join(' / ')}），点击一键桥接启用，完全离线免网络`}
+                            >
+                              {installingSapi ? '启用中…' : `✨ 启用本机自然音色 (${win11NaturalVoices.length})`}
+                            </button>
+                          )}
+
+                          {!needsSapiBridge && sapiVoices.length === 0 && neuralVoices[0]?.group === 'edge-cli' && !edgeCliReady && (
                             <button
                               type="button"
                               className="novel-tts-install-btn"
@@ -1467,10 +1853,10 @@ export function NovelPanel({
                     <div ref={readerScrollRef} className="novel-reader-scroll">
                       {!selectedChapter ? (
                         <div className="usage-empty-inline">点击左侧章节开始阅读</div>
-                      ) : chapterPreview?.loading ? (
-                        <div className="usage-empty-inline">正在读取 {selectedChapter.id}…</div>
+                      ) : effectivePreview?.loading ? (
+                        <div className="usage-empty-inline">正在读取 {selectedChapter.title || selectedChapter.id}…</div>
                       ) : showRaw ? (
-                        <pre className="novel-preview-text">{chapterPreview?.content || '（空）'}</pre>
+                        <pre className="novel-preview-text">{effectivePreview?.content || '（空）'}</pre>
                       ) : parsed ? (
                         <article className="novel-book-page" style={{ fontSize: `${readerFont}px` }}>
                           <header className="novel-book-header">
@@ -1548,7 +1934,7 @@ export function NovelPanel({
                 </div>
               )}
 
-              {!immersive && tab === 'threads' && (
+              {!immersive && !activeBook && report && tab === 'threads' && (
                 <section className="usage-section">
                   {report.threads.length === 0 ? (
                     <div className="usage-empty-inline">暂无伏笔记录</div>
@@ -1592,7 +1978,7 @@ export function NovelPanel({
                 </section>
               )}
 
-              {!immersive && tab === 'characters' && (
+              {!immersive && !activeBook && report && tab === 'characters' && (
                 <div className="novel-char-grid">
                   {report.characters.length === 0 ? (
                     <div className="usage-empty-inline">暂无人物卡</div>

@@ -9,11 +9,11 @@
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readdirSync } from 'node:fs'
-import { copyFile, mkdir, readdir, readFile, rename, stat, unlink } from 'node:fs/promises'
+import { createWriteStream, existsSync, readdirSync } from 'node:fs'
+import { mkdir, readdir, readFile, rename, stat, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { DEFAULT_UPDATE_FEED_URL } from './updater.ts'
 
 export interface TtsVoiceOption {
   id: string
@@ -290,47 +290,123 @@ export function detectWin11NaturalVoicePackages(): string[] {
   }
 }
 
+export const SAPI_ADAPTER_FILENAME = 'NaturalVoiceSAPIAdapter_v0.2.11_x64.zip'
+
+/** 根据更新服务器地址推导 NaturalVoiceSAPIAdapter 下载地址（支持 PL_SAPI_ADAPTER_URL 环境变量覆盖） */
+export function resolveSapiAdapterUrl(feedUrl?: string): string {
+  const envUrl = process.env.PL_SAPI_ADAPTER_URL?.trim()
+  if (envUrl) return envUrl
+  const base = (feedUrl || DEFAULT_UPDATE_FEED_URL).trim()
+  try {
+    const u = new URL(base)
+    const dir = u.pathname.replace(/\/[^/]*$/, '')
+    return `${u.origin}${dir}/addons/${SAPI_ADAPTER_FILENAME}`
+  } catch {
+    return `http://47.119.57.113:9000/packleader/addons/${SAPI_ADAPTER_FILENAME}`
+  }
+}
+
 /**
- * 一键启用内置的 NaturalVoiceSAPIAdapter (x64)：
- * 将随包内置的 x64 桥接 DLL 复制到固定目录 %LOCALAPPDATA%\PackLeader\NaturalVoiceSAPIAdapter\x64，
- * 通过 UAC 提权执行 regsvr32 /s 完成 64 位 COM 注册，并立即刷新 SAPI5 离线自然音色列表。
+ * 按需从更新服务器下载并自动注册 NaturalVoiceSAPIAdapter (x64)：
+ * - 本地已注册且可用时直接跳过，不重复下载或弹 UAC；
+ * - 未下载时从更新服务器流式下载到 %LOCALAPPDATA%\PackLeader\NaturalVoiceSAPIAdapter\x64 并解压；
+ * - 通过 UAC 提权执行 regsvr32 /s 完成 64 位 COM 注册，并立即刷新 SAPI5 离线自然音色列表。
  */
-export async function installSapiAdapter(): Promise<{ ok: boolean; message: string; voices: SapiVoiceInfo[] }> {
+export async function installSapiAdapter(opts?: {
+  feedUrl?: string
+  onProgress?: (msg: string) => void
+}): Promise<{ ok: boolean; message: string; voices: SapiVoiceInfo[]; skipped?: boolean }> {
   if (process.platform !== 'win32') {
     return { ok: false, message: '仅 Windows 11 支持本机自然语音桥接', voices: [] }
   }
-  const here = dirname(fileURLToPath(import.meta.url))
-  const bundledDir = resolve(here, '../assets/natural-voice-sapi-adapter/x64')
-  const srcDll = join(bundledDir, 'NaturalVoiceSAPIAdapter.dll')
-  if (!existsSync(srcDll)) {
-    return { ok: false, message: '未找到内置的 NaturalVoiceSAPIAdapter (x64) 组件文件', voices: [] }
+
+  // 1) 本地已注册且已能识别到自然音色 → 直接跳过，不再下载或注册
+  const existing = detectSapiNaturalVoices(true)
+  if (existing.length > 0) {
+    const names = existing.map((v) => v.label.replace(/^✨\s*/, '').replace(/（离线）$/, '')).join(' / ')
+    return { ok: true, message: `本机已启用离线自然音色：${names}`, voices: existing, skipped: true }
   }
 
   const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
   const targetDir = join(localAppData, 'PackLeader', 'NaturalVoiceSAPIAdapter', 'x64')
   const targetDll = join(targetDir, 'NaturalVoiceSAPIAdapter.dll')
 
-  try {
-    await mkdir(targetDir, { recursive: true })
-    const files = await readdir(bundledDir)
-    for (const f of files) {
-      const from = join(bundledDir, f)
-      const to = join(targetDir, f)
-      const stFrom = await stat(from)
-      if (!stFrom.isFile()) continue
-      try {
-        // 若目标已存在且大小一致则跳过，避免已被其他进程加载的 DLL 触发 EBUSY
-        const stTo = await stat(to).catch(() => null)
-        if (stTo && stTo.size === stFrom.size) continue
-        await copyFile(from, to)
-      } catch (e) {
-        if (!existsSync(to)) throw e
+  // 2) 若本地尚未下载解压，则从更新服务器按需拉取
+  if (!existsSync(targetDll)) {
+    const url = resolveSapiAdapterUrl(opts?.feedUrl)
+    const tmpZip = join(localAppData, 'PackLeader', `nvsapi-${randomUUID().slice(0, 8)}.zip`)
+    opts?.onProgress?.('正在从更新服务器下载 Win11 语音桥接组件 (v0.2.11)…')
+    try {
+      await mkdir(targetDir, { recursive: true })
+      const res = await fetch(url, { signal: AbortSignal.timeout(120_000) })
+      if (!res.ok || !res.body) {
+        return {
+          ok: false,
+          message: `下载语音桥接组件失败（HTTP ${res.status}），请确认更新服务器已上传 ${SAPI_ADAPTER_FILENAME}`,
+          voices: [],
+        }
       }
+      const total = Number(res.headers.get('content-length') || 0)
+      let downloaded = 0
+      let lastReportAt = 0
+      const ws = createWriteStream(tmpZip)
+      const reader = res.body.getReader()
+      try {
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done) break
+          if (value && value.length > 0) {
+            downloaded += value.length
+            if (!ws.write(Buffer.from(value))) {
+              await new Promise<void>((r) => ws.once('drain', r))
+            }
+            const now = Date.now()
+            if (now - lastReportAt >= 250) {
+              lastReportAt = now
+              const mb = (downloaded / 1048576).toFixed(1)
+              const pct = total > 0 ? Math.min(99, Math.round((downloaded * 100) / total)) : 0
+              opts?.onProgress?.(
+                total > 0
+                  ? `正在下载语音桥接组件 ${pct}%（${mb} / ${(total / 1048576).toFixed(1)} MB）…`
+                  : `正在下载语音桥接组件（已下载 ${mb} MB）…`,
+              )
+            }
+          }
+        }
+      } finally {
+        await new Promise<void>((r) => ws.end(r))
+      }
+
+      opts?.onProgress?.('下载完成，正在解压语音桥接组件…')
+      const extractPs = `
+$ErrorActionPreference = 'Stop'
+Expand-Archive -Path '${tmpZip.replace(/'/g, "''")}' -DestinationPath '${targetDir.replace(/'/g, "''")}' -Force
+$nested = Join-Path '${targetDir.replace(/'/g, "''")}' 'x64\\NaturalVoiceSAPIAdapter.dll'
+if ((Test-Path $nested) -and -not (Test-Path '${targetDll.replace(/'/g, "''")}')) {
+  Get-ChildItem -File (Join-Path '${targetDir.replace(/'/g, "''")}' 'x64') | Move-Item -Destination '${targetDir.replace(/'/g, "''")}' -Force
+}
+`.trim()
+      const ex = spawnSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodePsCommand(extractPs)],
+        { windowsHide: true, timeout: 60_000, encoding: 'utf8' },
+      )
+      await unlink(tmpZip).catch(() => {})
+      if (ex.status !== 0 || !existsSync(targetDll)) {
+        return {
+          ok: false,
+          message: `解压语音桥接组件失败：${(ex.stderr || ex.stdout || '未找到 NaturalVoiceSAPIAdapter.dll').trim().slice(-200)}`,
+          voices: [],
+        }
+      }
+    } catch (e) {
+      await unlink(tmpZip).catch(() => {})
+      return { ok: false, message: `下载语音桥接组件失败：${(e as Error).message}`, voices: [] }
     }
-  } catch (e) {
-    return { ok: false, message: `准备桥接文件失败：${(e as Error).message}`, voices: [] }
   }
 
+  // 3) 提权静默注册 64 位 COM DLL
+  opts?.onProgress?.('正在注册 Win11 本机自然语音桥接，请在弹出的管理员授权框中点击「是」…')
   const psScript = `
 $ErrorActionPreference = 'Stop'
 $dll = '${targetDll.replace(/'/g, "''")}'

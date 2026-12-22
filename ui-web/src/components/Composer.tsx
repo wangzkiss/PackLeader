@@ -91,7 +91,7 @@ const SLASH_COMMANDS: Array<{ cmd: string; hint: string; desc: string; takesArg?
   { cmd: '/compact', hint: '/compact', desc: '压缩早期上下文并写入持久摘要' },
   { cmd: '/undo', hint: '/undo [轮次]', desc: '撤销本会话最近一轮文件改动' },
   { cmd: '/new', hint: '/new', desc: '开启新对话' },
-  { cmd: '/chapter', hint: '/chapter', desc: '网文插件：新建会话并按上下文包续写下一章' },
+  { cmd: '/chapter', hint: '/chapter', desc: '网文插件：在当前对话中按上下文包续写下一章' },
   { cmd: '/cost', hint: '/cost', desc: '查看本会话 token 用量统计' },
   { cmd: '/mode', hint: '/mode read-only|guarded|full', desc: '切换权限档位', takesArg: true },
   { cmd: '/model', hint: '/model <模型名>', desc: '切换当前模型', takesArg: true },

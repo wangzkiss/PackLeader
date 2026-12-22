@@ -264,6 +264,7 @@ export function NovelPanel({
   const [win11NaturalVoices, setWin11NaturalVoices] = useState<string[]>([])
   const [needsSapiBridge, setNeedsSapiBridge] = useState<boolean>(false)
   const [installingSapi, setInstallingSapi] = useState<boolean>(false)
+  const autoBridgeTriedRef = useRef<boolean>(false)
   const [installingTts, setInstallingTts] = useState<boolean>(false)
   const [ttsMenu, setTtsMenu] = useState<'voice' | 'rate' | null>(null)
   const [miniPos, setMiniPos] = useState<{ x: number; y: number } | null>(() => {
@@ -848,7 +849,7 @@ export function NovelPanel({
 
   const togglePlayPause = () => {
     if (ttsState === 'idle') {
-      startTtsFrom(ttsParaIdx >= 0 ? ttsParaIdx : 0)
+      void startReadingWithAutoBridge(ttsParaIdx >= 0 ? ttsParaIdx : 0)
       return
     }
     if (ttsState === 'playing') {
@@ -898,12 +899,12 @@ export function NovelPanel({
     }
   }
 
-  const handleInstallSapiAdapter = async () => {
-    if (installingSapi) return
+  const handleInstallSapiAdapter = async (autoPlayIdx?: number): Promise<string | null> => {
+    if (installingSapi) return null
     setInstallingSapi(true)
     setTtsMenu(null)
-    setTtsNotice('正在启用 Win11 本机自然语音桥接，请在弹出的管理员授权框中点击「是」…')
-    const res = await requestInstallSapiAdapter()
+    setTtsNotice('正在检查并从更新服务器下载 Win11 语音桥接组件 (v0.2.11)…')
+    const res = await requestInstallSapiAdapter((msg) => setTtsNotice(msg))
     setInstallingSapi(false)
     if (res.ok) {
       setSapiVoices(res.sapiVoices)
@@ -918,11 +919,29 @@ export function NovelPanel({
         } catch {
           /* ignore */
         }
+        setTtsNotice(res.message || 'Win11 本机离线自然音色已启用')
+        if (typeof autoPlayIdx === 'number') {
+          startTtsFrom(autoPlayIdx, { voiceId: firstSapi })
+        }
+        return firstSapi
       }
       setTtsNotice(res.message || 'Win11 本机离线自然音色已启用')
-    } else {
-      setTtsNotice(`启用失败：${res.message}`)
+      if (typeof autoPlayIdx === 'number') startTtsFrom(autoPlayIdx)
+      return null
     }
+    setTtsNotice(`启用失败：${res.message}`)
+    if (typeof autoPlayIdx === 'number') startTtsFrom(autoPlayIdx)
+    return null
+  }
+
+  /** 点击朗读时：若检测到本机已装 Win11 自然语音但尚未注册桥接，自动按需下载并注册；已注册过则直接秒播 */
+  const startReadingWithAutoBridge = async (startIdx: number) => {
+    if (needsSapiBridge && !autoBridgeTriedRef.current) {
+      autoBridgeTriedRef.current = true
+      await handleInstallSapiAdapter(startIdx)
+      return
+    }
+    startTtsFrom(startIdx)
   }
 
   const handleInstallTts = async () => {
@@ -1266,7 +1285,7 @@ export function NovelPanel({
                   onWriteNext()
                   onClose()
                 }}
-                title="新建独立会话并按上下文包续写下一章"
+                title="在当前对话中按上下文包续写下一章（沿用当前对话模型）"
               >
                 写下一章（第 {(meta?.currentChapter ?? 0) + 1} 章）
               </button>
@@ -1631,7 +1650,7 @@ export function NovelPanel({
                           onClick={() => {
                             if (ttsState === 'idle' && !ttsOpen) {
                               setTtsOpen(true)
-                              startTtsFrom(0)
+                              void startReadingWithAutoBridge(0)
                             } else {
                               setTtsOpen((v) => !v)
                             }

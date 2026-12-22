@@ -8868,12 +8868,13 @@ pre,
 }
 
 .novel-feedback {
+  flex-shrink: 0;
   padding: 10px 14px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--card);
-  max-height: 180px;
-  overflow: auto;
+  max-height: 220px;
+  overflow-y: auto;
 }
 
 .novel-feedback.ok {
@@ -8898,8 +8899,9 @@ pre,
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
-  font-size: 12px;
-  line-height: 1.55;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.65;
   color: inherit;
 }
 
@@ -8975,6 +8977,7 @@ pre,
 
 /* ---------- 本地 TXT 小说书架切换条 ---------- */
 .novel-shelf-bar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 8px;

@@ -1,4 +1,0 @@
-NaturalVoiceSAPIAdapter (x64, v0.2.11)
-Source: https://github.com/gexgd0419/NaturalVoiceSAPIAdapter
-License: MIT License (Copyright (c) gexgd0419)
-Bundled for offline Windows 11 Narrator Natural Voices -> SAPI5 bridging in PackLeader.

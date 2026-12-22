@@ -242,9 +242,10 @@ export function queryEdgeTtsStatus(
   })
 }
 
-/** 触发后端一键注册内置的 NaturalVoiceSAPIAdapter (x64)，解锁本机已下载的 Win11 离线自然语音 */
+/** 触发后端从更新服务器按需下载并注册 NaturalVoiceSAPIAdapter (x64)，解锁本机已下载的 Win11 离线自然语音 */
 export function requestInstallSapiAdapter(
-  timeoutMs = 120_000,
+  onProgress?: (msg: string) => void,
+  timeoutMs = 180_000,
 ): Promise<{ ok: boolean; message: string; sapiVoices: SapiNaturalVoice[] }> {
   if (!hasBridge()) return Promise.resolve({ ok: false, message: '当前环境无后端连接', sapiVoices: [] })
   return new Promise((resolve) => {
@@ -262,7 +263,12 @@ export function requestInstallSapiAdapter(
           message?: string
           sapiVoices?: SapiNaturalVoice[]
         }
-        if (ev.type !== 'tts-install' || ev.requestId !== reqId) return
+        if (ev.requestId !== reqId) return
+        if (ev.type === 'tts-install-progress' && ev.message) {
+          onProgress?.(ev.message)
+          return
+        }
+        if (ev.type !== 'tts-install') return
         window.clearTimeout(timer)
         off()
         resolve({

@@ -2278,7 +2278,11 @@ async function main(): Promise<void> {
         const reqId = cmd.requestId ?? null
         const engine = String(cmd.engine ?? 'edge')
         if (engine === 'sapi-adapter') {
-          const res = await installSapiAdapter()
+          const res = await installSapiAdapter({
+            onProgress: (msg) => {
+              send({ type: 'tts-install-progress', requestId: reqId, engine: 'sapi-adapter', message: msg })
+            },
+          })
           send({
             type: 'tts-install',
             requestId: reqId,
@@ -2379,6 +2383,10 @@ async function main(): Promise<void> {
       }
       case 'novel-next': {
         try {
+          if (activeRuns.has(session.id)) {
+            send({ type: 'error', message: '当前对话正在运行中，请等本轮结束或先停止后再续写下一章' })
+            break
+          }
           const subDir = skillStates?.novel?.config?.dir || 'novel'
           const novelDir = resolveNovelDir(opts.root, subDir)
           const rep = await getNovelStatus(novelDir)
@@ -2387,19 +2395,7 @@ async function main(): Promise<void> {
             break
           }
           const nextChapter = (rep.meta.currentChapter ?? 0) + 1
-          const group = rep.meta.title.trim().slice(0, 32)
-          session = await Session.create(opts.dataDir, meta())
-          if (group) {
-            await Session.setMeta(opts.dataDir, session.id, { group, cwd: opts.root })
-            session.meta.group = group
-            session.meta.cwd = opts.root
-          }
-          attachReadModel(session)
-          agent = await buildAgent()
-          send(state())
-          const items = await Session.list(opts.dataDir)
-          readModel?.syncMeta(items)
-          send({ type: 'sessions', items })
+          // 直接在当前打开的对话中续写：不新建分组目录、不新建会话，自动沿用当前对话的模型与思考等级
           const prompt = `请按 novel 工程续写《${rep.meta.title}》第 ${nextChapter} 章：先调 novel(action=status) 与 novel(action=context_pack, chapter=${nextChapter})，确认章纲后写正文并完成检查与提交。`
           startTurn(session, prompt, [])
         } catch (e) {

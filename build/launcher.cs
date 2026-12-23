@@ -23,11 +23,29 @@ static class Program
         string appDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
         bool cli = false;
         bool hasCwd = false;
+        string openFile = null;
         List<string> pass = new List<string>();
-        foreach (string a in args)
+        for (int i = 0; i < args.Length; i++)
         {
+            string a = args[i];
             if (string.Equals(a, "--cli", StringComparison.OrdinalIgnoreCase)) { cli = true; continue; }
-            if (string.Equals(a, "--cwd", StringComparison.OrdinalIgnoreCase)) { hasCwd = true; }
+            if (string.Equals(a, "--cwd", StringComparison.OrdinalIgnoreCase))
+            {
+                hasCwd = true;
+                pass.Add(a);
+                if (i + 1 < args.Length) pass.Add(args[++i]);
+                continue;
+            }
+            if (string.Equals(a, "--open-file", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 < args.Length) openFile = TryResolveOpenFile(args[++i]);
+                continue;
+            }
+            if (!a.StartsWith("--") && openFile == null)
+            {
+                string resolved = TryResolveOpenFile(a);
+                if (resolved != null) { openFile = resolved; continue; }
+            }
             pass.Add(a);
         }
 
@@ -43,6 +61,7 @@ static class Program
             single = new Mutex(true, @"Local\PackLeader.SingleInstance", out created);
             if (!created)
             {
+                if (!string.IsNullOrEmpty(openFile)) WritePendingOpenFile(openFile);
                 ActivateRunningInstance();
                 return 0;
             }
@@ -104,6 +123,7 @@ static class Program
             StringBuilder deskArgs = new StringBuilder();
             deskArgs.Append("--root ").Append(Quote(appDir));
             if (!hasCwd) deskArgs.Append(" --cwd ").Append(Quote(DefaultWorkspace()));
+            if (!string.IsNullOrEmpty(openFile)) deskArgs.Append(" --open-file ").Append(Quote(openFile));
             foreach (string p in pass) { deskArgs.Append(' ').Append(Quote(p)); }
 
             ProcessStartInfo dpsi = new ProcessStartInfo(deskExe);
@@ -528,6 +548,31 @@ static class Program
                 g.DrawRectangle(border, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
             }
         }
+    }
+
+    static string TryResolveOpenFile(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return null;
+        string p = raw.Trim().Trim('"');
+        if (string.IsNullOrEmpty(p)) return null;
+        try
+        {
+            string full = Path.GetFullPath(p);
+            if (File.Exists(full)) return full;
+        }
+        catch { }
+        return null;
+    }
+
+    static void WritePendingOpenFile(string filePath)
+    {
+        try
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PackLeader");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "pending-open.txt"), filePath, new UTF8Encoding(false));
+        }
+        catch { }
     }
 
     // ---------------- 单实例 ----------------

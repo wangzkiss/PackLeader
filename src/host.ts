@@ -15,7 +15,7 @@
 
 import { createInterface } from 'node:readline'
 import { join, resolve } from 'node:path'
-import { existsSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { ApprovalBroker } from './core/approval.ts'
 import { Checkpoints } from './core/checkpoint.ts'
@@ -53,7 +53,7 @@ import {
   registerMcpSecrets,
   type McpServersMap,
 } from './core/mcp.ts'
-import { MemoryStore } from './core/memory.ts'
+import { GLOBAL_MEMORY_KEY, MemoryStore, listAllMemoryBuckets, memoryKey } from './core/memory.ts'
 import { ReadModel } from './core/readmodel.ts'
 import type { Attachment, Decision, Mode, ToolCall } from './core/types.ts'
 import { LLM_DEFAULT_TIMEOUTS, OpenAiClient, resolveApiStyle } from './llm/openai.ts'
@@ -123,6 +123,37 @@ async function main(): Promise<void> {
   const perf = new PerfLog('host', { mode: perfMode, dir: logsRoot })
   const bootT0 = Date.now()
   perf.point('start', { mode: perfMode, pid: process.pid, node: process.version })
+
+  /** 崩溃/未捕获异常同步落盘到 logs/crash-YYYYMMDD.jsonl（不依赖异步队列，进程崩前也能写出去） */
+  const writeHostCrash = (name: string, err: unknown): void => {
+    try {
+      const d = new Date()
+      const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`
+      const message = err instanceof Error ? err.message : String(err ?? 'unknown')
+      const stack = err instanceof Error && err.stack ? err.stack.slice(0, 2000) : ''
+      const rec = {
+        v: 1,
+        src: 'host',
+        ts: Date.now(),
+        type: 'crash',
+        name,
+        pid: process.pid,
+        message,
+        ...(stack ? { stack } : {}),
+      }
+      mkdirSync(logsRoot, { recursive: true })
+      appendFileSync(join(logsRoot, `crash-${ymd}.jsonl`), `${JSON.stringify(rec)}\n`, 'utf8')
+      perf.point(name, { message: message.slice(0, 300) })
+    } catch {
+      /* ignore */
+    }
+  }
+  process.on('uncaughtException', (err) => {
+    writeHostCrash('host-uncaught-exception', err)
+  })
+  process.on('unhandledRejection', (reason) => {
+    writeHostCrash('host-unhandled-rejection', reason)
+  })
   // 没有 key 也要开窗口：第一次用的人是先在界面上填端点/Key 的。
   // 真正拦在 runTask 里（见下），而不是启动时直接死掉。
   //
@@ -268,12 +299,13 @@ async function main(): Promise<void> {
     }
   }
   const checkpoints = new Checkpoints(join(opts.dataDir, 'ckpt'))
-  // 记忆按工作目录分文件；切 cwd 时要重建，否则会往上一个仓库的记忆文件里写
+  // 记忆按工作目录分文件；切 cwd 时要重建，否则会往上一个仓库的记忆文件里写；另维护跨目录全局个人偏好库
   let memory = new MemoryStore(opts.dataDir, opts.root)
+  const globalMemory = MemoryStore.forGlobal(opts.dataDir)
   const mcpManager = new McpManager({
     onChange: () => {
       if (!hostReady) return
-      tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent })
+      tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, globalMemory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent })
       void buildAgent().then((a) => {
         agent = a
       }).catch(() => {})
@@ -360,6 +392,7 @@ async function main(): Promise<void> {
     root: opts.root,
     dataDir: opts.dataDir,
     memory,
+    globalMemory,
     skills: () => skillStates,
     mcp: mcpManager,
     jobs: jobManager,
@@ -457,7 +490,7 @@ async function main(): Promise<void> {
     policyOf(session).setRoot(dir)
     // 记忆按目录分文件；工具都相对 root 定位（原来是 cwd 命令里内联写死的，抽出来复用）
     memory = new MemoryStore(opts.dataDir, dir)
-    tools = createDefaultTools({ root: dir, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent })
+    tools = createDefaultTools({ root: dir, dataDir: opts.dataDir, memory, globalMemory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent })
   }
   /** 切会话时调到该会话的目录，并把目录定下来（老会话首次打开就写进 meta.json） */
   const adoptSessionRoot = async (s: Session): Promise<void> => {
@@ -852,15 +885,27 @@ async function main(): Promise<void> {
 
   /** 静态记忆规则放进 systemPrompt（保持不变以利于 Prompt Cache）；具体记忆条目走 runtimeContext */
   const MEMORY_RULE_PROMPT =
-    '记忆规则：每轮结束前，把值得长期记住的事实写进记忆（remember 工具），默认就记，不要问用户要不要记。' +
-    '决定了某个做法、发现了项目的坑或约定、用户表达了偏好或禁忌，都记一条；一条只写一件事，写成陈述句。'
+    '记忆规则：每轮结束前，把值得长期记住的事实写进记忆（remember 工具，自动去重），默认就记，不要问用户要不要记。' +
+    '项目约定/踩坑/决策记到默认 project；跨项目的个人通用偏好/回答风格/长期禁忌传 scope="global" 记到全局偏好。一条只写一件事，写成陈述句。'
 
-  const formatMemoryContext = (items: Array<{ text: string }>): string => {
-    if (!items.length) return ''
-    const shown = items.slice(-40)
-    const body = shown.map((i) => `- ${i.text}`).join('\n')
-    const more = items.length > shown.length ? `\n（更早的 ${items.length - shown.length} 条省略）` : ''
-    return `当前工作目录已有的记忆（${items.length} 条）：\n${body}${more}`
+  const formatMemoryContext = (
+    projectItems: Array<{ text: string }>,
+    globalItems: Array<{ text: string }> = [],
+  ): string => {
+    const blocks: string[] = []
+    if (globalItems.length) {
+      const shown = globalItems.slice(-30)
+      const body = shown.map((i) => `- ${i.text}`).join('\n')
+      const more = globalItems.length > shown.length ? `\n（更早的 ${globalItems.length - shown.length} 条省略）` : ''
+      blocks.push(`全局个人偏好记忆（跨所有工作目录生效，共 ${globalItems.length} 条）：\n${body}${more}`)
+    }
+    if (projectItems.length) {
+      const shown = projectItems.slice(-40)
+      const body = shown.map((i) => `- ${i.text}`).join('\n')
+      const more = projectItems.length > shown.length ? `\n（更早的 ${projectItems.length - shown.length} 条省略）` : ''
+      blocks.push(`当前工作目录已有的记忆（${projectItems.length} 条）：\n${body}${more}`)
+    }
+    return blocks.join('\n\n')
   }
 
   /** 已启用技能的使用要点进 runtimeContext（声明式定义见 core/skills.ts） */
@@ -954,7 +999,7 @@ async function main(): Promise<void> {
       overrides?.tools ??
       (sessRoot === opts.root
         ? tools
-        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: curMemory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent }))
+        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: curMemory, globalMemory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent }))
     const sessBroker = overrides?.noApproval ? new ApprovalBroker('allow') : new ApprovalBroker('ask', approver.forSession(sid))
     const sessLlm = createSessionLlm(forSession)
     return new Agent({
@@ -971,7 +1016,13 @@ async function main(): Promise<void> {
       verify: opts.noVerify ? null : opts.verify === '' ? undefined : { label: opts.verify },
       systemPrompt: MEMORY_RULE_PROMPT,
       runtimeContext: async () =>
-        [formatMemoryContext(await curMemory.all()), skillsContext(sessRoot), mcpManager.describeForContext()].filter(Boolean).join('\n\n'),
+        [
+          formatMemoryContext(await curMemory.all(), await globalMemory.all()),
+          skillsContext(sessRoot),
+          mcpManager.describeForContext(),
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
       ask: (req) => asker.ask(req, sid),
       signal: overrides?.signal,
       // 关掉看图时，截图只给路径、不读 base64
@@ -1205,7 +1256,7 @@ async function main(): Promise<void> {
     const turnTools =
       sessRoot === opts.root
         ? tools
-        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: turnMemory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent })
+        : createDefaultTools({ root: sessRoot, dataDir: opts.dataDir, memory: turnMemory, globalMemory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent })
     const runController = new AbortController()
     const run: ActiveRun = {
       sessionId: sid,
@@ -1264,7 +1315,8 @@ async function main(): Promise<void> {
           : await turnAgent!.runTurn(prepared.text, prepared.files)
         // 本轮记下的记忆：按时间戳挑出这一轮新写的，落进会话事件（历史回放要用）
         try {
-          const fresh = (await turnMemory.all()).filter((m) => m.at >= t0 - 1)
+          const [projAll, globAll] = await Promise.all([turnMemory.all(), globalMemory.all()])
+          const fresh = [...projAll, ...globAll].filter((m) => m.at >= t0 - 1)
           if (fresh.length) {
             const items = fresh.map((m) => ({ id: m.id, text: m.text, at: m.at }))
             await targetSession.append({ kind: 'memory/saved', items })
@@ -1891,7 +1943,7 @@ async function main(): Promise<void> {
           mcpServers = merged.mcpServers
           registerMcpSecrets(mcpServers)
           await mcpManager.sync(mcpServers)
-          tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent })
+          tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, globalMemory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent })
           agent = await buildAgent()
           send({
             type: 'mcp',
@@ -1908,7 +1960,7 @@ async function main(): Promise<void> {
         try {
           const name = typeof cmd.name === 'string' && cmd.name.trim() ? cmd.name.trim() : undefined
           await mcpManager.reconnect(name)
-          tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent })
+          tools = createDefaultTools({ root: opts.root, dataDir: opts.dataDir, memory, globalMemory, skills: () => skillStates, mcp: mcpManager, jobs: jobManager, onJobDone: notifyJobDone, subagent: runSubagent })
           agent = await buildAgent()
           send({
             type: 'mcp',
@@ -2591,13 +2643,116 @@ async function main(): Promise<void> {
       case 'undo-memory': {
         const ids = Array.isArray(cmd.ids) ? (cmd.ids as unknown[]).filter((x): x is string => typeof x === 'string') : []
         try {
-          const removed = await memory.remove(ids)
+          const removedProj = await memory.remove(ids)
+          const removedGlob = await globalMemory.remove(ids)
+          const removed = [...removedProj, ...removedGlob]
           if (removed.length) {
             await session.append({ kind: 'memory/undone', ids: removed })
             send({ type: 'memory-undone', ids: removed })
           }
         } catch (e) {
           send({ type: 'error', message: `撤销记忆失败：${(e as Error).message}` })
+        }
+        break
+      }
+      case 'memory-list': {
+        const reqId = cmd.requestId ?? null
+        try {
+          const buckets = await listAllMemoryBuckets(opts.dataDir, opts.root)
+          send({
+            type: 'memory-list',
+            requestId: reqId,
+            currentCwd: opts.root,
+            currentKey: memoryKey(opts.root),
+            buckets,
+          })
+        } catch (e) {
+          send({ type: 'memory-list', requestId: reqId, buckets: [], error: (e as Error).message })
+        }
+        break
+      }
+      case 'memory-add': {
+        const reqId = cmd.requestId ?? null
+        const text = String(cmd.text ?? '').trim()
+        const key = String(cmd.key ?? '').trim()
+        const scope = String(cmd.scope ?? '').trim()
+        const cwd = String(cmd.cwd ?? '').trim()
+        try {
+          if (!text) throw new Error('记忆内容不能为空')
+          const store =
+            scope === 'global' || key === GLOBAL_MEMORY_KEY
+              ? globalMemory
+              : key
+                ? key === memory.key
+                  ? memory
+                  : MemoryStore.forKey(opts.dataDir, key, cwd || opts.root)
+                : memory
+          const item = await store.add(text)
+          const buckets = await listAllMemoryBuckets(opts.dataDir, opts.root)
+          send({ type: 'memory-mutated', requestId: reqId, ok: true, action: 'add', item, buckets })
+        } catch (e) {
+          send({ type: 'memory-mutated', requestId: reqId, ok: false, action: 'add', error: (e as Error).message })
+        }
+        break
+      }
+      case 'memory-update': {
+        const reqId = cmd.requestId ?? null
+        const key = String(cmd.key ?? '').trim()
+        const id = String(cmd.id ?? '').trim()
+        const text = String(cmd.text ?? '').trim()
+        try {
+          if (!key || !id || !text) throw new Error('缺少必要参数')
+          const store =
+            key === GLOBAL_MEMORY_KEY
+              ? globalMemory
+              : key === memory.key
+                ? memory
+                : MemoryStore.forKey(opts.dataDir, key)
+          const item = await store.update(id, text)
+          if (!item) throw new Error('未找到该记忆条目')
+          const buckets = await listAllMemoryBuckets(opts.dataDir, opts.root)
+          send({ type: 'memory-mutated', requestId: reqId, ok: true, action: 'update', item, buckets })
+        } catch (e) {
+          send({ type: 'memory-mutated', requestId: reqId, ok: false, action: 'update', error: (e as Error).message })
+        }
+        break
+      }
+      case 'memory-delete': {
+        const reqId = cmd.requestId ?? null
+        const key = String(cmd.key ?? '').trim()
+        const ids = Array.isArray(cmd.ids) ? (cmd.ids as unknown[]).filter((x): x is string => typeof x === 'string') : []
+        try {
+          if (!key || !ids.length) throw new Error('缺少要删除的记忆 ID')
+          const store =
+            key === GLOBAL_MEMORY_KEY
+              ? globalMemory
+              : key === memory.key
+                ? memory
+                : MemoryStore.forKey(opts.dataDir, key)
+          const removed = await store.remove(ids)
+          const buckets = await listAllMemoryBuckets(opts.dataDir, opts.root)
+          send({ type: 'memory-mutated', requestId: reqId, ok: true, action: 'delete', removed, buckets })
+        } catch (e) {
+          send({ type: 'memory-mutated', requestId: reqId, ok: false, action: 'delete', error: (e as Error).message })
+        }
+        break
+      }
+      case 'memory-dedupe': {
+        const reqId = cmd.requestId ?? null
+        const key = String(cmd.key ?? '').trim()
+        try {
+          if (!key) throw new Error('缺少记忆分区 key')
+          const store =
+            key === GLOBAL_MEMORY_KEY
+              ? globalMemory
+              : key === memory.key
+                ? memory
+                : MemoryStore.forKey(opts.dataDir, key)
+          const res = await store.dedupe()
+          const buckets = await listAllMemoryBuckets(opts.dataDir, opts.root)
+          send({ type: 'memory-mutated', requestId: reqId, ok: true, action: 'dedupe', ...res, buckets })
+        } catch (e) {
+          send({ type: 'memory-mutated', requestId: reqId, ok: false, action: 'dedupe', error: (e as Error).message })
         }
         break
       }
@@ -2646,6 +2801,25 @@ async function main(): Promise<void> {
           send({ type: 'notice', text: turn ? `已从第 ${turn} 轮分叉出新会话` : '已分叉出新会话' })
         } catch (e) {
           send({ type: 'error', message: `分叉会话失败：${(e as Error).message}` })
+        }
+        break
+      }
+      case 'ui-log': {
+        try {
+          const d = new Date()
+          const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`
+          const rec = {
+            v: 1,
+            src: 'ui',
+            ts: Date.now(),
+            level: String(cmd.level ?? 'warn'),
+            name: String(cmd.name ?? 'ui-event'),
+            data: cmd.data ?? {},
+          }
+          mkdirSync(logsRoot, { recursive: true })
+          appendFileSync(join(logsRoot, `ui-${ymd}.jsonl`), `${JSON.stringify(rec)}\n`, 'utf8')
+        } catch {
+          /* ignore */
         }
         break
       }

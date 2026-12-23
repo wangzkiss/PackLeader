@@ -14,6 +14,7 @@ import {
   type ThemeMode,
   type ThemePalette,
 } from '../theme'
+import { hasWebView, onShellMessage, openDefaultAppsSettings, registerFileAssoc } from '../bridge'
 import { FontSettings } from './FontSettings'
 import { Select } from './Select'
 import { WebPluginSettings } from './WebPluginSettings'
@@ -86,6 +87,15 @@ export function GeneralSettingsPanel({
 } = {}) {
   const [cfg, setCfg] = useState<AppearanceConfig>(() => loadAppearance())
   const [codePreviewOpen, setCodePreviewOpen] = useState(false)
+  const [assocMsg, setAssocMsg] = useState('')
+
+  useEffect(() => {
+    return onShellMessage((m) => {
+      if (m.t === 'file-assoc-result' && typeof m.message === 'string') {
+        setAssocMsg(m.message)
+      }
+    })
+  }, [])
 
   // Ctrl+滚轮 / Ctrl+± 调整字号时，通用设置面板里的「字号」下拉框实时同步刷新
   useEffect(() => {
@@ -324,6 +334,34 @@ export function GeneralSettingsPanel({
 
       {/* 界面字体（西文 / 中文 / 等宽） */}
       <FontSettings />
+
+      {/* 系统文件关联（.md / .txt） */}
+      {hasWebView() && (
+        <div className="gen-card">
+          <div className="gen-card-head">
+            <span>默认打开方式（.md / .txt）</span>
+            <span className="gen-row-muted">无需管理员权限</span>
+          </div>
+          <div className="gen-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <span className="gen-row-muted" style={{ flex: 1, minWidth: 200 }}>
+              注册后可在右键「打开方式」或系统「默认应用」中将 .md / .txt 默认关联到 PackLeader，双击直接打开查看与编辑。
+            </span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="button" className="tr-btn" onClick={() => registerFileAssoc()}>
+                注册打开方式
+              </button>
+              <button type="button" className="tr-btn" onClick={() => openDefaultAppsSettings()}>
+                系统默认应用设置
+              </button>
+            </div>
+          </div>
+          {assocMsg && (
+            <div className="gen-row" style={{ color: '#60a5fa', fontSize: 12 }}>
+              {assocMsg}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 通用悬浮网页小插件 */}
       {webPlugins && onWebPluginsChange && onToggleWebPlugin && onDestroyWebPlugin && (

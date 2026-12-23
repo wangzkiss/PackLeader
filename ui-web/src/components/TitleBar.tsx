@@ -57,6 +57,7 @@ export function TitleBar({
   onGeneral,
   onUpdate,
   onSkills,
+  onMemory,
   onUsage,
   onNovel,
   onTxtReader,
@@ -78,6 +79,7 @@ export function TitleBar({
   onGeneral: () => void
   onUpdate: () => void
   onSkills: () => void
+  onMemory?: () => void
   onUsage: () => void
   onNovel?: () => void
   onTxtReader?: () => void
@@ -167,6 +169,19 @@ export function TitleBar({
             />
           </svg>
         </button>
+        {onMemory && (
+          <button className="win-btn gear-btn" title="记忆管理（全局偏好 / 各目录项目记忆）" onClick={onMemory}>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+              <path
+                d="M8 2.2c-2.6 0-4.6 1.8-4.6 4.1 0 1.4.7 2.5 1.8 3.3.3.2.5.6.5 1v1.1c0 .6.5 1.1 1.1 1.1h2.4c.6 0 1.1-.5 1.1-1.1v-1.1c0-.4.2-.8.5-1 1.1-.8 1.8-1.9 1.8-3.3 0-2.3-2-4.1-4.6-4.1Z"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                strokeLinejoin="round"
+              />
+              <path d="M6.4 14.1h3.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+            </svg>
+          </button>
+        )}
         {onNovel && (
           <button className="win-btn gear-btn" title="长篇网文工程看板" onClick={onNovel}>
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>

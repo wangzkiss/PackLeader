@@ -512,11 +512,12 @@ static class Installer
 
             long totalBytes = ExtractPayload(report);
 
-            report(78, "创建快捷方式…");
+            report(78, "创建快捷方式与文件关联…");
             string exe = Path.Combine(TargetDir, "PackLeader.exe");
             CreateShortcut(StartMenuLnk, exe, TargetDir, exe);
             if (desktop) CreateShortcut(DesktopLnk, exe, TargetDir, exe);
             else { try { if (File.Exists(DesktopLnk)) File.Delete(DesktopLnk); } catch { } }
+            RegisterFileAssociations(exe);
 
             report(84, "准备卸载程序…");
             string uninst = Path.Combine(TargetDir, "Uninstall.exe");
@@ -737,6 +738,72 @@ static class Installer
         catch (Exception ex) { Log("设置开机自启失败: " + ex.Message); }
     }
 
+    /// <summary>注册每用户 .md / .markdown / .txt 文件关联（HKCU，无需管理员），让 Windows「打开方式」与「默认应用」可选择 PackLeader</summary>
+    static void RegisterFileAssociations(string exePath)
+    {
+        try
+        {
+            string cmd = "\"" + exePath + "\" \"%1\"";
+            string icon = "\"" + exePath + "\",0";
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\PackLeader.Markdown"))
+            {
+                k.SetValue("", "Markdown 文档 (PackLeader)");
+                using (RegistryKey ik = k.CreateSubKey("DefaultIcon")) { ik.SetValue("", icon); }
+                using (RegistryKey ck = k.CreateSubKey(@"shell\open\command")) { ck.SetValue("", cmd); }
+            }
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\PackLeader.Text"))
+            {
+                k.SetValue("", "文本文档 (PackLeader)");
+                using (RegistryKey ik = k.CreateSubKey("DefaultIcon")) { ik.SetValue("", icon); }
+                using (RegistryKey ck = k.CreateSubKey(@"shell\open\command")) { ck.SetValue("", cmd); }
+            }
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\PackLeader.exe"))
+            {
+                k.SetValue("FriendlyAppName", "PackLeader");
+                using (RegistryKey ck = k.CreateSubKey(@"shell\open\command")) { ck.SetValue("", cmd); }
+                using (RegistryKey sk = k.CreateSubKey("SupportedTypes"))
+                {
+                    sk.SetValue(".md", "");
+                    sk.SetValue(".markdown", "");
+                    sk.SetValue(".txt", "");
+                }
+            }
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\.md\OpenWithProgids")) { k.SetValue("PackLeader.Markdown", ""); }
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\.markdown\OpenWithProgids")) { k.SetValue("PackLeader.Markdown", ""); }
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\.txt\OpenWithProgids")) { k.SetValue("PackLeader.Text", ""); }
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\PackLeader\Capabilities"))
+            {
+                k.SetValue("ApplicationName", "PackLeader");
+                k.SetValue("ApplicationDescription", "PackLeader 单机 Agent 与 Markdown / TXT 文档查看编辑器");
+                using (RegistryKey fk = k.CreateSubKey("FileAssociations"))
+                {
+                    fk.SetValue(".md", "PackLeader.Markdown");
+                    fk.SetValue(".markdown", "PackLeader.Markdown");
+                    fk.SetValue(".txt", "PackLeader.Text");
+                }
+            }
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\RegisteredApplications"))
+            {
+                k.SetValue("PackLeader", @"Software\PackLeader\Capabilities");
+            }
+            SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero);
+        }
+        catch (Exception ex) { Log("RegisterFileAssociations: " + ex.Message); }
+    }
+
+    static void UnregisterFileAssociations()
+    {
+        try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\PackLeader.Markdown", false); } catch { }
+        try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\PackLeader.Text", false); } catch { }
+        try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Applications\PackLeader.exe", false); } catch { }
+        try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\PackLeader", false); } catch { }
+        try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\RegisteredApplications", true)) { if (k != null) k.DeleteValue("PackLeader", false); } } catch { }
+        try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Classes\.md\OpenWithProgids", true)) { if (k != null) k.DeleteValue("PackLeader.Markdown", false); } } catch { }
+        try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Classes\.markdown\OpenWithProgids", true)) { if (k != null) k.DeleteValue("PackLeader.Markdown", false); } } catch { }
+        try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Classes\.txt\OpenWithProgids", true)) { if (k != null) k.DeleteValue("PackLeader.Text", false); } } catch { }
+        try { SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
+    }
+
     static void CreateShortcut(string lnkPath, string target, string workDir, string icon)
     {
         try
@@ -794,8 +861,9 @@ static class Installer
         try { if (File.Exists(StartMenuLnk)) File.Delete(StartMenuLnk); } catch { }
         try { if (File.Exists(DesktopLnk)) File.Delete(DesktopLnk); } catch { }
         try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch { }
-        // 卸载要清掉开机自启项：否则下次开机还会去拉一个已经不存在的 exe（弹一条系统错误）
+        // 卸载要清掉开机自启项与文件关联：否则下次开机或双击打开会指向不存在的 exe
         SetAutostart(false, Path.Combine(TargetDir, "PackLeader.exe"));
+        UnregisterFileAssociations();
 
         // 除了"正在运行的自己"，其余文件同步删干净。
         // 为什么不用 `rd /s /q` 延迟整目录：如果用户在几秒内重装，那条延迟命令会

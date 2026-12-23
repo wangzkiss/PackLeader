@@ -33,6 +33,15 @@ namespace PackLeader
             Perf.Begin();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs ev)
+            {
+                Perf.Crash("desk-thread-exception", ev.Exception);
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs ev)
+            {
+                Perf.Crash("desk-unhandled-exception", ev.ExceptionObject as Exception, ev.IsTerminating);
+            };
 
             Options opt = Options.Parse(args);
             if (opt.Root == null)
@@ -53,6 +62,7 @@ namespace PackLeader
         public string DataDir;
         public string Session;
         public string Web;
+        public string OpenFile;
         public bool Dev;
         public bool Tray;
 
@@ -62,7 +72,19 @@ namespace PackLeader
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
-                if (!a.StartsWith("--")) continue;
+                if (!a.StartsWith("--"))
+                {
+                    if (o.OpenFile == null)
+                    {
+                        try
+                        {
+                            string candidate = Path.GetFullPath(a.Trim().Trim('"'));
+                            if (File.Exists(candidate)) o.OpenFile = candidate;
+                        }
+                        catch { }
+                    }
+                    continue;
+                }
                 string key = a.Substring(2);
                 string val = null;
                 int eq = key.IndexOf('=');
@@ -74,6 +96,10 @@ namespace PackLeader
                 else if (key == "resume" && val != null) o.Session = val;
                 else if (key == "root" && val != null) o.Root = val;
                 else if (key == "web" && val != null) o.Web = val;
+                else if (key == "open-file" && val != null)
+                {
+                    try { o.OpenFile = Path.GetFullPath(val.Trim().Trim('"')); } catch { o.OpenFile = val; }
+                }
                 else if (key == "dev") o.Dev = true;
                 else if (key == "tray") o.Tray = true;
             }
@@ -116,6 +142,8 @@ namespace PackLeader
         private StreamWriter _hostIn;
         private bool _closing;
         private bool _revealed;
+        private bool _webReady;
+        private string _pendingOpenFile;
         private System.Windows.Forms.Timer _revealFallback;
         private WebPluginManager _webPlugins;
 
@@ -259,6 +287,23 @@ namespace PackLeader
             core.Settings.IsZoomControlEnabled = true;
             // 允许前端用 CSS app-region: drag 标记标题栏拖动区
             try { core.Settings.IsNonClientRegionSupportEnabled = true; } catch { }
+            core.ProcessFailed += delegate(object s, CoreWebView2ProcessFailedEventArgs ev)
+            {
+                string extra = "\"kind\":" + SimpleJson.Quote(ev.ProcessFailedKind.ToString())
+                    + ",\"reason\":" + SimpleJson.Quote(ev.Reason.ToString())
+                    + ",\"exit_code\":" + ev.ExitCode;
+                Perf.CrashDetail("webview-process-failed", extra);
+                Log("webview ProcessFailed: " + ev.ProcessFailedKind + " / " + ev.Reason + " exit=" + ev.ExitCode);
+            };
+            core.NavigationCompleted += delegate(object s, CoreWebView2NavigationCompletedEventArgs ev)
+            {
+                if (!ev.IsSuccess)
+                {
+                    string extra = "\"status\":" + SimpleJson.Quote(ev.WebErrorStatus.ToString())
+                        + ",\"http_status\":" + ev.HttpStatusCode;
+                    Perf.CrashDetail("webview-nav-failed", extra);
+                }
+            };
             // 使用 RFC 2606 保留域名 .example 而非 .local，避免 Windows/Chromium 触发 mDNS 2 秒超时
             core.SetVirtualHostNameToFolderMapping("packleader.example", webDir,
                 CoreWebView2HostResourceAccessKind.Allow);
@@ -619,7 +664,11 @@ namespace PackLeader
         protected override void WndProc(ref Message m)
         {
             base.WndProc(ref m);
-            if (m.Msg == (int)ActivateMsg) Restore();
+            if (m.Msg == (int)ActivateMsg)
+            {
+                Restore();
+                ConsumePendingOpenFile();
+            }
             if (m.Msg == WM_NCHITTEST && m.Result == (IntPtr)HTCLIENT)
             {
                 // 无边框窗口：顶部 44px 当标题栏（拖动/双击最大化），四边 6px 当缩放边
@@ -702,9 +751,18 @@ namespace PackLeader
                 if (t == "web-ready")
                 {
                     Perf.Span("web-ready");
+                    _webReady = true;
                     RevealWindow();
+                    if (string.IsNullOrEmpty(_pendingOpenFile) && !string.IsNullOrEmpty(_opt.OpenFile))
+                    {
+                        _pendingOpenFile = _opt.OpenFile;
+                    }
+                    ConsumePendingOpenFile();
+                    FlushPendingOpenFile();
                     return;
                 }
+                if (t == "register-file-assoc") { HandleRegisterFileAssoc(); return; }
+                if (t == "open-default-apps") { HandleOpenDefaultApps(); return; }
                 if (t == "pick-files") { PickFiles(); return; }
                 if (t == "pick-images") { PickImages(); return; }
                 if (t == "pick-kb") { PickKnowledge(); return; }
@@ -717,6 +775,7 @@ namespace PackLeader
                 if (t == "mini-player") { HandleMiniPlayerMessage(line); return; }
                 if (t == "web-plugin") { HandleWebPluginMessage(line); return; }
                 if (t == "perf") { ReadPerf(line); return; }
+                if (t == "ui-log") { Perf.WriteUiLog(line); return; }
             }
 
             WriteHostLine(line);
@@ -775,6 +834,15 @@ namespace PackLeader
             if (_host == null) return;
             _hostIn = _host.StandardInput;
             _host.StandardInput.AutoFlush = true;
+            _host.EnableRaisingEvents = true;
+            _host.Exited += delegate
+            {
+                if (_closing) return;
+                int code = -1;
+                try { code = _host.ExitCode; } catch { }
+                Perf.CrashDetail("host-unexpected-exit", "\"exit_code\":" + code);
+                Log("host exited unexpectedly: code=" + code);
+            };
 
             _host.OutputDataReceived += delegate(object s, DataReceivedEventArgs ev)
             {
@@ -785,6 +853,14 @@ namespace PackLeader
             {
                 if (ev.Data == null) return;
                 Log("stderr: " + ev.Data);
+                string trimmed = ev.Data.Trim();
+                if (trimmed.Length > 0
+                    && trimmed.IndexOf("ExperimentalWarning", StringComparison.OrdinalIgnoreCase) < 0
+                    && trimmed.IndexOf("--trace-warnings", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    if (trimmed.Length > 1200) trimmed = trimmed.Substring(0, 1200) + "...";
+                    Perf.CrashDetail("host-stderr", "\"message\":" + SimpleJson.Quote(trimmed));
+                }
             };
             _host.BeginOutputReadLine();
             _host.BeginErrorReadLine();
@@ -1114,6 +1190,138 @@ namespace PackLeader
                 }
             }
             catch (Exception ex) { Log("pick-images: " + ex.Message); }
+        }
+
+        [DllImport("shell32.dll")]
+        private static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
+        private void ConsumePendingOpenFile()
+        {
+            try
+            {
+                string p = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "PackLeader",
+                    "pending-open.txt"
+                );
+                if (File.Exists(p))
+                {
+                    string target = File.ReadAllText(p, Encoding.UTF8).Trim();
+                    try { File.Delete(p); } catch { }
+                    if (!string.IsNullOrEmpty(target) && File.Exists(target))
+                    {
+                        _pendingOpenFile = target;
+                    }
+                }
+            }
+            catch { }
+            FlushPendingOpenFile();
+        }
+
+        private void FlushPendingOpenFile()
+        {
+            if (!_webReady || string.IsNullOrEmpty(_pendingOpenFile)) return;
+            if (_web == null || _web.CoreWebView2 == null) return;
+            string path = _pendingOpenFile;
+            _pendingOpenFile = null;
+            try
+            {
+                _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"open-file\",\"path\":" + SimpleJson.Quote(path) + "}");
+            }
+            catch (Exception ex) { Log("open-file: " + ex.Message); }
+        }
+
+        private void HandleRegisterFileAssoc()
+        {
+            try
+            {
+                string launcherExe = Path.Combine(_opt.Root, "PackLeader.exe");
+                string exe = File.Exists(launcherExe) ? launcherExe : Application.ExecutablePath;
+                RegisterFileAssociations(exe);
+                if (_web != null && _web.CoreWebView2 != null)
+                {
+                    _web.CoreWebView2.PostWebMessageAsJson(
+                        "{\"t\":\"file-assoc-result\",\"ok\":true,\"message\":\"已注册 .md / .txt 文件关联，可在右键「打开方式」或系统「默认应用」中选择 PackLeader\"}"
+                    );
+                }
+            }
+            catch (Exception ex)
+            {
+                if (_web != null && _web.CoreWebView2 != null)
+                {
+                    _web.CoreWebView2.PostWebMessageAsJson(
+                        "{\"t\":\"file-assoc-result\",\"ok\":false,\"message\":" + SimpleJson.Quote("注册失败：" + ex.Message) + "}"
+                    );
+                }
+            }
+        }
+
+        private void HandleOpenDefaultApps()
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("ms-settings:defaultapps") { UseShellExecute = true });
+            }
+            catch (Exception ex) { Log("open-default-apps: " + ex.Message); }
+        }
+
+        private static void RegisterFileAssociations(string exePath)
+        {
+            string cmd = "\"" + exePath + "\" \"%1\"";
+            string icon = "\"" + exePath + "\",0";
+
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\PackLeader.Markdown"))
+            {
+                k.SetValue("", "Markdown 文档 (PackLeader)");
+                using (RegistryKey ik = k.CreateSubKey("DefaultIcon")) { ik.SetValue("", icon); }
+                using (RegistryKey ck = k.CreateSubKey(@"shell\open\command")) { ck.SetValue("", cmd); }
+            }
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\PackLeader.Text"))
+            {
+                k.SetValue("", "文本文档 (PackLeader)");
+                using (RegistryKey ik = k.CreateSubKey("DefaultIcon")) { ik.SetValue("", icon); }
+                using (RegistryKey ck = k.CreateSubKey(@"shell\open\command")) { ck.SetValue("", cmd); }
+            }
+            string exeName = Path.GetFileName(exePath);
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Applications\" + exeName))
+            {
+                k.SetValue("FriendlyAppName", "PackLeader");
+                using (RegistryKey ck = k.CreateSubKey(@"shell\open\command")) { ck.SetValue("", cmd); }
+                using (RegistryKey sk = k.CreateSubKey("SupportedTypes"))
+                {
+                    sk.SetValue(".md", "");
+                    sk.SetValue(".markdown", "");
+                    sk.SetValue(".txt", "");
+                }
+            }
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\.md\OpenWithProgids"))
+            {
+                k.SetValue("PackLeader.Markdown", "");
+            }
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\.markdown\OpenWithProgids"))
+            {
+                k.SetValue("PackLeader.Markdown", "");
+            }
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\.txt\OpenWithProgids"))
+            {
+                k.SetValue("PackLeader.Text", "");
+            }
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\PackLeader\Capabilities"))
+            {
+                k.SetValue("ApplicationName", "PackLeader");
+                k.SetValue("ApplicationDescription", "PackLeader 单机 Agent 与 Markdown / TXT 文档查看编辑器");
+                using (RegistryKey fk = k.CreateSubKey("FileAssociations"))
+                {
+                    fk.SetValue(".md", "PackLeader.Markdown");
+                    fk.SetValue(".markdown", "PackLeader.Markdown");
+                    fk.SetValue(".txt", "PackLeader.Text");
+                }
+            }
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\RegisteredApplications"))
+            {
+                k.SetValue("PackLeader", @"Software\PackLeader\Capabilities");
+            }
+            SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero);
         }
 
         private void PickTxtBook()
@@ -2040,28 +2248,73 @@ namespace PackLeader
                 + ",\"dur_ms\":" + (long)Clock.Elapsed.TotalMilliseconds + "}");
         }
 
-        private static string PerfDir()
+        private static string LogsRoot()
         {
             string logs = Environment.GetEnvironmentVariable("PL_LOGS");
-            if (!string.IsNullOrWhiteSpace(logs)) return Path.Combine(logs.Trim(), "perf");
+            if (!string.IsNullOrWhiteSpace(logs)) return logs.Trim();
             return Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".packleader", "logs", "perf");
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".packleader", "logs");
+        }
+
+        private static string PerfDir()
+        {
+            return Path.Combine(LogsRoot(), "perf");
+        }
+
+        /** 崩溃与严重异常日志：即使 PL_PERF=off 也强制落盘到 logs/crash-YYYYMMDD.jsonl */
+        public static void Crash(string name, Exception ex, bool terminating = false)
+        {
+            string msg = ex == null ? "unknown" : (ex.Message ?? "");
+            string type = ex == null ? "" : ex.GetType().FullName;
+            string stack = ex == null ? "" : (ex.StackTrace ?? "");
+            if (stack.Length > 2000) stack = stack.Substring(0, 2000) + "...";
+            string extra = "\"err_type\":" + SimpleJson.Quote(type)
+                + ",\"message\":" + SimpleJson.Quote(msg)
+                + ",\"terminating\":" + (terminating ? "true" : "false")
+                + (stack.Length > 0 ? ",\"stack\":" + SimpleJson.Quote(stack) : "");
+            CrashDetail(name, extra);
+        }
+
+        public static void CrashDetail(string name, string extraJson)
+        {
+            long now = NowMs();
+            string line = "{\"v\":1,\"src\":\"desk\",\"run\":" + SimpleJson.Quote(Run) + ",\"ts\":"
+                + now + ",\"mono\":" + Math.Max(0, now - T0)
+                + ",\"type\":\"crash\",\"name\":" + SimpleJson.Quote(name)
+                + (string.IsNullOrEmpty(extraJson) ? "" : "," + extraJson) + "}";
+            WriteToFile(LogsRoot(), "crash-", line);
+        }
+
+        /** 前端卡顿/报错/React 崩溃日志：落盘到 logs/ui-YYYYMMDD.jsonl */
+        public static void WriteUiLog(string rawJson)
+        {
+            if (string.IsNullOrWhiteSpace(rawJson)) return;
+            string clipped = rawJson.Length > 4096 ? rawJson.Substring(0, 4096) : rawJson;
+            long now = NowMs();
+            string line = "{\"v\":1,\"src\":\"ui\",\"run\":" + SimpleJson.Quote(Run) + ",\"ts\":"
+                + now + ",\"mono\":" + Math.Max(0, now - T0)
+                + ",\"payload\":" + clipped + "}";
+            WriteToFile(LogsRoot(), "ui-", line);
+        }
+
+        private static void WriteToFile(string dir, string prefix, string line)
+        {
+            try
+            {
+                lock (Gate)
+                {
+                    Directory.CreateDirectory(dir);
+                    File.AppendAllText(Path.Combine(dir, prefix + DateTime.Now.ToString("yyyyMMdd") + ".jsonl"),
+                        line + "\r\n", new UTF8Encoding(false));
+                }
+            }
+            catch { }
         }
 
         private static void Write(string line)
         {
             if (!Enabled) return;
-            try
-            {
-                lock (Gate)
-                {
-                    string dir = PerfDir();
-                    Directory.CreateDirectory(dir);
-                    File.AppendAllText(Path.Combine(dir, "desk-" + DateTime.Now.ToString("yyyyMMdd") + ".jsonl"),
-                        line + "\r\n", new UTF8Encoding(false));
-                }
-            }
-            catch { }
+            WriteToFile(PerfDir(), "desk-", line);
         }
     }
 

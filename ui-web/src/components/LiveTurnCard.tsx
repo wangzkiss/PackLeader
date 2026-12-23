@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useState } from 'react'
-import { buildLiveTimeline } from '../timeline'
+import { buildLiveTimeline, type NoticeBlock, type TextBlock } from '../timeline'
 import type { LiveTurn, SessionTurn } from '../types'
+import { Markdown } from './Markdown'
 import { TodoCard } from './TodoCard'
 import { TurnTimelineFlow } from './TurnTimelineFlow'
 import { UserBubble } from './UserBubble'
@@ -42,7 +43,13 @@ function LiveTurnCardView({
   onPreview?: (path: string) => void
 }) {
   const [now, setNow] = useState(Date.now())
+  const [timelineOpen, setTimelineOpen] = useState(true)
   const [openMap, setOpenMap] = useState<Record<string, boolean>>({})
+
+  useEffect(() => {
+    setTimelineOpen(true)
+    setOpenMap({})
+  }, [live.turn])
 
   useEffect(() => {
     if (live.status !== 'running') return
@@ -53,10 +60,27 @@ function LiveTurnCardView({
   }, [live.status])
 
   const model = useMemo(() => buildLiveTimeline(live), [live])
-  const processBlocks = useMemo(
-    () => model.blocks.filter((b) => b.kind === 'process'),
-    [model.blocks],
-  )
+  const { finalBlock, traceBlocks, notices } = useMemo(() => {
+    let pickedFinal: TextBlock | null = null
+    for (let i = model.blocks.length - 1; i >= 0; i--) {
+      const b = model.blocks[i]!
+      if (b.kind === 'text' && b.isFinal) {
+        pickedFinal = b
+        break
+      }
+    }
+    const foundNotices: NoticeBlock[] = []
+    const rest = model.blocks.filter((b) => {
+      if (b === pickedFinal) return false
+      if (b.kind === 'notice') {
+        foundNotices.push(b)
+        return false
+      }
+      return true
+    })
+    return { finalBlock: pickedFinal, traceBlocks: rest, notices: foundNotices }
+  }, [model.blocks])
+  const hasCollapsible = traceBlocks.length > 0
 
   const runningTool = [...live.tools].reverse().find((t) => t.status === 'run')
   const prevMs = continuedFrom?.ms ?? 0
@@ -96,17 +120,9 @@ function LiveTurnCardView({
       : { text: '本轮结束·全部完成', color: '#4ADE80' }
     : undefined
 
-  // 过程/思考卡默认一律收缩，用户点击卡头才展开（不再随 active 自动展开）
-  const allProcessOpen =
-    processBlocks.length > 0 &&
-    processBlocks.every((b) => openMap[b.id] === true)
-
-  const toggleAll = () => {
-    if (!processBlocks.length) return
-    const nextOpen = !allProcessOpen
-    const next: Record<string, boolean> = {}
-    for (const b of processBlocks) next[b.id] = nextOpen
-    setOpenMap(next)
+  const toggleTimeline = () => {
+    if (!hasCollapsible) return
+    setTimelineOpen((v) => !v)
   }
 
   const toggleBlock = (id: string) => {
@@ -128,7 +144,11 @@ function LiveTurnCardView({
         turn={continuedFrom ? continuedFrom.turn : live.turn}
         disabled={running}
       />
-      <button className={`turn-head${processBlocks.length ? '' : ' static'}`} onClick={toggleAll}>
+      <button
+        className={`turn-head${hasCollapsible ? '' : ' static'}`}
+        title={hasCollapsible ? (timelineOpen ? '点击收起思考与工具调用过程' : '点击展开思考与工具调用过程') : undefined}
+        onClick={toggleTimeline}
+      >
         <span className="turn-status-line">
           <span className={`turn-dot ${running ? 'running' : live.status}`} />
           <span className="turn-verb">{liveVerb}</span>
@@ -136,10 +156,12 @@ function LiveTurnCardView({
         </span>
         <span className="turn-sum-line">
           <span className="turn-sum-left">
-            {processBlocks.length > 0 ? (allProcessOpen ? '▾ ' : '▸ ') : ''}
+            {hasCollapsible ? (timelineOpen ? '▾ ' : '▸ ') : ''}
             {totalTools} 次工具调用
             {totalMs > 0 ? ` · 共 ${(totalMs / 1000).toFixed(1)}s` : ''} · {steps} 步
-            {model.stageCount > 0 ? ` · ${model.stageCount} 条阶段结论` : ''}
+            {model.stageCount > 0 ? (
+              <span className="turn-stage-badge"> · 含 {model.stageCount} 条阶段结论</span>
+            ) : null}
           </span>
           <span className="turn-sum-right">
             {sum}
@@ -148,13 +170,30 @@ function LiveTurnCardView({
         </span>
       </button>
 
-      <TurnTimelineFlow
-        blocks={model.blocks}
-        openMap={openMap}
-        onToggleBlock={toggleBlock}
-        fileUrls={fileUrls}
-        onPreview={onPreview}
-      />
+      {notices.map((n) => (
+        <div key={n.id} className="turn-notice">
+          <span className="turn-notice-ico" aria-hidden>⟳</span>
+          <span className="turn-notice-text">{n.text}</span>
+        </div>
+      ))}
+
+      {timelineOpen && traceBlocks.length > 0 && (
+        <div className="turn-body">
+          <TurnTimelineFlow
+            blocks={traceBlocks}
+            openMap={openMap}
+            onToggleBlock={toggleBlock}
+            fileUrls={fileUrls}
+            onPreview={onPreview}
+          />
+        </div>
+      )}
+
+      {finalBlock && (
+        <div className={`reply${finalBlock.streaming ? ' streaming' : ''}`}>
+          <Markdown text={finalBlock.text} />
+        </div>
+      )}
 
       <TodoCard items={live.todo} tail={tail} />
       {live.memories.length > 0 && (

@@ -40,6 +40,7 @@ import { SkillsPanel } from './components/SkillsPanel'
 import { UsagePanel } from './components/UsagePanel'
 import { NovelPanel } from './components/NovelPanel'
 import { TxtReaderPanel } from './components/TxtReaderPanel'
+import { MemoryPanel } from './components/MemoryPanel'
 import type { SettingsSave } from './components/SettingsPanel'
 import { SessionDialog } from './components/SessionDialog'
 import { FolderPickerDialog, type DirListing } from './components/FolderPickerDialog'
@@ -119,6 +120,7 @@ export default function App() {
   const [novelOpen, setNovelOpen] = useState(false)
   const [novelMinimized, setNovelMinimized] = useState(false)
   const [txtReaderOpen, setTxtReaderOpen] = useState(false)
+  const [memoryOpen, setMemoryOpen] = useState(false)
   const [novelEnabled, setNovelEnabled] = useState(false)
   const [novelReport, setNovelReport] = useState<NovelStatusReport | null>(null)
   const [novelLoading, setNovelLoading] = useState(false)
@@ -353,6 +355,8 @@ export default function App() {
         setSettingsOpen(true)
       } else if (m.t === 'file-data' && typeof m.path === 'string' && typeof m.data === 'string') {
         setFileUrls((prev) => ({ ...prev, [m.path as string]: `data:${String(m.mime)};base64,${String(m.data)}` }))
+      } else if (m.t === 'open-file' && typeof m.path === 'string' && m.path.trim()) {
+        openViewerFile(m.path.trim())
       }
     })
     void sendCmd({ cmd: 'list-sessions' })
@@ -588,6 +592,7 @@ export default function App() {
       if (updateOpen) { setUpdateOpen(false); return }
       if (skillsOpen) { setSkillsOpen(false); return }
       if (txtReaderOpen) { setTxtReaderOpen(false); return }
+      if (memoryOpen) { setMemoryOpen(false); return }
       if (state.dialog) { dispatch({ type: 'close-dialog' }); return }
       if (state.running) void sendCmd({ cmd: 'abort', session: state.sessionId })
     }
@@ -1104,6 +1109,7 @@ export default function App() {
         onGeneral={() => setGeneralOpen(true)}
         onUpdate={() => setUpdateOpen(true)}
         onSkills={onOpenSkills}
+        onMemory={() => setMemoryOpen(true)}
         onUsage={() => {
           setUsageOpen(true)
           setUsageLoading(true)
@@ -1321,6 +1327,7 @@ export default function App() {
                 folderOpen ||
                 (novelOpen && !novelMinimized) ||
                 txtReaderOpen ||
+                memoryOpen ||
                 Boolean(state.dialog) ||
                 Boolean(preview)
               }
@@ -1559,6 +1566,7 @@ export default function App() {
           onClose={() => setTxtReaderOpen(false)}
         />
       )}
+      {memoryOpen && <MemoryPanel onClose={() => setMemoryOpen(false)} />}
       {folderOpen && (
         <FolderPickerDialog
           currentCwd={state.cwd}

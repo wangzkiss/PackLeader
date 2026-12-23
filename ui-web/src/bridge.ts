@@ -183,6 +183,16 @@ export function pickTxtBook(): void {
   wv?.postMessage(JSON.stringify({ t: 'pick-txt' }))
 }
 
+/** 注册每用户 .md / .txt 文件关联（HKCU，无需管理员） */
+export function registerFileAssoc(): void {
+  wv?.postMessage(JSON.stringify({ t: 'register-file-assoc' }))
+}
+
+/** 打开 Windows 系统「默认应用」设置页 */
+export function openDefaultAppsSettings(): void {
+  wv?.postMessage(JSON.stringify({ t: 'open-default-apps' }))
+}
+
 /** 让壳把剪贴板里的图片存成临时文件，再走 {t:'files'} */
 export function pasteImage(): void {
   wv?.postMessage(JSON.stringify({ t: 'paste-image' }))
@@ -202,6 +212,20 @@ export function sendFiles(files: File[]): boolean {
 /** 每秒一帧统计：壳用它判断界面是否在持续重绘（空转时 fps 应接近 0） */
 export function reportPerf(fps: number, jank: number): void {
   if (wv) wv.postMessage(JSON.stringify({ t: 'perf', fps, jank }))
+}
+
+/** 上报前端卡顿、JS 异常、React 渲染崩溃等诊断日志（桌面壳落盘 ui-YYYYMMDD.jsonl，浏览器模式走 host ui-log） */
+export function reportUiLog(level: 'warn' | 'error' | 'fatal', name: string, data: Record<string, unknown> = {}): void {
+  const payload = { t: 'ui-log', level, name, ts: Date.now(), ...data }
+  if (wv) {
+    try {
+      wv.postMessage(JSON.stringify(payload))
+    } catch {
+      /* ignore */
+    }
+    return
+  }
+  void sendCmd({ cmd: 'ui-log', level, name, data }).catch(() => {})
 }
 
 /** 首帧后告诉壳一声：启动时间轴以「React 画出来」为终点（仅 WebView2 有意义） */

@@ -614,13 +614,12 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
     })
   }, [useNativeMini, showMini, ttsState, ttsParaIdx, paragraphs.length, ttsRate])
 
-  const cycleTtsRate = useCallback(() => {
-    const idx = TTS_RATES.indexOf(ttsRateRef.current as (typeof TTS_RATES)[number])
-    const next = TTS_RATES[(idx + 1) % TTS_RATES.length]!
+  const applyTtsRate = useCallback((next: number) => {
+    if (!Number.isFinite(next) || next < 0.5 || next > 3.0) return
     ttsRateRef.current = next
     setTtsRate(next)
     localStorage.setItem('pl.novel.ttsRate', String(next))
-    if (ttsState === 'playing' && ttsParaIdx >= 0) {
+    if ((ttsState === 'playing' || ttsState === 'loading') && ttsParaIdx >= 0) {
       void startTtsFrom(ttsParaIdx)
     }
   }, [ttsState, ttsParaIdx, startTtsFrom])
@@ -634,7 +633,12 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
       if (act === 'toggle') togglePlayPause()
       else if (act === 'prev' && ttsParaIdx > 0) void startTtsFrom(ttsParaIdx - 1)
       else if (act === 'next' && ttsParaIdx < paragraphs.length - 1) void startTtsFrom(ttsParaIdx + 1)
-      else if (act === 'rate') cycleTtsRate()
+      else if (act === 'rate') {
+        const next = Number(m.rate)
+        if (Number.isFinite(next) && next >= 0.5 && next <= 3.0) {
+          applyTtsRate(next)
+        }
+      }
       else if (act === 'restore' || act === 'expand') {
         setMinimized(false)
         onOpen()
@@ -645,7 +649,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
       }
     })
     return off
-  }, [useNativeMini, showMini, togglePlayPause, ttsParaIdx, paragraphs.length, startTtsFrom, cycleTtsRate, onOpen, stopTts])
+  }, [useNativeMini, showMini, togglePlayPause, ttsParaIdx, paragraphs.length, startTtsFrom, applyTtsRate, onOpen, stopTts])
 
   // 书签操作
   const bookmarks = activeBook?.bookmarks ?? []
@@ -738,7 +742,19 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
             {ttsState === 'paused' ? '已暂停' : '播放中'} · {Math.max(1, ttsParaIdx + 1)}/{paragraphs.length}
           </span>
           <button type="button" onClick={togglePlayPause}>{ttsState === 'playing' ? '⏸' : '▶'}</button>
-          <button type="button" onClick={cycleTtsRate} title="点击切换朗读速度">{ttsRate.toFixed(1)}x</button>
+          <select
+            className="tr-mini-rate-select"
+            value={ttsRate}
+            title="选择朗读速度"
+            aria-label="选择朗读速度"
+            onChange={(e) => applyTtsRate(Number(e.target.value))}
+          >
+            {TTS_RATES.map((r) => (
+              <option key={r} value={r}>
+                {r.toFixed(1)}x
+              </option>
+            ))}
+          </select>
           <button type="button" onClick={() => { setMinimized(false); onOpen() }} title="展开阅读器">⤢</button>
           <button type="button" onClick={() => { stopTts(true); setTtsOpen(false); setMinimized(false) }} title="停止并关闭">×</button>
         </div>
@@ -1125,11 +1141,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
                 <select
                   className="tr-tts-select compact"
                   value={ttsRate}
-                  onChange={(e) => {
-                    const next = Number(e.target.value)
-                    setTtsRate(next)
-                    localStorage.setItem('pl.novel.ttsRate', String(next))
-                  }}
+                  onChange={(e) => applyTtsRate(Number(e.target.value))}
                 >
                   {TTS_RATES.map((r) => (
                     <option key={r} value={r}>

@@ -1504,7 +1504,7 @@ namespace PackLeader
             }
         }
 
-        private void OnMiniPlayerAction(string action)
+        private void OnMiniPlayerAction(string action, double? rate)
         {
             if (action == "restore")
             {
@@ -1513,7 +1513,10 @@ namespace PackLeader
             if (_web == null || _web.CoreWebView2 == null) return;
             try
             {
-                _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"mini-player-action\",\"action\":\"" + action + "\"}");
+                string msg = rate.HasValue
+                    ? "{\"t\":\"mini-player-action\",\"action\":" + SimpleJson.Quote(action) + ",\"rate\":" + rate.Value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "}"
+                    : "{\"t\":\"mini-player-action\",\"action\":" + SimpleJson.Quote(action) + "}";
+                _web.CoreWebView2.PostWebMessageAsJson(msg);
             }
             catch { }
         }
@@ -1712,6 +1715,121 @@ namespace PackLeader
     }
 
 
+    /** 迷你播放器倍速弹出菜单暗色自绘：与悬浮条与主界面语速弹窗保持一致 */
+    internal sealed class MiniRateMenuColorTable : ProfessionalColorTable
+    {
+        private static readonly Color Bg = Color.FromArgb(0x18, 0x1C, 0x24);
+        private static readonly Color Border = Color.FromArgb(0x30, 0x37, 0x47);
+        public override Color ToolStripDropDownBackground { get { return Bg; } }
+        public override Color ImageMarginGradientBegin { get { return Bg; } }
+        public override Color ImageMarginGradientMiddle { get { return Bg; } }
+        public override Color ImageMarginGradientEnd { get { return Bg; } }
+        public override Color MenuBorder { get { return Border; } }
+        public override Color MenuItemBorder { get { return Color.Transparent; } }
+    }
+
+    internal sealed class MiniRateMenuRenderer : ToolStripProfessionalRenderer
+    {
+        public MiniRateMenuRenderer() : base(new MiniRateMenuColorTable())
+        {
+            RoundedEdges = false;
+        }
+
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            using (SolidBrush br = new SolidBrush(Color.FromArgb(0x18, 0x1C, 0x24)))
+            {
+                e.Graphics.FillRectangle(br, e.AffectedBounds);
+            }
+        }
+
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            ToolStripMenuItem mi = e.Item as ToolStripMenuItem;
+            bool isChecked = mi != null && mi.Checked;
+            Rectangle rc = new Rectangle(4, 1, e.Item.Width - 8, e.Item.Height - 2);
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+
+            if (isChecked || (e.Item.Selected && e.Item.Enabled))
+            {
+                Color bg = isChecked
+                    ? (e.Item.Selected ? Color.FromArgb(0x25, 0x35, 0x52) : Color.FromArgb(0x1E, 0x2B, 0x42))
+                    : Color.FromArgb(0x26, 0x2D, 0x3C);
+                using (SolidBrush br = new SolidBrush(bg))
+                using (var gp = RoundRect(rc, 6))
+                {
+                    e.Graphics.FillPath(br, gp);
+                }
+            }
+
+            if (isChecked)
+            {
+                int cx = rc.Right - 13;
+                int cy = rc.Top + rc.Height / 2;
+                using (Pen pen = new Pen(Color.FromArgb(0x60, 0xA5, 0xFA), 1.6f))
+                {
+                    pen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                    pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                    pen.LineJoin = System.Drawing.Drawing2D.LineJoin.Round;
+                    e.Graphics.DrawLines(pen, new Point[]
+                    {
+                        new Point(cx - 4, cy),
+                        new Point(cx - 1, cy + 3),
+                        new Point(cx + 4, cy - 3),
+                    });
+                }
+            }
+        }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            ToolStripMenuItem mi = e.Item as ToolStripMenuItem;
+            bool isChecked = mi != null && mi.Checked;
+            Color color = isChecked
+                ? Color.FromArgb(0x93, 0xC5, 0xFD)
+                : (e.Item.Selected ? Color.FromArgb(0xF1, 0xF5, 0xF9) : Color.FromArgb(0xC8, 0xD0, 0xDC));
+            Rectangle textRect = new Rectangle(12, 0, Math.Max(10, e.Item.Width - 30), e.Item.Height);
+            FontStyle style = isChecked ? FontStyle.Bold : FontStyle.Regular;
+            using (Font f = new Font(e.TextFont.FontFamily, e.TextFont.Size, style))
+            {
+                TextRenderer.DrawText(
+                    e.Graphics,
+                    e.Text,
+                    f,
+                    textRect,
+                    color,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+        }
+
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            // 对勾已在 OnRenderMenuItemBackground 中右对齐绘制，避免默认左侧占位
+        }
+
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        {
+            using (Pen pen = new Pen(Color.FromArgb(0x30, 0x37, 0x47), 1f))
+            {
+                Rectangle r = new Rectangle(0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
+                e.Graphics.DrawRectangle(pen, r);
+            }
+        }
+
+        private static System.Drawing.Drawing2D.GraphicsPath RoundRect(Rectangle r, int rad)
+        {
+            int d = rad * 2;
+            var p = new System.Drawing.Drawing2D.GraphicsPath();
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
+
+
     /** 桌面级原生悬浮迷你播放窗：置顶、无边框圆角、支持跨屏全桌面任意拖拽，主窗口最小化后仍可操控 */
     internal sealed class MiniPlayerForm : Form
     {
@@ -1724,13 +1842,18 @@ namespace PackLeader
         [DllImport("user32.dll")]
         private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
         private const int SW_SHOWNOACTIVATE = 4;
         private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_NOMOVE = 0x0002;
         private const uint SWP_NOSIZE = 0x0001;
 
-        private readonly Action<string> _onAction;
+        private static readonly double[] RateOptions = new double[] { 0.8, 1.0, 1.2, 1.4, 1.6, 1.8 };
+
+        private readonly Action<string, double?> _onAction;
         private string _status = "播放中";
         private bool _playing;
         private bool _loading;
@@ -1741,6 +1864,10 @@ namespace PackLeader
         private int _hoverBtn = -1;
         private int _animTick;
         private readonly System.Windows.Forms.Timer _animTimer;
+        private readonly ContextMenuStrip _rateMenu;
+        private readonly Font _rateMenuFont;
+        private bool _rateMenuOpen;
+        private int _rateMenuClosedTick;
 
         private bool _dragging;
         private Point _dragStartScreen;
@@ -1749,11 +1876,11 @@ namespace PackLeader
         // 6 个按钮区域：0=prev, 1=toggle, 2=next, 3=rate, 4=restore, 5=close
         private readonly Rectangle[] _btns = new Rectangle[6];
         private static readonly string[] BtnActions = new string[] { "prev", "toggle", "next", "rate", "restore", "close" };
-        private static readonly string[] BtnTips = new string[] { "上一节", "暂停 / 继续", "下一节", "点击切换朗读速度", "展开阅读界面", "停止并关闭" };
+        private static readonly string[] BtnTips = new string[] { "上一节", "暂停 / 继续", "下一节", "选择朗读速度", "展开阅读界面", "停止并关闭" };
         private readonly ToolTip _tip;
         private int _tipBtn = -1;
 
-        public MiniPlayerForm(Action<string> onAction)
+        public MiniPlayerForm(Action<string, double?> onAction)
         {
             _onAction = onAction;
             FormBorderStyle = FormBorderStyle.None;
@@ -1761,19 +1888,64 @@ namespace PackLeader
             TopMost = true;
             ShowInTaskbar = false;
             DoubleBuffered = true;
-            ClientSize = new Size(368, 52);
+            ClientSize = new Size(378, 52);
             BackColor = Color.FromArgb(0x13, 0x15, 0x1A);
 
-            // 布局右侧 6 个按钮（含语速胶囊）
+            // 布局右侧 6 个按钮（含可展开选择的语速胶囊）
             _btns[0] = new Rectangle(166, 11, 26, 28);
             _btns[1] = new Rectangle(195, 10, 30, 30);
             _btns[2] = new Rectangle(228, 11, 26, 28);
-            _btns[3] = new Rectangle(258, 12, 42, 26);
-            _btns[4] = new Rectangle(304, 11, 26, 28);
-            _btns[5] = new Rectangle(332, 11, 26, 28);
+            _btns[3] = new Rectangle(258, 12, 52, 26);
+            _btns[4] = new Rectangle(314, 11, 26, 28);
+            _btns[5] = new Rectangle(342, 11, 26, 28);
 
             _tip = new ToolTip();
             _tip.InitialDelay = 350;
+
+            _rateMenuFont = new Font("Segoe UI", 9f, FontStyle.Regular);
+            _rateMenu = new ContextMenuStrip();
+            _rateMenu.Renderer = new MiniRateMenuRenderer();
+            _rateMenu.ShowImageMargin = false;
+            _rateMenu.ShowCheckMargin = false;
+            _rateMenu.Font = _rateMenuFont;
+            _rateMenu.BackColor = Color.FromArgb(0x18, 0x1C, 0x24);
+            _rateMenu.ForeColor = Color.FromArgb(0xC8, 0xD0, 0xDC);
+            _rateMenu.Padding = new Padding(2, 4, 2, 4);
+            _rateMenu.DropShadowEnabled = true;
+            _rateMenu.HandleCreated += delegate
+            {
+                try
+                {
+                    int round = 2; // DWMWCP_ROUND
+                    DwmSetWindowAttribute(_rateMenu.Handle, 33, ref round, sizeof(int));
+                }
+                catch { }
+            };
+            _rateMenu.Closed += delegate
+            {
+                _rateMenuOpen = false;
+                _rateMenuClosedTick = Environment.TickCount;
+                Invalidate(_btns[3]);
+            };
+
+            Size sample = TextRenderer.MeasureText("1.8x", _rateMenuFont);
+            int itemW = Math.Max(92, sample.Width + 46);
+            int itemH = Math.Max(28, sample.Height + 10);
+            foreach (double opt in RateOptions)
+            {
+                double val = opt;
+                ToolStripMenuItem item = new ToolStripMenuItem(val.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "x");
+                item.AutoSize = false;
+                item.Size = new Size(itemW, itemH);
+                item.Tag = val;
+                item.Click += delegate
+                {
+                    _rate = val;
+                    Invalidate(_btns[3]);
+                    if (_onAction != null) _onAction("rate", val);
+                };
+                _rateMenu.Items.Add(item);
+            }
 
             _animTimer = new System.Windows.Forms.Timer();
             _animTimer.Interval = 90;
@@ -1824,8 +1996,15 @@ namespace PackLeader
         protected override void OnVisibleChanged(EventArgs e)
         {
             base.OnVisibleChanged(e);
-            if (!Visible) _animTimer.Stop();
-            else _animTimer.Start();
+            if (!Visible)
+            {
+                _animTimer.Stop();
+                if (_rateMenu != null && _rateMenu.Visible) _rateMenu.Close();
+            }
+            else
+            {
+                _animTimer.Start();
+            }
         }
 
         public void UpdateState(string status, bool playing, bool loading, bool canPrev, bool canNext, double progress, double rate)
@@ -1922,16 +2101,58 @@ namespace PackLeader
             return true;
         }
 
+        private void ShowRateMenu()
+        {
+            foreach (ToolStripItem item in _rateMenu.Items)
+            {
+                ToolStripMenuItem mi = item as ToolStripMenuItem;
+                if (mi != null && mi.Tag is double)
+                {
+                    mi.Checked = Math.Abs((double)mi.Tag - _rate) < 0.05;
+                }
+            }
+
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            Point btnTopLeft = PointToScreen(new Point(_btns[3].Left, _btns[3].Top));
+            Point btnBottomLeft = PointToScreen(new Point(_btns[3].Left, _btns[3].Bottom));
+            Size menuSize = _rateMenu.GetPreferredSize(Size.Empty);
+
+            int x = btnBottomLeft.X + (_btns[3].Width - menuSize.Width) / 2;
+            if (x < wa.Left + 4) x = wa.Left + 4;
+            if (x + menuSize.Width > wa.Right - 4) x = wa.Right - menuSize.Width - 4;
+
+            bool openUp = (btnBottomLeft.Y + 4 + menuSize.Height > wa.Bottom)
+                && (btnTopLeft.Y - 4 - menuSize.Height >= wa.Top);
+            int y = openUp ? (btnTopLeft.Y - menuSize.Height - 4) : (btnBottomLeft.Y + 4);
+            if (y < wa.Top + 4) y = wa.Top + 4;
+            if (y + menuSize.Height > wa.Bottom - 4) y = wa.Bottom - menuSize.Height - 4;
+
+            SetForegroundWindow(Handle);
+            _rateMenuOpen = true;
+            Invalidate(_btns[3]);
+            _rateMenu.Show(new Point(x, y));
+            if (_rateMenu.IsHandleCreated)
+            {
+                SetWindowPos(_rateMenu.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
             int hit = HitButton(e.Location);
+            if (hit == 3)
+            {
+                if (unchecked(Environment.TickCount - _rateMenuClosedTick) < 180) return;
+                ShowRateMenu();
+                return;
+            }
             if (hit >= 0)
             {
                 if (IsBtnEnabled(hit) && _onAction != null)
                 {
-                    _onAction(BtnActions[hit]);
+                    _onAction(BtnActions[hit], null);
                 }
                 return;
             }
@@ -2072,8 +2293,9 @@ namespace PackLeader
                 }
                 else if (isRate)
                 {
-                    Color fill = hover ? Color.FromArgb(0x26, 0x2D, 0x3C) : Color.FromArgb(0x1B, 0x20, 0x2B);
-                    Color stroke = hover ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0x30, 0x37, 0x47);
+                    bool active = hover || _rateMenuOpen;
+                    Color fill = active ? Color.FromArgb(0x26, 0x2D, 0x3C) : Color.FromArgb(0x1B, 0x20, 0x2B);
+                    Color stroke = active ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0x30, 0x37, 0x47);
                     using (var gp = RoundPath(r, 6))
                     using (SolidBrush br = new SolidBrush(fill))
                     using (Pen pen = new Pen(stroke, 1f))
@@ -2097,7 +2319,7 @@ namespace PackLeader
                     : (isClose && hover)
                         ? Color.FromArgb(0xFC, 0xA5, 0xA5)
                         : isRate
-                            ? (hover ? Color.FromArgb(0xBF, 0xDB, 0xFE) : Color.FromArgb(0x93, 0xC5, 0xFD))
+                            ? ((hover || _rateMenuOpen) ? Color.FromArgb(0xBF, 0xDB, 0xFE) : Color.FromArgb(0x93, 0xC5, 0xFD))
                             : isPrimary
                                 ? Color.FromArgb(0xF1, 0xF5, 0xF9)
                                 : Color.FromArgb(0xB4, 0xBC, 0xCA);
@@ -2157,18 +2379,35 @@ namespace PackLeader
                 {
                     g.DrawLines(p, new Point[] { new Point(cx - 2, cy - 4), new Point(cx + 2, cy), new Point(cx - 2, cy + 4) });
                 }
-                else if (idx == 3) // 语速（如 1.2x）
+                else if (idx == 3) // 语速下拉选择器（如 1.4x ▾）
                 {
                     string rateLabel = _rate.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "x";
+                    Rectangle labelRect = new Rectangle(r.X + 3, r.Y, r.Width - 15, r.Height);
                     using (Font rf = new Font("Segoe UI", 8.2f, FontStyle.Bold))
                     {
                         TextRenderer.DrawText(
                             g,
                             rateLabel,
                             rf,
-                            r,
+                            labelRect,
                             color,
                             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                    }
+                    int ax = r.Right - 9;
+                    int ay = cy;
+                    using (Pen cp = new Pen(color, 1.3f))
+                    {
+                        cp.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                        cp.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                        cp.LineJoin = System.Drawing.Drawing2D.LineJoin.Round;
+                        if (_rateMenuOpen)
+                        {
+                            g.DrawLines(cp, new Point[] { new Point(ax - 3, ay + 1), new Point(ax, ay - 2), new Point(ax + 3, ay + 1) });
+                        }
+                        else
+                        {
+                            g.DrawLines(cp, new Point[] { new Point(ax - 3, ay - 1), new Point(ax, ay + 2), new Point(ax + 3, ay - 1) });
+                        }
                     }
                 }
                 else if (idx == 4) // ⤢ 展开
@@ -2204,6 +2443,8 @@ namespace PackLeader
                 _animTimer.Stop();
                 _animTimer.Dispose();
                 _tip.Dispose();
+                if (_rateMenu != null) _rateMenu.Dispose();
+                if (_rateMenuFont != null) _rateMenuFont.Dispose();
             }
             base.Dispose(disposing);
         }

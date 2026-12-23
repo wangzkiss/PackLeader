@@ -999,7 +999,7 @@ export function NovelPanel({
   }, [minimized, miniPos])
 
   const onMiniPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest('button')) return
+    if ((e.target as HTMLElement).closest('button, select')) return
     const el = miniRef.current
     if (!el) return
     const rect = el.getBoundingClientRect()
@@ -1080,17 +1080,16 @@ export function NovelPanel({
     toggle: () => {},
     prev: () => {},
     next: () => {},
-    rate: () => {},
+    rate: (_nextRate: number) => {},
     restore: () => {},
     close: () => {},
   })
   miniHandlersRef.current = {
     toggle: togglePlayPause,
-    rate: () => {
-      const idx = TTS_RATES.indexOf(ttsRate as (typeof TTS_RATES)[number])
-      const next = TTS_RATES[(idx + 1) % TTS_RATES.length]!
-      setTtsRate(next)
-      try { localStorage.setItem('pl.novel.ttsRate', String(next)) } catch { /* ignore */ }
+    rate: (nextRate: number) => {
+      if (Number.isFinite(nextRate) && nextRate >= 0.5 && nextRate <= 3.0) {
+        handleRateChange(nextRate)
+      }
     },
     prev: () => {
       if (!prevChapter) return
@@ -1117,7 +1116,12 @@ export function NovelPanel({
       if (act === 'toggle') miniHandlersRef.current.toggle()
       else if (act === 'prev') miniHandlersRef.current.prev()
       else if (act === 'next') miniHandlersRef.current.next()
-      else if (act === 'rate') miniHandlersRef.current.rate()
+      else if (act === 'rate') {
+        const next = Number(m.rate)
+        if (Number.isFinite(next) && next >= 0.5 && next <= 3.0) {
+          miniHandlersRef.current.rate(next)
+        }
+      }
       else if (act === 'restore') miniHandlersRef.current.restore()
       else if (act === 'close') miniHandlersRef.current.close()
     })
@@ -1194,6 +1198,19 @@ export function NovelPanel({
           >
             ›
           </button>
+          <select
+            className="novel-mini-rate"
+            value={ttsRate}
+            title="选择朗读速度"
+            aria-label="选择朗读速度"
+            onChange={(e) => handleRateChange(Number(e.target.value))}
+          >
+            {TTS_RATES.map((r) => (
+              <option key={r} value={r}>
+                {r.toFixed(1)}x
+              </option>
+            ))}
+          </select>
           <button
             type="button"
             className="novel-mini-btn"

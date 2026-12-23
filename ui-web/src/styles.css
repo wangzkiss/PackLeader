@@ -9085,6 +9085,34 @@ pre,
   cursor: default;
 }
 
+.novel-mini-rate,
+.tr-mini-rate-select {
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #93c5fd;
+  background: var(--step, #1b202b);
+  border: 1px solid var(--border-2, #303747);
+  cursor: pointer;
+  outline: none;
+}
+
+.novel-mini-rate:hover,
+.novel-mini-rate:focus,
+.tr-mini-rate-select:hover,
+.tr-mini-rate-select:focus {
+  border-color: var(--blue, #60a5fa);
+  color: #bfdbfe;
+}
+
+.novel-mini-rate option,
+.tr-mini-rate-select option {
+  background: #181c24;
+  color: #e2e6ef;
+}
+
 .novel-mini-progress {
   position: absolute;
   left: 0;

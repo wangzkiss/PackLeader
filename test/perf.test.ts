@@ -357,3 +357,25 @@ test('perf: shouldEmitResSample 空闲心跳降频到 5 分钟、忙碌静默降
   // 之后继续空闲无变化：跳过
   assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: false }, 385_000), false)
 })
+
+test('perf: PerfLog 跨零点自动切换日期文件，两条记录各自落入对应日期', async () => {
+  const dir = await tmp()
+  let clock = new Date(2026, 11, 22, 23, 59, 59).getTime()
+  const log = new PerfLog('host', { dir, mode: 'basic', flushMs: 10_000, now: () => clock })
+  log.point('before-midnight')
+  clock = new Date(2026, 11, 23, 0, 0, 1).getTime()
+  log.point('after-midnight')
+  await log.close()
+
+  const f1 = join(dir, 'host-20261222.jsonl')
+  const f2 = join(dir, 'host-20261223.jsonl')
+  assert.equal(await exists(f1), true, '前一天应写入 host-20261222.jsonl')
+  assert.equal(await exists(f2), true, '跨零点后应写入 host-20261223.jsonl')
+  assert.equal(log.file, f2, 'log.file 应更新为最新日期文件')
+  const r1 = (await readFile(f1, 'utf8')).trim().split('\n').map(parsePerfLine)
+  const r2 = (await readFile(f2, 'utf8')).trim().split('\n').map(parsePerfLine)
+  assert.equal(r1.length, 1)
+  assert.equal(r1[0]?.name, 'before-midnight')
+  assert.equal(r2.length, 1)
+  assert.equal(r2[0]?.name, 'after-midnight')
+})

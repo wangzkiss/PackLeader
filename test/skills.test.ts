@@ -51,6 +51,11 @@ test('skills: mutatingHit 认修改类命令，放过只读', () => {
   assert.equal(mutatingHit('cat /etc/hosts'), null)
   assert.equal(mutatingHit('grep err app.log 2>/dev/null'), null)
   assert.equal(mutatingHit('docker ps -a'), null)
+  // 箭头与引号内字符不得误判为重定向写文件
+  assert.equal(mutatingHit("find /var/log -maxdepth 2 -printf '%s %p -> %l\\n'"), null)
+  assert.equal(mutatingHit('echo -n "$u => "'), null)
+  // 引号内的 SQL 写操作仍须拦截
+  assert.ok(mutatingHit('mysql -e "DELETE FROM users WHERE id=1"'))
 })
 
 test('skills: 未启用时调用返回引导提示，不启动子进程', async () => {

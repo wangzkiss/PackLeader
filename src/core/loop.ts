@@ -200,6 +200,32 @@ function headOfDup(s: string, max = 200): string {
   return s.length <= max ? s : `${s.slice(0, max)}…`
 }
 
+/** 自动压力压缩的绝对 token 封顶：即使模型宣称 200k~1M 窗口，超过 160k 也先压缩再发，控制首字节延迟与成本 */
+const MAX_AUTO_COMPACT_THRESHOLD_TOKENS = 160_000
+
+function isEmptyToolArgs(args: unknown): boolean {
+  if (args == null) return true
+  if (typeof args !== 'object' || Array.isArray(args)) return false
+  return Object.keys(args as Record<string, unknown>).length === 0
+}
+
+function formatToolSpecHint(tool: Tool | undefined): string {
+  if (!tool) return ''
+  const schema = tool.parameters as {
+    required?: string[]
+    properties?: Record<string, { type?: string; description?: string }>
+  }
+  const req = Array.isArray(schema?.required) ? schema.required : []
+  if (!req.length) return ''
+  const props = schema?.properties ?? {}
+  const lines = req.map((k) => {
+    const p = props[k]
+    const desc = p?.description ? `：${p.description.slice(0, 80)}` : ''
+    return `  - ${k}${p?.type ? ` (${p.type})` : ''}${desc}`
+  })
+  return `[系统提示] 工具 ${tool.name} 的调用参数为空，必须提供以下参数：\n${lines.join('\n')}`
+}
+
 export class Agent {
   private opts: AgentOptions
   private insertQueue: PendingInsert[]
@@ -316,10 +342,13 @@ export class Agent {
 
   private pressureSpec(contextWindow: number): { thresholdTokens: number; pruneReleaseTokens: number; retainTokens: number } {
     const headroom = contextWindow > 32_000 ? 16_000 : Math.floor(contextWindow * 0.15)
-    const thresholdTokens = Math.max(1_000, Math.floor(Math.min(contextWindow * 0.8, contextWindow - headroom)))
-    // 迟滞泄压目标（约 68% 窗口）：阶段 1 剪枝只有压到该线以下才跳过阶段 2，避免刚压到 79% 下一步立刻二次触发
+    const thresholdTokens = Math.max(
+      1_000,
+      Math.floor(Math.min(contextWindow * 0.8, contextWindow - headroom, MAX_AUTO_COMPACT_THRESHOLD_TOKENS)),
+    )
+    // 迟滞泄压目标（约 68% 窗口或封顶线 85%）：阶段 1 剪枝只有压到该线以下才跳过阶段 2，避免刚压到阈值附近下一步立刻二次触发
     const pruneReleaseTokens = Math.max(800, Math.floor(thresholdTokens * 0.85))
-    const retainTokens = Math.max(500, Math.floor(contextWindow * 0.16))
+    const retainTokens = Math.max(500, Math.floor(Math.min(contextWindow, MAX_AUTO_COMPACT_THRESHOLD_TOKENS) * 0.16))
     return { thresholdTokens, pruneReleaseTokens, retainTokens }
   }
 
@@ -831,6 +860,9 @@ export class Agent {
 
     if (manifest) await checkpoints.finalize(session.id, manifest).catch(() => undefined)
 
+    // 技能门禁主动拦截（exitCode=3 或 [拒绝执行] 前缀）单独归入 denied，不与真实工具失败混淆
+    const gateDenied = !result.ok && (result.exitCode === 3 || /^\s*\[拒绝执行\]/.test(result.content))
+
     audit.recordToolCall({
       sessionId: session.id,
       turn,
@@ -838,9 +870,9 @@ export class Agent {
       callId: call.id,
       tool: tool.name,
       argsJson: JSON.stringify(call.args),
-      decision: decision ?? 'allowed',
+      decision: gateDenied ? 'denied' : (decision ?? 'allowed'),
       auto: autoApproved,
-      status: result.ok ? 'done' : 'failed',
+      status: result.ok ? 'done' : gateDenied ? 'denied' : 'failed',
       ok: result.ok,
       exitCode: result.exitCode,
       error: result.ok ? undefined : result.content.slice(0, 500),
@@ -880,6 +912,7 @@ export class Agent {
     // 本回合内出现过的 tool+args，用于省去大段重复正文；repeatGuard 检测连续及周期重复并给建议性提醒
     const seenCalls = new Map<string, { step: number; tool: string; path?: string }>()
     const repeatGuard = new RepeatToolGuard()
+    let consecutiveEmptyArgFails = 0
     let userMsgCount = session.userMessageCount
     this.lastAutoCompactStep = -999
 
@@ -896,11 +929,13 @@ export class Agent {
           if ((await this.flushInserts()) > 0) {
             repeatGuard.reset()
             seenCalls.clear()
+            consecutiveEmptyArgFails = 0
           }
           const curUserMsgs = session.userMessageCount
           if (curUserMsgs !== userMsgCount) {
             userMsgCount = curUserMsgs
             repeatGuard.reset()
+            consecutiveEmptyArgFails = 0
           }
           steps = step
         await session.append({ kind: 'step/start', turn, step })
@@ -962,6 +997,22 @@ export class Agent {
           if (err instanceof LlmError && err.code === 'context-overflow' && !this.signal?.aborted) {
             renderer?.onNotice?.('上下文超出模型窗口，正在自动压缩历史并重试…')
             const compacted = await this.compactNow('overflow')
+            const tightBudget = compacted
+              ? undefined
+              : Math.max(12_000, Math.floor((this.opts.maxContextChars ?? DEFAULT_MAX_CONTEXT) / 3))
+            messages = buildStepMessages(tightBudget)
+            res = await llm.chat({
+              messages,
+              tools: tools.schemas(),
+              signal: this.signal,
+              onText: (c) => renderer?.onText?.(c),
+              onReasoning: (c) => renderer?.onReasoning?.(c),
+            })
+          } else if (err instanceof LlmError && err.code === 'content-filter' && !this.signal?.aborted) {
+            // 内容安全审核 400（如 data_inspection_failed）：多由长历史中某段早期工具输出触发，
+            // 自动压缩/缩减早期历史后重试一次，避免直接把整轮作废。
+            renderer?.onNotice?.('模型触发内容安全审核，正在自动精简早期历史并重试一次…')
+            const compacted = await this.compactNow('overflow').catch(() => null)
             const tightBudget = compacted
               ? undefined
               : Math.max(12_000, Math.floor((this.opts.maxContextChars ?? DEFAULT_MAX_CONTEXT) / 3))
@@ -1148,6 +1199,23 @@ export class Agent {
             if (guard.reminder) {
               result.content = `${result.content}\n\n${guard.reminder}`
             }
+            // 空参数 {} 导致的缺参失败检测：首次回喂工具必填参数 spec，连续 ≥2 次熔断本轮避免死循环
+            const toolDef = tools.get(call.name)
+            const hasRequired = Array.isArray((toolDef?.parameters as { required?: string[] } | undefined)?.required)
+              && ((toolDef?.parameters as { required?: string[] }).required!.length > 0)
+            const isEmptyArgFail =
+              !result.ok &&
+              isEmptyToolArgs(call.args) &&
+              (hasRequired || /必填|缺少.*参数|required/i.test(result.content))
+            if (isEmptyArgFail) {
+              consecutiveEmptyArgFails++
+              const specHint = formatToolSpecHint(toolDef)
+              if (specHint && !result.content.includes(specHint)) {
+                result.content = `${result.content}\n\n${specHint}`
+              }
+            } else {
+              consecutiveEmptyArgFails = 0
+            }
             // 只有真的写成功了才算"改过文件"，后面据此决定要不要跑验证，并失效该文件的读去重缓存
             if (result.ok && (call.name === 'write' || call.name === 'edit' || call.name === 'novel_write')) {
               const p = (call.args as Record<string, unknown> | undefined)?.path
@@ -1178,6 +1246,18 @@ export class Agent {
           }
         }
         await session.append({ kind: 'step/end', turn, step, toolCalls: res.toolCalls.length })
+        // 连续 ≥2 次空参数工具调用失败：直接熔断本轮，避免在截断/解析异常的死路上继续浪费上下文
+        if (consecutiveEmptyArgFails >= 2) {
+          const lastCall = res.toolCalls[res.toolCalls.length - 1]
+          const specHint = formatToolSpecHint(lastCall ? tools.get(lastCall.name) : undefined)
+          const msg =
+            `模型连续 ${consecutiveEmptyArgFails} 次发出空参数工具调用（可能因流式输出截断或工具参数解析失败），已自动中止本轮以避免无效循环。` +
+            (specHint ? `\n${specHint}` : '')
+          renderer?.onNotice?.(msg)
+          finalText = msg
+          reason = 'error'
+          break
+        }
         // 步骤收口后立刻把期间排队的插话落盘：严格排在本步 assistant + tool/result 之后，
         // 下一轮 LLM 请求的末尾就是用户的最新指令，彻底避免因果倒置
         if ((await this.flushInserts()) > 0) {

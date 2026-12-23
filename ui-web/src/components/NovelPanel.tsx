@@ -1065,8 +1065,9 @@ export function NovelPanel({
       canPrev: Boolean(prevChapter),
       canNext: Boolean(nextChapter),
       progress: ttsProgressPct,
+      rate: ttsRate,
     })
-  }, [useNativeMini, minimized, miniStatusText, ttsState, prevChapter, nextChapter, ttsProgressPct])
+  }, [useNativeMini, minimized, miniStatusText, ttsState, prevChapter, nextChapter, ttsProgressPct, ttsRate])
 
   useEffect(() => {
     if (!useNativeMini) return
@@ -1079,11 +1080,18 @@ export function NovelPanel({
     toggle: () => {},
     prev: () => {},
     next: () => {},
+    rate: () => {},
     restore: () => {},
     close: () => {},
   })
   miniHandlersRef.current = {
     toggle: togglePlayPause,
+    rate: () => {
+      const idx = TTS_RATES.indexOf(ttsRate as (typeof TTS_RATES)[number])
+      const next = TTS_RATES[(idx + 1) % TTS_RATES.length]!
+      setTtsRate(next)
+      try { localStorage.setItem('pl.novel.ttsRate', String(next)) } catch { /* ignore */ }
+    },
     prev: () => {
       if (!prevChapter) return
       autoStartNextRef.current = ttsState === 'playing' || ttsState === 'loading'
@@ -1109,6 +1117,7 @@ export function NovelPanel({
       if (act === 'toggle') miniHandlersRef.current.toggle()
       else if (act === 'prev') miniHandlersRef.current.prev()
       else if (act === 'next') miniHandlersRef.current.next()
+      else if (act === 'rate') miniHandlersRef.current.rate()
       else if (act === 'restore') miniHandlersRef.current.restore()
       else if (act === 'close') miniHandlersRef.current.close()
     })

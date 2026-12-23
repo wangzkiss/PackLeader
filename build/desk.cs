@@ -1490,13 +1490,14 @@ namespace PackLeader
             bool canPrev = JsonBool(json, "canPrev", false);
             bool canNext = JsonBool(json, "canNext", false);
             double progress = JsonDouble(json, "progress", 0);
+            double rate = JsonDouble(json, "rate", 1.2);
 
             if (_miniPlayer == null || _miniPlayer.IsDisposed)
             {
                 _miniPlayer = new MiniPlayerForm(OnMiniPlayerAction);
                 _miniPlayer.PositionNear(this.Bounds);
             }
-            _miniPlayer.UpdateState(status, playing, loading, canPrev, canNext, progress);
+            _miniPlayer.UpdateState(status, playing, loading, canPrev, canNext, progress, rate);
             if (!_miniPlayer.Visible)
             {
                 _miniPlayer.ShowInactive();
@@ -1736,6 +1737,7 @@ namespace PackLeader
         private bool _canPrev;
         private bool _canNext;
         private double _progress;
+        private double _rate = 1.2;
         private int _hoverBtn = -1;
         private int _animTick;
         private readonly System.Windows.Forms.Timer _animTimer;
@@ -1744,10 +1746,10 @@ namespace PackLeader
         private Point _dragStartScreen;
         private Point _dragStartForm;
 
-        // 5 个按钮区域：0=prev, 1=toggle, 2=next, 3=restore, 4=close
-        private readonly Rectangle[] _btns = new Rectangle[5];
-        private static readonly string[] BtnActions = new string[] { "prev", "toggle", "next", "restore", "close" };
-        private static readonly string[] BtnTips = new string[] { "上一节", "暂停 / 继续", "下一节", "展开阅读界面", "停止并关闭" };
+        // 6 个按钮区域：0=prev, 1=toggle, 2=next, 3=rate, 4=restore, 5=close
+        private readonly Rectangle[] _btns = new Rectangle[6];
+        private static readonly string[] BtnActions = new string[] { "prev", "toggle", "next", "rate", "restore", "close" };
+        private static readonly string[] BtnTips = new string[] { "上一节", "暂停 / 继续", "下一节", "点击切换朗读速度", "展开阅读界面", "停止并关闭" };
         private readonly ToolTip _tip;
         private int _tipBtn = -1;
 
@@ -1759,15 +1761,16 @@ namespace PackLeader
             TopMost = true;
             ShowInTaskbar = false;
             DoubleBuffered = true;
-            ClientSize = new Size(324, 52);
+            ClientSize = new Size(368, 52);
             BackColor = Color.FromArgb(0x13, 0x15, 0x1A);
 
-            // 布局右侧 5 个按钮（高 28，垂直居中 y=11）
-            _btns[0] = new Rectangle(170, 11, 26, 28);
-            _btns[1] = new Rectangle(200, 10, 30, 30);
-            _btns[2] = new Rectangle(234, 11, 26, 28);
-            _btns[3] = new Rectangle(264, 11, 26, 28);
-            _btns[4] = new Rectangle(292, 11, 26, 28);
+            // 布局右侧 6 个按钮（含语速胶囊）
+            _btns[0] = new Rectangle(166, 11, 26, 28);
+            _btns[1] = new Rectangle(195, 10, 30, 30);
+            _btns[2] = new Rectangle(228, 11, 26, 28);
+            _btns[3] = new Rectangle(258, 12, 42, 26);
+            _btns[4] = new Rectangle(304, 11, 26, 28);
+            _btns[5] = new Rectangle(332, 11, 26, 28);
 
             _tip = new ToolTip();
             _tip.InitialDelay = 350;
@@ -1825,7 +1828,7 @@ namespace PackLeader
             else _animTimer.Start();
         }
 
-        public void UpdateState(string status, bool playing, bool loading, bool canPrev, bool canNext, double progress)
+        public void UpdateState(string status, bool playing, bool loading, bool canPrev, bool canNext, double progress, double rate)
         {
             _status = status;
             _playing = playing;
@@ -1833,6 +1836,7 @@ namespace PackLeader
             _canPrev = canPrev;
             _canNext = canNext;
             _progress = Math.Max(0, Math.Min(100, progress));
+            if (rate >= 0.5 && rate <= 3.0) _rate = rate;
             Invalidate();
         }
 
@@ -2032,7 +2036,7 @@ namespace PackLeader
             }
 
             // 状态文字（如 播放中 · 2/84）
-            Rectangle textRect = new Rectangle(44, 10, 122, 30);
+            Rectangle textRect = new Rectangle(44, 10, 118, 30);
             using (Font f = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Regular))
             {
                 TextRenderer.DrawText(
@@ -2044,13 +2048,15 @@ namespace PackLeader
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
 
-            // 右侧 5 个按钮
+            // 右侧 6 个按钮（含语速胶囊）
             for (int i = 0; i < _btns.Length; i++)
             {
                 Rectangle r = _btns[i];
                 bool enabled = IsBtnEnabled(i);
                 bool hover = (_hoverBtn == i) && enabled;
                 bool isPrimary = (i == 1);
+                bool isRate = (i == 3);
+                bool isClose = (i == 5);
 
                 if (isPrimary)
                 {
@@ -2064,9 +2070,21 @@ namespace PackLeader
                         g.DrawPath(pen, gp);
                     }
                 }
+                else if (isRate)
+                {
+                    Color fill = hover ? Color.FromArgb(0x26, 0x2D, 0x3C) : Color.FromArgb(0x1B, 0x20, 0x2B);
+                    Color stroke = hover ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0x30, 0x37, 0x47);
+                    using (var gp = RoundPath(r, 6))
+                    using (SolidBrush br = new SolidBrush(fill))
+                    using (Pen pen = new Pen(stroke, 1f))
+                    {
+                        g.FillPath(br, gp);
+                        g.DrawPath(pen, gp);
+                    }
+                }
                 else if (hover)
                 {
-                    Color fill = (i == 4) ? Color.FromArgb(0x3D, 0x1F, 0x24) : Color.FromArgb(0x24, 0x29, 0x36);
+                    Color fill = isClose ? Color.FromArgb(0x3D, 0x1F, 0x24) : Color.FromArgb(0x24, 0x29, 0x36);
                     using (var gp = RoundPath(r, 6))
                     using (SolidBrush br = new SolidBrush(fill))
                     {
@@ -2076,11 +2094,13 @@ namespace PackLeader
 
                 Color fg = !enabled
                     ? Color.FromArgb(0x4A, 0x50, 0x5E)
-                    : (i == 4 && hover)
+                    : (isClose && hover)
                         ? Color.FromArgb(0xFC, 0xA5, 0xA5)
-                        : isPrimary
-                            ? Color.FromArgb(0xF1, 0xF5, 0xF9)
-                            : Color.FromArgb(0xB4, 0xBC, 0xCA);
+                        : isRate
+                            ? (hover ? Color.FromArgb(0xBF, 0xDB, 0xFE) : Color.FromArgb(0x93, 0xC5, 0xFD))
+                            : isPrimary
+                                ? Color.FromArgb(0xF1, 0xF5, 0xF9)
+                                : Color.FromArgb(0xB4, 0xBC, 0xCA);
 
                 DrawButtonGlyph(g, i, r, fg);
             }
@@ -2137,13 +2157,27 @@ namespace PackLeader
                 {
                     g.DrawLines(p, new Point[] { new Point(cx - 2, cy - 4), new Point(cx + 2, cy), new Point(cx - 2, cy + 4) });
                 }
-                else if (idx == 3) // ⤢ 展开
+                else if (idx == 3) // 语速（如 1.2x）
+                {
+                    string rateLabel = _rate.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "x";
+                    using (Font rf = new Font("Segoe UI", 8.2f, FontStyle.Bold))
+                    {
+                        TextRenderer.DrawText(
+                            g,
+                            rateLabel,
+                            rf,
+                            r,
+                            color,
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                    }
+                }
+                else if (idx == 4) // ⤢ 展开
                 {
                     g.DrawLine(p, cx - 4, cy + 4, cx + 4, cy - 4);
                     g.DrawLines(p, new Point[] { new Point(cx, cy - 4), new Point(cx + 4, cy - 4), new Point(cx + 4, cy) });
                     g.DrawLines(p, new Point[] { new Point(cx - 4, cy), new Point(cx - 4, cy + 4), new Point(cx, cy + 4) });
                 }
-                else if (idx == 4) // × 关闭
+                else if (idx == 5) // × 关闭
                 {
                     g.DrawLine(p, cx - 4, cy - 4, cx + 4, cy + 4);
                     g.DrawLine(p, cx + 4, cy - 4, cx - 4, cy + 4);

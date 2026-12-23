@@ -608,16 +608,27 @@ const MUTATING_RE = new RegExp(
     String.raw`\bdocker\s+(rm|rmi|stop|kill|restart|create|run|build|push|volume\s+rm|system\s+prune)\b`,
     String.raw`\bdocker-compose\s+(down|rm|stop|up|build)\b`,
     String.raw`\bscp\b`, String.raw`\brsync\b`,
-    // 重定向写文件（排除 2>/dev/null、>/dev/null、>/dev/tcp/...、2>&1 这类丢弃/探测/合并写法）
-    String.raw`(?<![0-9&])>>?\s*(?!/dev/(?:null|stdout|stderr|tcp/|udp/)|&)\S`,
     String.raw`\b(DROP|TRUNCATE|ALTER)\s+(TABLE|DATABASE|INDEX)\b`,
     String.raw`\bDELETE\s+FROM\b`, String.raw`\bUPDATE\s+\S+\s+SET\b`, String.raw`\bINSERT\s+INTO\b`,
   ].join('|'),
   'i',
 )
 
+// 重定向写文件（排除 2>/dev/null、>/dev/null、>/dev/tcp/...、2>&1，以及 -> / => 箭头）
+const REDIRECT_RE = new RegExp(
+  String.raw`(?<![0-9&=-])>>?\s*(?!/dev/(?:null|stdout|stderr|tcp/|udp/)|&)\S`,
+  'i',
+)
+
+/** 剥离单/双引号内的字面量文本，仅用于重定向检测（避免误伤 -printf '%p -> %l'、echo "$u => "） */
+function stripQuotedLiterals(command: string): string {
+  return command.replace(/'[^']*'|"([^"\\]|\\.)*"/g, '""')
+}
+
 /** 命中修改/删除模式时返回命中的片段，否则 null */
 export function mutatingHit(command: string): string | null {
   const m = MUTATING_RE.exec(command)
-  return m ? m[0] : null
+  if (m) return m[0]
+  const r = REDIRECT_RE.exec(stripQuotedLiterals(command))
+  return r ? r[0] : null
 }

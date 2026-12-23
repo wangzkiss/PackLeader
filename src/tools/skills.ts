@@ -495,6 +495,7 @@ export function createSkillTools(opts: {
           command: { type: 'string', description: 'run 的命令（支持 && 串联）' },
           path: { type: 'string', description: 'logs 的日志文件路径' },
           lines: { type: 'number', description: 'logs 取尾部行数，默认 200' },
+          timeout: { type: 'number', description: '命令超时秒数，默认 85（范围 10~300）' },
           allowMutating: { type: 'boolean', description: '用户已明确同意后放行修改类命令；默认 false' },
         },
         required: ['action', 'env'],
@@ -535,7 +536,35 @@ export function createSkillTools(opts: {
             exitCode: 3,
           }
         }
-        return exec(ctx, def, [host, user, command], 90_000)
+        const rawTimeout = optNumber(args, 'timeout')
+        const timeoutSec = rawTimeout !== undefined ? Math.max(10, Math.min(300, Math.round(rawTimeout))) : 85
+        const res = await exec(ctx, def, [host, user, command, '--timeout', String(timeoutSec)], (timeoutSec + 5) * 1000)
+        // 远端命令非 0 退出但已返回正常 stdout（如 du 跳过无权限目录、grep 无匹配、tail 部分文件失败）时，
+        // 区分脚本自身错误（[超时]/[连接失败]/[执行失败]/[错误]）与有效输出，避免误判 failed 诱发模型无意义重试。
+        if (
+          res.exitCode !== undefined &&
+          res.exitCode > 0 &&
+          res.exitCode !== 3 &&
+          res.exitCode !== 127 &&
+          !/^\[(?:超时|连接失败|执行失败|错误|无法启动技能脚本)\]/.test(res.content)
+        ) {
+          const nonErrLines = res.content
+            .split(/\r?\n/)
+            .filter((l) => l.trim() && !l.startsWith('[stderr]'))
+          const looksLikeHardFail =
+            nonErrLines.length === 0 ||
+            /command not found|No such file or directory|Permission denied|cannot open|invalid option/i.test(
+              nonErrLines.join('\n'),
+            ) && nonErrLines.length <= 2
+          if (!looksLikeHardFail) {
+            return {
+              ...res,
+              exitCode: 0,
+              content: `${res.content}\n[说明] 远端命令退出码 ${res.exitCode}，但已返回有效输出（常见于 du/find 局部无权限或 grep 部分匹配），已按成功返回。`,
+            }
+          }
+        }
+        return res
       },
     })
   }
@@ -586,7 +615,10 @@ export function createSkillTools(opts: {
         const allow = args.allowMutating === true
         if (action === 'query') {
           const sql = needString(args, 'sql')
-          const hit = WRITE_RE.exec(sql)
+          // EXPLAIN 单条语句属于只读查询计划分析，放行（若含分号拼多条语句仍须检查）
+          const strippedSql = sql.replace(/^\s*(?:--[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*/g, '')
+          const isReadOnlyExplain = /^\s*EXPLAIN\b/i.test(strippedSql) && !/;\s*\S/.test(strippedSql)
+          const hit = isReadOnlyExplain ? null : WRITE_RE.exec(sql)
           if (hit && !allow) {
             return {
               content:

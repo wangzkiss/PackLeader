@@ -94,6 +94,14 @@ export function isContextOverflowError(status: number, detail: string): boolean 
   )
 }
 
+/** 识别主流模型接口的内容安全审核拒收报错（如 DashScope data_inspection_failed） */
+export function isContentFilterError(status: number, detail: string): boolean {
+  if (status !== 400 && status !== 422) return false
+  return /data_inspection_failed|content[_\s-]?filter|inappropriate\s+content|safety\s+(?:filter|check|policy)|sensitive\s+content|内容.*(?:审核|违规|敏感|不合规)/i.test(
+    detail,
+  )
+}
+
 /** 识别主流模型接口的图片格式不受支持/损坏报错（便于外层剥离图片后自动降级重试） */
 export function isInvalidImageError(status: number, detail: string): boolean {
   if (status !== 400 && status !== 422) return false
@@ -343,9 +351,11 @@ export class OpenAiClient {
       const retryable = res.status === 429 || res.status >= 500
       const code = isContextOverflowError(res.status, detail)
         ? 'context-overflow'
-        : isInvalidImageError(res.status, detail)
-          ? 'invalid-image'
-          : undefined
+        : isContentFilterError(res.status, detail)
+          ? 'content-filter'
+          : isInvalidImageError(res.status, detail)
+            ? 'invalid-image'
+            : undefined
       throw new LlmError(`LLM ${res.status} ${res.statusText}${detail ? `: ${detail.slice(0, 500)}` : ''}`, retryable, {
         status: res.status,
         code,
@@ -372,9 +382,11 @@ export class OpenAiClient {
       if (errMsg) {
         const code = isContextOverflowError(400, errMsg)
           ? 'context-overflow'
-          : isInvalidImageError(400, errMsg)
-            ? 'invalid-image'
-            : undefined
+          : isContentFilterError(400, errMsg)
+            ? 'content-filter'
+            : isInvalidImageError(400, errMsg)
+              ? 'invalid-image'
+              : undefined
         throw new LlmError(`LLM 错误：${errMsg.slice(0, 500)}`, false, { code })
       }
       throw new LlmError(`LLM 返回非流式 JSON 响应：${rawJson.slice(0, 300) || '(空)'}`, false)

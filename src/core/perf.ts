@@ -202,11 +202,12 @@ export class PerfLog {
   readonly enabled: boolean
   readonly run: string
   readonly t0: number
-  readonly file: string
+  private _day: string
+  private _file: string
   private readonly dir: string
   private readonly src: PerfSrc
   private readonly now: () => number
-  private buf: string[] = []
+  private buf: Array<{ day: string; line: string }> = []
   private timer: NodeJS.Timeout | null = null
   private closed = false
 
@@ -219,11 +220,17 @@ export class PerfLog {
     const t0 = Number(process.env.PL_PERF_T0 ?? 0)
     this.t0 = Number.isFinite(t0) && t0 > 0 ? t0 : this.now()
     this.dir = opts.dir ?? perfDir()
-    this.file = join(this.dir, `${src}-${dayStamp()}.jsonl`)
+    this._day = dayStamp(new Date(this.now()))
+    this._file = join(this.dir, `${src}-${this._day}.jsonl`)
     if (!this.enabled) return
     void this.warm()
     this.timer = setInterval(() => void this.flush(), opts.flushMs ?? 500)
     this.timer.unref?.()
+  }
+
+  /** 当前正在写入的日期文件路径（跨零点后会自动切到新日期文件） */
+  get file(): string {
+    return this._file
   }
 
   /** 有区间的一次动作（工具、渲染、请求……） */
@@ -241,15 +248,31 @@ export class PerfLog {
     this.record('summary', 'exit', data)
   }
 
-  /** 立刻把缓冲写下去（关窗前、进程要退时调） */
+  /** 立刻把缓冲写下去（关窗前、进程要退时调）；跨零点时按记录日期自动分文件写入 */
   async flush(): Promise<void> {
     if (!this.buf.length) return
     const batch = this.buf
     this.buf = []
-    try {
-      await appendFile(this.file, `${batch.join('\n')}\n`, 'utf8')
-    } catch {
-      /* 磁盘满 / 没权限：宁可丢日志也不能影响程序本身 */
+    const byDay = new Map<string, string[]>()
+    for (const item of batch) {
+      let arr = byDay.get(item.day)
+      if (!arr) {
+        arr = []
+        byDay.set(item.day, arr)
+      }
+      arr.push(item.line)
+    }
+    for (const [day, lines] of byDay) {
+      const target = join(this.dir, `${this.src}-${day}.jsonl`)
+      if (day !== this._day) {
+        this._day = day
+        this._file = target
+      }
+      try {
+        await appendFile(target, `${lines.join('\n')}\n`, 'utf8')
+      } catch {
+        /* 磁盘满 / 没权限：宁可丢日志也不能影响程序本身 */
+      }
     }
   }
 
@@ -263,7 +286,9 @@ export class PerfLog {
   private record(type: string, name: string, extra: Record<string, unknown>): void {
     if (!this.enabled || this.closed) return
     const now = this.now()
-    this.buf.push(JSON.stringify({ v: 1, src: this.src, run: this.run, ts: now, mono: now - this.t0, type, name, ...extra }))
+    const day = dayStamp(new Date(now))
+    const line = JSON.stringify({ v: 1, src: this.src, run: this.run, ts: now, mono: now - this.t0, type, name, ...extra })
+    this.buf.push({ day, line })
     if (this.buf.length >= 2000) void this.flush()
   }
 

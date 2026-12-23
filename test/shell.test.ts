@@ -136,3 +136,19 @@ test('shell: 中文 PowerShell 壳的 git push 假失败也认得出来，真失
   // 没有任何良性内容时不能猜成功
   assert.equal(looksLikeFalseFailure('some random failure\n', 1), false)
 })
+
+test('shell: Maven 测试/构建成功时的非 0 退出码归为假失败，真失败（BUILD FAILURE / Failures>0 / [ERROR]）仍判失败', () => {
+  const mvnOkOut = [
+    '[INFO] Tests run: 27, Failures: 0, Errors: 0, Skipped: 0',
+    '[INFO] BUILD SUCCESS',
+  ].join('\n')
+  assert.equal(looksLikeFalseFailure('', 1, mvnOkOut), true)
+  assert.equal(looksLikeProgressOnlyStderr('[INFO] Scanning for projects...\n[WARNING] deprecated\n'), true)
+
+  const mvnFailOut = [
+    '[ERROR] Tests run: 27, Failures: 1, Errors: 0, Skipped: 0',
+    '[INFO] BUILD FAILURE',
+  ].join('\n')
+  assert.equal(looksLikeFalseFailure('', 1, mvnFailOut), false)
+  assert.equal(looksLikeFalseFailure('[ERROR] compilation failed\n', 1, mvnOkOut), false)
+})

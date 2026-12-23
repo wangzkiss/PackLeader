@@ -131,6 +131,7 @@ export interface MiniPlayerPayload {
   canPrev?: boolean
   canNext?: boolean
   progress?: number
+  rate?: number
 }
 
 /** 同步桌面级原生悬浮迷你播放窗（仅 WebView2 桌面壳生效，可跨屏全桌面任意拖拽） */

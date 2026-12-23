@@ -158,6 +158,8 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
   const pendingProgressTimerRef = useRef<number | null>(null)
   const openRef = useRef(open)
   openRef.current = open
+  const ttsRateRef = useRef(ttsRate)
+  ttsRateRef.current = ttsRate
 
   const activeBook = useMemo(() => books.find((b) => b.id === activeBookId) ?? null, [books, activeBookId])
   const paragraphs = useMemo(() => parseParagraphs(chapterText), [chapterText])
@@ -373,7 +375,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
         for (const chunk of chunks) {
           if (ttsRunIdRef.current !== runId) return false
           try {
-            const { dataUrl } = await requestBackendTts(chunk, backendId, ttsRate)
+            const { dataUrl } = await requestBackendTts(chunk, backendId, ttsRateRef.current)
             if (ttsRunIdRef.current !== runId) return false
             await new Promise<void>((resolve, reject) => {
               const audio = new Audio(dataUrl)
@@ -412,7 +414,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
           const u = new SpeechSynthesisUtterance(chunk)
           if (voice.nativeVoice) u.voice = voice.nativeVoice
           u.lang = voice.lang || 'zh-CN'
-          u.rate = ttsRate
+          u.rate = ttsRateRef.current
           u.onend = () => resolve()
           u.onerror = (ev) => reject(new Error(ev.error || '朗读异常'))
           synth.cancel()
@@ -607,8 +609,21 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
       loading: ttsState === 'loading',
       canPrev: ttsParaIdx > 0,
       canNext: ttsParaIdx < paragraphs.length - 1,
+      progress: paragraphs.length > 0 ? Math.round(((Math.max(0, ttsParaIdx) + 1) / paragraphs.length) * 100) : 0,
+      rate: ttsRate,
     })
-  }, [useNativeMini, showMini, ttsState, ttsParaIdx, paragraphs.length])
+  }, [useNativeMini, showMini, ttsState, ttsParaIdx, paragraphs.length, ttsRate])
+
+  const cycleTtsRate = useCallback(() => {
+    const idx = TTS_RATES.indexOf(ttsRateRef.current as (typeof TTS_RATES)[number])
+    const next = TTS_RATES[(idx + 1) % TTS_RATES.length]!
+    ttsRateRef.current = next
+    setTtsRate(next)
+    localStorage.setItem('pl.novel.ttsRate', String(next))
+    if (ttsState === 'playing' && ttsParaIdx >= 0) {
+      void startTtsFrom(ttsParaIdx)
+    }
+  }, [ttsState, ttsParaIdx, startTtsFrom])
 
   // 响应桌面悬浮迷你播放器按钮
   useEffect(() => {
@@ -619,6 +634,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
       if (act === 'toggle') togglePlayPause()
       else if (act === 'prev' && ttsParaIdx > 0) void startTtsFrom(ttsParaIdx - 1)
       else if (act === 'next' && ttsParaIdx < paragraphs.length - 1) void startTtsFrom(ttsParaIdx + 1)
+      else if (act === 'rate') cycleTtsRate()
       else if (act === 'restore' || act === 'expand') {
         setMinimized(false)
         onOpen()
@@ -629,7 +645,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
       }
     })
     return off
-  }, [useNativeMini, showMini, togglePlayPause, ttsParaIdx, paragraphs.length, startTtsFrom, onOpen, stopTts])
+  }, [useNativeMini, showMini, togglePlayPause, ttsParaIdx, paragraphs.length, startTtsFrom, cycleTtsRate, onOpen, stopTts])
 
   // 书签操作
   const bookmarks = activeBook?.bookmarks ?? []
@@ -722,6 +738,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
             {ttsState === 'paused' ? '已暂停' : '播放中'} · {Math.max(1, ttsParaIdx + 1)}/{paragraphs.length}
           </span>
           <button type="button" onClick={togglePlayPause}>{ttsState === 'playing' ? '⏸' : '▶'}</button>
+          <button type="button" onClick={cycleTtsRate} title="点击切换朗读速度">{ttsRate.toFixed(1)}x</button>
           <button type="button" onClick={() => { setMinimized(false); onOpen() }} title="展开阅读器">⤢</button>
           <button type="button" onClick={() => { stopTts(true); setTtsOpen(false); setMinimized(false) }} title="停止并关闭">×</button>
         </div>

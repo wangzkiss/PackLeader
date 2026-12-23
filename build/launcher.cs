@@ -669,17 +669,9 @@ static class Program
         {
             string mode = Environment.GetEnvironmentVariable("PL_PERF");
             if (string.Equals(mode, "off", StringComparison.OrdinalIgnoreCase)) return;
-            perfRun = Environment.GetEnvironmentVariable("PL_PERF_RUN");
-            if (string.IsNullOrEmpty(perfRun))
-            {
-                perfRun = "r-" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString("x") + "-" + Guid.NewGuid().ToString("N").Substring(0, 4);
-            }
-            long t0;
-            if (!long.TryParse(Environment.GetEnvironmentVariable("PL_PERF_T0"), out t0) || t0 <= 0)
-            {
-                t0 = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            }
-            perfT0 = t0;
+            // 每次 launcher 启动都必须生成全新的 run id 与 t0，避免从父终端/旧实例继承残留的 PL_PERF_RUN
+            perfT0 = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            perfRun = "r-" + perfT0.ToString("x") + "-" + Guid.NewGuid().ToString("N").Substring(0, 4);
             // 往下传：node（cli.ts）→ 界面 / host 进程都靠这两个值拼同一条时间轴
             Environment.SetEnvironmentVariable("PL_PERF_RUN", perfRun);
             Environment.SetEnvironmentVariable("PL_PERF_T0", perfT0.ToString());

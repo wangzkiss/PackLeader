@@ -18,7 +18,11 @@ const isWin = process.platform === 'win32'
 
 // 明确的失败字样：出现这些就别再当「良性进度」安慰模型
 const FAIL_HINT_RE =
-  /(?:^|\n)\s*(?:fatal:|error:|remote:[ \t]*(?:error|fatal)|!\s*\[rejected\]|Permission denied|Authentication failed|Could not read from remote)/i
+  /(?:^|\n)\s*(?:fatal:|error:|remote:[ \t]*(?:error|fatal)|!\s*\[rejected\]|Permission denied|Authentication failed|Could not read from remote|\[ERROR\]|(?:\[INFO\]\s*)?BUILD FAILURE\b|(?:\[INFO\]\s*)?Tests run:\s*\d+,\s*(?:Failures:\s*[1-9]\d*|Errors:\s*[1-9]\d*))/i
+
+// Maven 等工具在 stdout 明确宣告构建/测试成功（即使管道/PowerShell 返回非 0 退出码）
+const MAVEN_SUCCESS_RE =
+  /(?:^|\n)\s*(?:(?:\[INFO\]\s*)?BUILD SUCCESS\s*$|(?:\[INFO\]\s*)?Tests run:\s*\d+,\s*Failures:\s*0,\s*Errors:\s*0\b)/im
 
 const FAKE_FAILURE_HINT =
   '[提示] 上面的非 0 退出码不是命令真的失败：Windows PowerShell 把原生命令（git / ssh 等）写到 stderr 的' +
@@ -37,6 +41,9 @@ const BENIGN_LINE_RES: RegExp[] = [
   /^\s*Total\s+\d+/i,
   /^\s*hint:/i,
   /^\s*Warning:\s*Permanently added\b/i, // ssh 首次连主机的 known_hosts 提示
+  /^\s*\[(?:INFO|WARNING)\]/i, // Maven 进度与告警行
+  /^\s*BUILD SUCCESS\s*$/i,
+  /^\s*Tests run:\s*\d+,\s*Failures:\s*0,\s*Errors:\s*0\b/i,
 ]
 
 /**
@@ -78,9 +85,10 @@ export function looksLikeProgressOnlyStderr(stderr: string): boolean {
  * 先看有没有真错误字样（rejected / fatal: / error: …）——有就绝不能算成功，
  * 否则会把 git push 被拒这种真失败也归成 ok。
  */
-export function looksLikeFalseFailure(stderr: string, exitCode: number): boolean {
+export function looksLikeFalseFailure(stderr: string, exitCode: number, stdout = ''): boolean {
   if (exitCode === 0) return false
-  if (FAIL_HINT_RE.test(stderr)) return false
+  if (FAIL_HINT_RE.test(stderr) || (stdout && FAIL_HINT_RE.test(stdout))) return false
+  if (stdout && MAVEN_SUCCESS_RE.test(stdout)) return true
   return /NativeCommandError|RemoteException/i.test(stderr) || looksLikeProgressOnlyStderr(stderr)
 }
 
@@ -405,7 +413,7 @@ export function createShellTools(opts: {
         parts2.push(`[exit code: ${exitCode}]`)
         // PowerShell 假失败（与原 runShell 分支同口径）：真的假失败就把退出码归 0，
         // 否则审计里还是记成 failed、模型看到非 0 又去重跑同一条命令。
-        const fake = looksLikeFalseFailure(stderr, exitCode ?? 0)
+        const fake = looksLikeFalseFailure(stderr, exitCode ?? 0, out)
         if (fake) parts2.push(FAKE_FAILURE_HINT)
         return {
           content: parts2.join('\n'),
@@ -432,7 +440,7 @@ export function createShellTools(opts: {
       // PowerShell 5.1 会把原生命令（git / curl / 进度条类）写到 stderr 的信息当 NativeCommandError，
       // 退出码跟着变非 0，命令其实已成功。这里说一句并把退出码归 0，免得模型当成失败去重跑、
       // 审计里也把它记成一次失败（日志里 3 次 git push 成功全是这种假失败）。
-      const fake = looksLikeFalseFailure(r.stderr, r.exitCode)
+      const fake = looksLikeFalseFailure(r.stderr, r.exitCode, r.stdout)
       if (fake) parts.push(FAKE_FAILURE_HINT)
       return {
         content: parts.join('\n'),

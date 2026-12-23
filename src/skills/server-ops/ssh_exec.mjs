@@ -32,11 +32,15 @@ if (!password) {
 }
 
 const conn = new Client()
+let out = ''
+let errOut = ''
 const timer = setTimeout(() => {
+  if (out) process.stdout.write(out.endsWith('\n') ? out : out + '\n')
+  if (errOut.trim()) process.stdout.write('[stderr] ' + (errOut.endsWith('\n') ? errOut : errOut + '\n'))
   console.error(`[超时] ${timeoutSec}s 内未完成`)
   try { conn.end() } catch {}
   process.exit(1)
-}, (timeoutSec + 15) * 1000)
+}, timeoutSec * 1000)
 
 conn.on('ready', () => {
   conn.exec(command, (err, stream) => {
@@ -46,8 +50,6 @@ conn.on('ready', () => {
       conn.end()
       process.exit(1)
     }
-    let out = ''
-    let errOut = ''
     stream.on('data', (d) => { out += d.toString('utf8') })
     stream.stderr.on('data', (d) => { errOut += d.toString('utf8') })
     stream.on('close', (code) => {

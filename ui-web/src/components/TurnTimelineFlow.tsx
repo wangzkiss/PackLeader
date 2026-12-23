@@ -21,14 +21,26 @@ function StageConclusion({ block }: { block: TextBlock }) {
       setOverflow(false)
       return
     }
+    let raf = 0
     const check = () => {
-      setOverflow(el.scrollHeight > STAGE_TRIGGER_PX)
+      const next = el.scrollHeight > STAGE_TRIGGER_PX
+      setOverflow((prev) => (prev === next ? prev : next))
+    }
+    const scheduleCheck = () => {
+      if (raf) return
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        check()
+      })
     }
     check()
     if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(check)
+    const ro = new ResizeObserver(scheduleCheck)
     ro.observe(el)
-    return () => ro.disconnect()
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      ro.disconnect()
+    }
   }, [block.text, block.streaming])
 
   const clamped = !block.streaming && overflow && !expanded

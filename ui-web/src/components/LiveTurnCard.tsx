@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import { buildLiveTimeline } from '../timeline'
-import type { LiveTurn } from '../types'
+import type { LiveTurn, SessionTurn } from '../types'
 import { TodoCard } from './TodoCard'
 import { TurnTimelineFlow } from './TurnTimelineFlow'
 import { UserBubble } from './UserBubble'
@@ -24,6 +24,7 @@ const statusText: Record<string, string> = {
 
 function LiveTurnCardView({
   live,
+  continuedFrom,
   onUndoMemory,
   onEdit,
   onContinue,
@@ -32,6 +33,7 @@ function LiveTurnCardView({
   onPreview,
 }: {
   live: LiveTurn
+  continuedFrom?: SessionTurn | null
   onUndoMemory: (ids: string[]) => void
   onEdit?: (text: string) => void
   onContinue?: () => void
@@ -57,17 +59,24 @@ function LiveTurnCardView({
   )
 
   const runningTool = [...live.tools].reverse().find((t) => t.status === 'run')
-  const elapsed = live.status === 'running' ? Math.max(0, now - live.startedAt) : live.ms
+  const prevMs = continuedFrom?.ms ?? 0
+  const elapsed = prevMs + (live.status === 'running' ? Math.max(0, now - live.startedAt) : live.ms)
   let totalMs = 0
   let failed = 0
   const counts = new Map<string, number>()
+  for (const t of continuedFrom?.tools ?? []) {
+    totalMs += t.ms ?? 0
+    if (t.ok === false) failed++
+    counts.set(t.name, (counts.get(t.name) ?? 0) + 1)
+  }
   for (const t of live.tools) {
     totalMs += t.ms ?? 0
     if (t.ok === false) failed++
     counts.set(t.name, (counts.get(t.name) ?? 0) + 1)
   }
   const sum = [...counts.entries()].map(([n, c]) => `${n} ×${c}`).join(' · ')
-  const steps = Math.max(1, live.step || 1)
+  const totalTools = (continuedFrom?.toolCount ?? 0) + live.tools.length
+  const steps = (continuedFrom?.steps ?? 0) + Math.max(1, live.step || 1)
   const running = live.status === 'running'
   const lastStep = live.steps[live.steps.length - 1]
   const liveVerb = running
@@ -105,15 +114,18 @@ function LiveTurnCardView({
     setOpenMap((prev) => ({ ...prev, [id]: !cur }))
   }
 
+  const displayUserText = continuedFrom ? continuedFrom.userText : live.userText
+  const displayFiles = continuedFrom ? (continuedFrom.files ?? []) : live.files
+
   return (
     <div className={`turn live ${live.status}`}>
       <UserBubble
-        text={live.userText}
-        files={live.files}
+        text={displayUserText}
+        files={displayFiles}
         fileUrls={fileUrls}
         onPreview={onPreview}
         onEdit={onEdit}
-        turn={live.turn}
+        turn={continuedFrom ? continuedFrom.turn : live.turn}
         disabled={running}
       />
       <button className={`turn-head${processBlocks.length ? '' : ' static'}`} onClick={toggleAll}>
@@ -125,7 +137,7 @@ function LiveTurnCardView({
         <span className="turn-sum-line">
           <span className="turn-sum-left">
             {processBlocks.length > 0 ? (allProcessOpen ? '▾ ' : '▸ ') : ''}
-            {live.tools.length} 次工具调用
+            {totalTools} 次工具调用
             {totalMs > 0 ? ` · 共 ${(totalMs / 1000).toFixed(1)}s` : ''} · {steps} 步
             {model.stageCount > 0 ? ` · ${model.stageCount} 条阶段结论` : ''}
           </span>
@@ -159,9 +171,9 @@ function LiveTurnCardView({
         <TurnInterruptBanner
           status={live.status}
           error={live.error}
-          userText={live.userText}
+          userText={displayUserText}
           onContinue={onContinue}
-          onRetryOriginal={live.userText && live.status === 'error' && onRetryOriginal ? () => onRetryOriginal(live.userText) : undefined}
+          onRetryOriginal={displayUserText && live.status === 'error' && onRetryOriginal ? () => onRetryOriginal(displayUserText) : undefined}
         />
       )}
     </div>

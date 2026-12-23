@@ -46,6 +46,7 @@ import { FolderPickerDialog, type DirListing } from './components/FolderPickerDi
 import { FileViewerPane, type FsTreeEntry, type ViewedFile } from './components/FileViewerPane'
 import { ContextCard, ModeMenu, ModelMenu, ReasoningMenu } from './components/Menus'
 import { isImageAttachment } from './components/UserMessageAttachments'
+import { isContinueUserText, mergeContinuedTurns, mergeDetailEvents } from './turnMerge'
 
 interface MenuState {
   kind: 'model' | 'reasoning' | 'mode' | 'context'
@@ -594,11 +595,28 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [preview, menu, folderOpen, settingsOpen, generalOpen, updateOpen, skillsOpen, state.dialog, state.running, state.sessionId])
 
+  const { displayTurns, liveContinuedFrom } = useMemo(() => {
+    const merged = mergeContinuedTurns(state.turns)
+    if (
+      state.live &&
+      merged.length > 0 &&
+      merged[merged.length - 1]!.status !== 'done' &&
+      isContinueUserText(state.live.userText) &&
+      state.live.files.length === 0
+    ) {
+      return {
+        displayTurns: merged.slice(0, -1),
+        liveContinuedFrom: merged[merged.length - 1]!,
+      }
+    }
+    return { displayTurns: merged, liveContinuedFrom: null }
+  }, [state.turns, state.live])
+
   const items = useMemo(() => {
-    const list: Array<{ k: 'turn'; turn: number } | { k: 'live' }> = state.turns.map((t) => ({ k: 'turn' as const, turn: t.turn }))
+    const list: Array<{ k: 'turn'; turn: number } | { k: 'live' }> = displayTurns.map((t) => ({ k: 'turn' as const, turn: t.turn }))
     if (state.live) list.push({ k: 'live' })
     return list
-  }, [state.turns, state.live])
+  }, [displayTurns, state.live])
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const virt = useVirtualizer({
@@ -1157,7 +1175,12 @@ export default function App() {
         />
         <main className="main">
           <div className="transcript">
-            <IndexRail turns={state.turns} live={state.live} active={activeIdx} onJump={jumpTo} />
+            <IndexRail
+              turns={displayTurns}
+              live={state.live ? (liveContinuedFrom ? { ...state.live, userText: liveContinuedFrom.userText } : state.live) : null}
+              active={activeIdx}
+              onJump={jumpTo}
+            />
             <div
           className="stream"
           ref={scrollRef}
@@ -1193,6 +1216,7 @@ export default function App() {
                       {item.k === 'live' && state.live ? (
                         <LiveTurnCard
                           live={state.live}
+                          continuedFrom={liveContinuedFrom}
                           onUndoMemory={onUndoMemory}
                           onEdit={(text) => setComposerDraft({ id: Date.now(), text })}
                           onContinue={() => sendText('继续完成刚才未完成的任务')}
@@ -1202,16 +1226,24 @@ export default function App() {
                         />
                       ) : (
                         (() => {
-                          const t = state.turns.find((x) => x.turn === (item as { turn: number }).turn)
+                          const t = displayTurns.find((x) => x.turn === (item as { turn: number }).turn)
                           if (!t) return null
-                          const isLast = !state.live && state.turns[state.turns.length - 1]?.turn === t.turn
+                          const isLast = !state.live && displayTurns[displayTurns.length - 1]?.turn === t.turn
+                          const turnNums = t.mergedTurns ?? [t.turn]
+                          const mergedEvs =
+                            turnNums.length > 1
+                              ? mergeDetailEvents(turnNums, state.detail)
+                              : state.detail[t.turn]
+                          const isLoadingDetail = turnNums.some((n) => loadingTurns.includes(n) && !state.detail[n])
                           return (
                             <TurnCard
                               t={t}
-                              events={state.detail[t.turn]}
-                              loading={loadingTurns.includes(t.turn) && !state.detail[t.turn]}
-                              onEnsureDetail={ensureTurnDetail}
-                              onFork={onForkTurn}
+                              events={mergedEvs}
+                              loading={isLoadingDetail}
+                              onEnsureDetail={() => {
+                                for (const n of turnNums) ensureTurnDetail(n)
+                              }}
+                              onFork={onForkTurn ? () => onForkTurn(turnNums[turnNums.length - 1]!) : undefined}
                               onRetry={sendText}
                               onEdit={(text) => setComposerDraft({ id: Date.now(), text })}
                               running={state.running}

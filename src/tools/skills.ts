@@ -8,7 +8,8 @@
 
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readFile, unlink, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { killProcessTree } from '../core/proc.ts'
@@ -35,9 +36,8 @@ interface SkillRunResult {
   spawnError?: string
 }
 
-function runNode(
-  nodeBin: string,
-  script: string,
+function runProcess(
+  bin: string,
   args: string[],
   opts: { cwd: string; env: Record<string, string>; timeoutMs: number; signal?: AbortSignal; maxBytes: number },
 ): Promise<SkillRunResult> {
@@ -47,7 +47,7 @@ function runNode(
     let timedOut = false
     let aborted = false
     let settled = false
-    const child = spawn(nodeBin, [script, ...args], {
+    const child = spawn(bin, args, {
       cwd: opts.cwd,
       windowsHide: true,
       env: { ...process.env, ...opts.env, NO_COLOR: '1' },
@@ -95,6 +95,15 @@ function runNode(
       finish(code ?? -1)
     })
   })
+}
+
+function runNode(
+  nodeBin: string,
+  script: string,
+  args: string[],
+  opts: { cwd: string; env: Record<string, string>; timeoutMs: number; signal?: AbortSignal; maxBytes: number },
+): Promise<SkillRunResult> {
+  return runProcess(nodeBin, [script, ...args], opts)
 }
 
 /** 把子进程结果折成工具输出：stderr 的进度行放前面，stdout 正文在后 */
@@ -739,6 +748,163 @@ export function createSkillTools(opts: {
         if (!total) return { content: `没有命中「${keyword}」（共搜了 ${docs.length} 份文档）；换个关键词或用 list+read 浏览。`, exitCode: 0 }
         const more = total > hits.length ? `\n…（共 ${total} 处命中，只列前 ${hits.length} 条；收窄关键词或调 max_results）` : ''
         return { content: hits.join('\n') + more, exitCode: 0 }
+      },
+    })
+  }
+
+  // ---------- pc_cleanup：Windows 本机一键清理与系统配置优化 ----------
+  {
+    const def = defOf('pc-cleanup')
+    const PC_ACTIONS = ['preview', 'clean', 'restore', 'logs'] as const
+
+    const resolveWorkDir = (st: SkillState): string => {
+      const cfg = (st.config.workDir ?? '').trim()
+      if (cfg) return cfg
+      const localAppData = (process.env.LOCALAPPDATA ?? '').trim()
+      return localAppData ? join(localAppData, 'pc-cleanup') : join(opts.dataDir, 'pc-cleanup')
+    }
+
+    const findLatestLog = async (workDir: string, sinceMs = 0): Promise<{ name: string; path: string; mtimeMs: number } | null> => {
+      const logDir = join(workDir, 'logs')
+      let names: string[]
+      try {
+        names = await readdir(logDir)
+      } catch {
+        return null
+      }
+      let best: { name: string; path: string; mtimeMs: number } | null = null
+      for (const name of names) {
+        if (!/^clean-.*\.log$/i.test(name)) continue
+        const p = join(logDir, name)
+        try {
+          const st = await stat(p)
+          if (!st.isFile() || st.mtimeMs < sinceMs) continue
+          if (!best || st.mtimeMs > best.mtimeMs) best = { name, path: p, mtimeMs: st.mtimeMs }
+        } catch {
+          /* ignore */
+        }
+      }
+      return best
+    }
+
+    tools.push({
+      name: 'pc_cleanup',
+      description:
+        'Windows 本机安全清理与系统响应优化（内嵌 PowerShell 脚本，零外部依赖）。' +
+        '四类能力：最近文件浏览记录(recent)、垃圾文件(junk，含可选 advanced 高级清理 / devCaches 开发缓存)、内存工作集与待机内存释放(memory)、可一键还原的系统配置优化(optimize / aggressive)。' +
+        'action=preview 只读预览（不改任何文件或设置）；action=clean 执行清理/优化（必须先征得用户同意并带 allowMutating=true）；' +
+        'action=restore 一键还原全部配置优化（必须带 allowMutating=true）；action=logs 查看最近执行日志与可还原备份状态。' +
+        '需要管理员权限的高级项/待机内存/系统级优化可传 elevate=true 触发 UAC 提权执行。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: [...PC_ACTIONS], description: '要做的动作：preview / clean / restore / logs' },
+          recent: { type: 'boolean', description: '清理最近文件浏览记录/跳转列表/Win+R/MRU' },
+          junk: { type: 'boolean', description: '清理临时目录/浏览器缓存/回收站/崩溃转储/错误报告' },
+          memory: { type: 'boolean', description: '释放进程工作集（管理员下并清理待机内存）' },
+          advanced: { type: 'boolean', description: '高级清理（Windows 更新缓存/预读/缩略图/系统日志/UWP 缓存，需管理员）' },
+          devCaches: { type: 'boolean', description: '清理开发缓存（npm/pip/yarn/gradle/go-build）' },
+          optimize: { type: 'boolean', description: '标准系统配置优化（视觉/资源管理器/调度/电源，全记录原值可还原）' },
+          aggressive: { type: 'boolean', description: '激进优化（小组件/Edge 常驻/P2P/非必要服务/内存压缩/休眠，有明确代价，须用户明确同意）' },
+          all: { type: 'boolean', description: '等价于同时开启 recent+junk+memory+advanced+devCaches+optimize（不含 aggressive）' },
+          elevate: { type: 'boolean', description: '非管理员时弹出 UAC 提权执行（clean/restore 有效）' },
+          restartExplorer: { type: 'boolean', description: '清理结束后重启资源管理器使视觉改动立即生效（须用户明确同意）' },
+          skipNewerThanMin: { type: 'integer', description: '跳过最近 N 分钟内修改过的临时文件（留空使用插件配置，默认 10）' },
+          allowMutating: { type: 'boolean', description: 'clean / restore 必填 true（仅在用户明确同意后设置）' },
+        },
+        required: ['action'],
+      },
+      permission: 'exec',
+      trusted: true,
+      run: async (ctx, args) => {
+        if (process.platform !== 'win32') {
+          return { content: 'pc_cleanup 仅支持 Windows 系统。', exitCode: 1 }
+        }
+        const action = needString(args, 'action')
+        if (!(PC_ACTIONS as readonly string[]).includes(action)) {
+          return { content: `未知 action：${action}（可用：${PC_ACTIONS.join('/')}）`, exitCode: 2 }
+        }
+        const st = opts.states()?.[def.id]
+        if (!st?.enabled) {
+          return { content: '技能 pc-cleanup 未启用：在 设置 → 插件与 MCP → Windows 一键清理与优化 里打开它。', exitCode: 1 }
+        }
+
+        const workDir = resolveWorkDir(st)
+
+        if (action === 'logs') {
+          const backupPath = join(workDir, 'optimize-backup.json')
+          const hasBackup = existsSync(backupPath)
+          const latest = await findLatestLog(workDir)
+          const header = [
+            `工作目录：${workDir}`,
+            `配置优化备份（可 -Restore 还原）：${hasBackup ? `存在（${backupPath}）` : '暂无'}`,
+          ]
+          if (!latest) {
+            return { content: `${header.join('\n')}\n暂无清理日志。`, exitCode: 0 }
+          }
+          const raw = await readFile(latest.path, 'utf8').catch(() => '')
+          const trimmed = raw.length > 12_000 ? `…（已截断前部）\n${raw.slice(-12_000)}` : raw
+          return {
+            content: `${header.join('\n')}\n最新日志：${latest.path}\n\n${trimmed.trim() || '（日志为空）'}`,
+            exitCode: 0,
+          }
+        }
+
+        if ((action === 'clean' || action === 'restore') && args.allowMutating !== true) {
+          return {
+            content: `[pc_cleanup 安全门禁] ${action} 会修改本机文件或系统设置，拒绝执行。请先用 action=preview 展示计划并征得用户明确同意，再带 allowMutating=true 重发。`,
+            exitCode: 3,
+          }
+        }
+
+        const rt = await skillRuntime(opts.dataDir, def, st)
+        const psArgs: string[] = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', rt.script, '-WorkDir', workDir]
+
+        if (action === 'restore') {
+          psArgs.push('-Restore', '-Force')
+          if (args.elevate === true) psArgs.push('-Elevate')
+        } else {
+          if (action === 'preview') psArgs.push('-DryRun')
+          else psArgs.push('-Force')
+
+          if (args.all === true) psArgs.push('-All')
+          if (args.recent === true) psArgs.push('-Recent')
+          if (args.junk === true) psArgs.push('-Junk')
+          if (args.memory === true) psArgs.push('-Memory')
+          if (args.advanced === true) psArgs.push('-Advanced')
+          if (args.devCaches === true) psArgs.push('-DevCaches')
+          if (args.optimize === true) psArgs.push('-Optimize')
+          if (args.aggressive === true) psArgs.push('-Aggressive')
+          if (action === 'clean' && args.restartExplorer === true) psArgs.push('-RestartExplorer')
+          if (action === 'clean' && args.elevate === true) psArgs.push('-Elevate')
+
+          const skipCfg = Number(st.config.skipNewerThanMin)
+          const skipMin = optNumber(args, 'skipNewerThanMin') ?? (Number.isFinite(skipCfg) && skipCfg >= 0 ? skipCfg : undefined)
+          if (skipMin !== undefined) psArgs.push('-SkipNewerThanMin', String(Math.max(0, Math.round(skipMin))))
+        }
+
+        const startedAt = Date.now() - 2000
+        const r = await runProcess('powershell.exe', psArgs, {
+          cwd: rt.dir,
+          env: rt.env,
+          timeoutMs: 300_000,
+          signal: ctx.signal,
+          maxBytes: ctx.maxOutputBytes,
+        })
+        const out = outcomeOf(r, 'powershell.exe')
+
+        // 若走 UAC 提权执行，子进程运行在独立控制台窗口，stdout 不回传；自动回读刚生成的日志文件
+        if (action !== 'preview' && args.elevate === true && !/清理结果|还原完成/.test(out.content)) {
+          const latest = await findLatestLog(workDir, startedAt)
+          if (latest) {
+            const logText = await readFile(latest.path, 'utf8').catch(() => '')
+            if (logText.trim()) {
+              const body = logText.length > 16_000 ? `…（已截断前部）\n${logText.slice(-16_000)}` : logText.trim()
+              out.content = `${out.content}\n\n=== 提权窗口执行日志（${latest.path}）===\n${body}`
+            }
+          }
+        }
+        return out
       },
     })
   }

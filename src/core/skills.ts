@@ -261,6 +261,22 @@ export const SKILL_DEFS: SkillDef[] = [
       )
     },
   },
+  {
+    id: 'pc-cleanup',
+    title: 'Windows 一键清理与优化',
+    summary: '清理本机浏览记录/垃圾文件/开发缓存/释放内存，并提供可一键还原的系统响应与电源配置优化（支持预览与 UAC 提权）。',
+    tool: 'pc_cleanup',
+    files: ['SKILL.md', 'clean.ps1'],
+    entry: 'clean.ps1',
+    fields: [
+      { key: 'workDir', label: '日志与备份目录（可选）', placeholder: '留空 = %LOCALAPPDATA%\\pc-cleanup' },
+      { key: 'skipNewerThanMin', label: '跳过最近 N 分钟临时文件', type: 'number', placeholder: '10', defaultValue: '10' },
+    ],
+    contextHint: (cfg) =>
+      `- pc_cleanup：Windows 一键清理与优化已启用（日志/备份目录 ${cfg.workDir || '%LOCALAPPDATA%\\pc-cleanup'}）。` +
+      '清理浏览记录/垃圾文件/开发缓存/释放内存/系统优化用它；先用 action=preview 预览可释放空间和计划，征得用户同意后再带 allowMutating=true 调 action=clean 或 action=restore；' +
+      '需要管理员清理高级项/待机内存/系统级优化时可带 elevate=true 弹 UAC 提权；激进优化(aggressive)与重启资源管理器(restartExplorer)必须先说明副作用并获明确同意。',
+  },
 ]
 
 export const skillDefOf = (id: string): SkillDef | undefined => SKILL_DEFS.find((d) => d.id === id)

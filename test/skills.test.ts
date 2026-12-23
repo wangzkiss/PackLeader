@@ -84,14 +84,45 @@ test('skills: jumpserver 修改类命令未带 allowMutating 直接拒绝', asyn
   assert.equal(js.dangerOf, undefined)
 })
 
-test('skills: 七个内置技能工具都是 trusted（免审批卡）', () => {
+test('skills: 八个内置技能工具都是 trusted（免审批卡）', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pl-skills-'))
   const tools = createSkillTools({ dataDir: dir, states: () => undefined })
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ['archery', 'dbx', 'devops', 'eo', 'jumpserver', 'knowledge', 'server-ops'],
+    ['archery', 'dbx', 'devops', 'eo', 'jumpserver', 'knowledge', 'pc_cleanup', 'server-ops'],
   )
   for (const t of tools) assert.equal(t.trusted, true, `${t.name} 应为 trusted`)
+})
+
+test('skills: pc_cleanup 未启用提示、安全门禁与 logs/物化检查', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pl-skills-'))
+  const offTools = createSkillTools({ dataDir: dir, states: () => undefined })
+  const off = await offTools.find((t) => t.name === 'pc_cleanup')!.run(ctx(), { action: 'preview' })
+  assert.match(off.content, /未启用/)
+
+  const workDir = join(dir, 'pc-cleanup-work')
+  const states = { 'pc-cleanup': { enabled: true, config: { workDir } } }
+  const onTools = createSkillTools({ dataDir: dir, states: () => states })
+  const pc = onTools.find((t) => t.name === 'pc_cleanup')!
+
+  // clean / restore 未带 allowMutating 直接拒绝（退出码 3）
+  const c = await pc.run(ctx(), { action: 'clean', junk: true })
+  assert.equal(c.exitCode, 3)
+  assert.match(c.content, /拒绝执行/)
+  const r = await pc.run(ctx(), { action: 'restore' })
+  assert.equal(r.exitCode, 3)
+  assert.match(r.content, /拒绝执行/)
+
+  // logs 只读可查
+  const l = await pc.run(ctx(), { action: 'logs' })
+  assert.equal(l.exitCode, 0)
+  assert.match(l.content, /暂无清理日志/)
+
+  // 物化后 clean.ps1 与 SKILL.md 落盘
+  const def = skillDefOf('pc-cleanup')!
+  const pdir = await materializeSkill(dir, def)
+  assert.ok(existsSync(join(pdir, 'clean.ps1')))
+  assert.ok(existsSync(join(pdir, 'SKILL.md')))
 })
 
 test('skills: devops 修改类操作未带 allowMutating 直接拒绝', async () => {

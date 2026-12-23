@@ -1092,9 +1092,9 @@ namespace PackLeader
             {
                 using (OpenFileDialog dlg = new OpenFileDialog())
                 {
-                    dlg.Title = "添加附件";
+                    dlg.Title = "添加附件 / 图片";
                     dlg.Multiselect = true;
-                    dlg.Filter = "所有文件 (*.*)|*.*";
+                    dlg.Filter = "所有文件 (*.*)|*.*|图片 (*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp)|*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp";
                     if (dlg.ShowDialog(this) == DialogResult.OK) PostFiles(dlg.FileNames);
                 }
             }
@@ -1122,14 +1122,24 @@ namespace PackLeader
             {
                 using (OpenFileDialog dlg = new OpenFileDialog())
                 {
-                    dlg.Title = "导入 TXT 小说文档";
-                    dlg.Multiselect = false;
-                    dlg.Filter = "TXT 小说文档 (*.txt)|*.txt|所有文件 (*.*)|*.*";
-                    if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dlg.FileName))
+                    dlg.Title = "导入 TXT 文档（可多选）";
+                    dlg.Multiselect = true;
+                    dlg.Filter = "TXT 文档 (*.txt)|*.txt|所有文件 (*.*)|*.*";
+                    if (dlg.ShowDialog(this) == DialogResult.OK && dlg.FileNames != null && dlg.FileNames.Length > 0)
                     {
                         if (_web != null && _web.CoreWebView2 != null)
                         {
-                            _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"txt-picked\",\"path\":" + SimpleJson.Quote(dlg.FileName) + "}");
+                            StringBuilder sb = new StringBuilder();
+                            sb.Append("{\"t\":\"txt-picked\",\"path\":");
+                            sb.Append(SimpleJson.Quote(dlg.FileNames[0]));
+                            sb.Append(",\"paths\":[");
+                            for (int i = 0; i < dlg.FileNames.Length; i++)
+                            {
+                                if (i > 0) sb.Append(',');
+                                sb.Append(SimpleJson.Quote(dlg.FileNames[i]));
+                            }
+                            sb.Append("]}");
+                            _web.CoreWebView2.PostWebMessageAsJson(sb.ToString());
                         }
                     }
                 }

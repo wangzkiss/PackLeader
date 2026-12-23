@@ -16,6 +16,15 @@ export interface ImportedChapterMeta {
   chars: number
 }
 
+export interface BookBookmark {
+  id: string
+  chapter: number
+  chapterTitle: string
+  paraIdx?: number
+  excerpt: string
+  createdAt: number
+}
+
 export interface ImportedBookMeta {
   id: string
   title: string
@@ -25,6 +34,10 @@ export interface ImportedBookMeta {
   totalChars: number
   chapterCount: number
   chapters: ImportedChapterMeta[]
+  lastChapter?: number
+  lastPara?: number
+  lastReadAt?: number
+  bookmarks?: BookBookmark[]
 }
 
 const MAX_TXT_BYTES = 50 * 1024 * 1024 // 50 MB 上限，足够覆盖千万字长篇
@@ -205,8 +218,95 @@ export async function listImportedBooks(dataDir: string): Promise<ImportedBookMe
       /* 忽略损坏目录 */
     }
   }
-  books.sort((a, b) => (b.importedAt || 0) - (a.importedAt || 0))
+  books.sort((a, b) => Math.max(b.lastReadAt || 0, b.importedAt || 0) - Math.max(a.lastReadAt || 0, a.importedAt || 0))
   return books
+}
+
+async function readBookMeta(dataDir: string, bookId: string): Promise<ImportedBookMeta> {
+  if (!safeBookId(bookId)) throw new Error('无效的书籍 ID')
+  const file = join(booksRoot(dataDir), bookId, 'meta.json')
+  const raw = await readFile(file, 'utf8')
+  const meta = JSON.parse(raw) as ImportedBookMeta
+  if (!meta || !meta.id) throw new Error('书籍元数据损坏')
+  return meta
+}
+
+async function writeBookMeta(dataDir: string, bookId: string, meta: ImportedBookMeta): Promise<void> {
+  const file = join(booksRoot(dataDir), bookId, 'meta.json')
+  await writeFile(file, `${JSON.stringify(meta, null, 2)}\n`, 'utf8')
+}
+
+/** 重命名已导入书籍 */
+export async function renameImportedBook(dataDir: string, bookId: string, title: string): Promise<ImportedBookMeta> {
+  const clean = title.trim()
+  if (!clean) throw new Error('书名不能为空')
+  const meta = await readBookMeta(dataDir, bookId)
+  meta.title = clean.slice(0, 80)
+  await writeBookMeta(dataDir, bookId, meta)
+  return meta
+}
+
+/** 更新阅读进度 / 书签 */
+export async function updateBookMeta(
+  dataDir: string,
+  bookId: string,
+  patch: { lastChapter?: number; lastPara?: number; lastReadAt?: number; bookmarks?: BookBookmark[] },
+): Promise<ImportedBookMeta> {
+  const meta = await readBookMeta(dataDir, bookId)
+  if (typeof patch.lastChapter === 'number' && Number.isInteger(patch.lastChapter) && patch.lastChapter >= 1) {
+    meta.lastChapter = Math.min(meta.chapterCount || patch.lastChapter, patch.lastChapter)
+  }
+  if (typeof patch.lastPara === 'number' && Number.isInteger(patch.lastPara) && patch.lastPara >= 0) {
+    meta.lastPara = patch.lastPara
+  }
+  if (typeof patch.lastReadAt === 'number' && patch.lastReadAt > 0) {
+    meta.lastReadAt = patch.lastReadAt
+  }
+  if (Array.isArray(patch.bookmarks)) {
+    meta.bookmarks = patch.bookmarks.slice(0, 200)
+  }
+  await writeBookMeta(dataDir, bookId, meta)
+  return meta
+}
+
+export interface BookSearchHit {
+  chapter: number
+  title: string
+  snippet: string
+}
+
+/** 书内全文搜索：按章节扫描命中，返回前 limit 条 */
+export async function searchImportedBook(
+  dataDir: string,
+  bookId: string,
+  query: string,
+  limit = 60,
+): Promise<BookSearchHit[]> {
+  const q = query.trim()
+  if (!q) return []
+  const meta = await readBookMeta(dataDir, bookId)
+  const lower = q.toLowerCase()
+  const hits: BookSearchHit[] = []
+  for (const ch of meta.chapters) {
+    if (hits.length >= limit) break
+    let text = ''
+    try {
+      text = await readImportedChapter(dataDir, bookId, ch.num)
+    } catch {
+      continue
+    }
+    const idx = text.toLowerCase().indexOf(lower)
+    if (idx < 0) continue
+    const start = Math.max(0, idx - 24)
+    const end = Math.min(text.length, idx + q.length + 56)
+    const flat = text.slice(start, end).replace(/\s+/g, ' ').trim()
+    hits.push({
+      chapter: ch.num,
+      title: ch.title,
+      snippet: `${start > 0 ? '…' : ''}${flat}${end < text.length ? '…' : ''}`,
+    })
+  }
+  return hits
 }
 
 /** 读取已导入书籍的指定章节正文 */

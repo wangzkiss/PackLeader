@@ -1232,20 +1232,6 @@ export function NovelPanel({
             )}
           </span>
           <div className="usage-head-actions">
-            {!immersive && (
-              <button
-                type="button"
-                className="usage-refresh-btn"
-                disabled={importingBook}
-                onClick={() => {
-                  if (hasWebView()) pickTxtBook()
-                  else setBookNotice('请在 PackLeader 桌面窗口中使用「导入 TXT」功能')
-                }}
-                title="导入本机任意 TXT 小说文档（自动识别 UTF-8 / GBK 编码并智能分章，支持全套朗读）"
-              >
-                {importingBook ? '导入中…' : '📥 导入 TXT'}
-              </button>
-            )}
             {!immersive && !activeBook && report?.exists && (
               <>
                 <button
@@ -1405,20 +1391,7 @@ export function NovelPanel({
             <div className="novel-empty-card">
               <div className="novel-empty-title">当前工作目录尚未初始化小说工程</div>
               <div className="novel-empty-desc">
-                你可以直接点击下方按钮导入本机任意 <code>.txt</code> 小说文档阅读并朗读，或在对话里让模型立项新书。
-              </div>
-              <div style={{ marginTop: 14 }}>
-                <button
-                  type="button"
-                  className="novel-primary-btn"
-                  disabled={importingBook}
-                  onClick={() => {
-                    if (hasWebView()) pickTxtBook()
-                    else setBookNotice('请在 PackLeader 桌面窗口中使用「导入 TXT」功能')
-                  }}
-                >
-                  {importingBook ? '导入中…' : '📥 导入本地 TXT 小说阅读'}
-                </button>
+                可在对话里让模型立项新书；若要阅读本地 <code>.txt</code> 文档，请在「插件与 MCP」中启用独立的「TXT 阅读器」插件。
               </div>
               {report?.novelDir && <div className="novel-empty-path mono">目标目录：{report.novelDir}</div>}
             </div>

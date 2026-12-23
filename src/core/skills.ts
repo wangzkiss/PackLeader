@@ -262,6 +262,15 @@ export const SKILL_DEFS: SkillDef[] = [
     },
   },
   {
+    id: 'txt-reader',
+    title: 'TXT 阅读器',
+    summary: '独立的多文档 TXT 阅读与语音朗读插件（支持 Win11 本地自然语音、后台桌面悬浮朗读、书签与全文搜索）。',
+    tool: 'txt-reader',
+    files: ['SKILL.md'],
+    entry: '',
+    fields: [],
+  },
+  {
     id: 'pc-cleanup',
     title: 'Windows 一键清理与优化',
     summary: '清理本机浏览记录/垃圾文件/开发缓存/释放内存，并提供可一键还原的系统响应与电源配置优化（支持预览与 UAC 提权）。',

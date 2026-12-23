@@ -20,8 +20,6 @@ interface Props {
   files: PendingFile[]
   fileUrls: Record<string, string>
   onAttach: () => void
-  /** 只选图片：系统图片选择框，选完走和附件相同的 files 通道 */
-  onPickImage: () => void
   onRemoveFile: (path: string) => void
   onPreview: (path: string) => void
   cwd: string
@@ -112,7 +110,6 @@ export function ComposerView({
   files,
   fileUrls,
   onAttach,
-  onPickImage,
   onRemoveFile,
   onPreview,
   cwd,
@@ -328,14 +325,20 @@ export function ComposerView({
           )}
         </div>
         <div className="composer-foot">
-          <button className="icon-btn plus" title="添加附件（也可 Ctrl+V 贴图 / 拖文件进来）" onClick={onAttach}>
-            ＋
-          </button>
-          <button className="icon-btn img-btn" title="添加图片（png / jpg / gif / webp / bmp）" onClick={onPickImage}>
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden>
-              <rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.6" stroke="currentColor" strokeWidth="1.3" />
-              <circle cx="5.6" cy="6.2" r="1.15" fill="currentColor" />
-              <path d="M2.4 11.6 6.2 8l2.4 2.2L10.6 8.4l3 3.2" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+          <button
+            className="icon-btn attach-btn"
+            title="添加附件 / 图片（也可 Ctrl+V 贴图 / 拖文件进来）"
+            aria-label="添加附件或图片"
+            onClick={onAttach}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden>
+              <path
+                d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
             </svg>
           </button>
           <button className="pill cwd-pill" title={cwd} onClick={onPickFolder}>
@@ -360,21 +363,31 @@ export function ComposerView({
               {model || '模型'} · 强度 {REASONING_SHORT[reasoning]} · 只对本对话生效
             </span>
           </div>
-          {/* 思考等级紧跟模型：它调的是"同一个模型想多深"，换模型时这档也要跟着一起看 */}
-          <button
-            className={`pill reasoning-pill reasoning-${reasoning}`}
-            title="思考等级：模型想多深（跟随模型 / 快速 / 标准 / 深入）"
-            onClick={(e) => onReasoning(e.currentTarget.getBoundingClientRect())}
-          >
-            {REASONING_ICON[reasoning]} {REASONING_SHORT[reasoning]} ⌃
-          </button>
-          <button
-            className={`pill mode-pill mode-${mode}`}
-            title="切换权限档位"
-            onClick={(e) => onMode(e.currentTarget.getBoundingClientRect())}
-          >
-            {MODE_ICON[mode]} {MODE_LABEL[mode]} ⌃
-          </button>
+          {/* 思考等级紧跟模型：图标化紧凑展示，悬停提示当前档位 */}
+          <div className="pill-tip-wrap">
+            <button
+              className={`pill pill-icon-only reasoning-pill reasoning-${reasoning}`}
+              aria-label={`思考等级：${REASONING_SHORT[reasoning]}`}
+              onClick={(e) => onReasoning(e.currentTarget.getBoundingClientRect())}
+            >
+              <ReasoningSvg level={reasoning} />
+            </button>
+            <span className="pill-hover-tip" role="tooltip">
+              思考等级：{REASONING_SHORT[reasoning]}
+            </span>
+          </div>
+          <div className="pill-tip-wrap">
+            <button
+              className={`pill pill-icon-only mode-pill mode-${mode}`}
+              aria-label={`权限档位：${MODE_LABEL[mode]}`}
+              onClick={(e) => onMode(e.currentTarget.getBoundingClientRect())}
+            >
+              <ModeSvg mode={mode} />
+            </button>
+            <span className="pill-hover-tip" role="tooltip">
+              权限档位：{MODE_LABEL[mode]}
+            </span>
+          </div>
           {running && (
             <button className="stop-pill" onClick={onStop} title="中断这一轮（Esc）">
               停止
@@ -394,6 +407,91 @@ export function ComposerView({
         </div>
       </div>
     </div>
+  )
+}
+
+/** 思考等级图标（auto / low / medium / high） */
+function ReasoningSvg({ level }: { level: ReasoningEffort }) {
+  if (level === 'low') {
+    // 闪电：快速响应
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+        <path d="M9.2 1.8 3.6 8.8h4.1L6.8 14.2l5.6-7H8.3l.9-5.4Z" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+      </svg>
+    )
+  }
+  if (level === 'medium') {
+    // 半实心圆环：标准思考
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+        <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.35" />
+        <path d="M8 2.5a5.5 5.5 0 0 1 0 11V2.5Z" fill="currentColor" />
+      </svg>
+    )
+  }
+  if (level === 'high') {
+    // 菱形星芒：深入思考
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+        <path
+          d="M8 1.6 9.7 6.3 14.4 8 9.7 9.7 8 14.4 6.3 9.7 1.6 8 6.3 6.3 8 1.6Z"
+          stroke="currentColor"
+          strokeWidth="1.3"
+          fill="currentColor"
+          fillOpacity="0.22"
+          strokeLinejoin="round"
+        />
+      </svg>
+    )
+  }
+  // auto：空心圆点（跟随模型）
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.35" strokeDasharray="2.6 2.1" />
+      <circle cx="8" cy="8" r="1.7" fill="currentColor" />
+    </svg>
+  )
+}
+
+/** 权限档位图标（read-only / guarded / full） */
+function ModeSvg({ mode }: { mode: Mode }) {
+  if (mode === 'read-only') {
+    // 锁：只读
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+        <rect x="3.2" y="7.2" width="9.6" height="6.6" rx="1.6" stroke="currentColor" strokeWidth="1.35" />
+        <path d="M5.4 7.2V5.3a2.6 2.6 0 0 1 5.2 0v1.9" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+      </svg>
+    )
+  }
+  if (mode === 'guarded') {
+    // 盾牌对勾：受控审批
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+        <path
+          d="M8 1.8 13 3.8v3.9c0 3.1-2.1 5.6-5 6.5-2.9-.9-5-3.4-5-6.5V3.8L8 1.8Z"
+          stroke="currentColor"
+          strokeWidth="1.35"
+          strokeLinejoin="round"
+        />
+        <path d="M5.7 8.1 7.3 9.7 10.4 6.4" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    )
+  }
+  // full：盾牌感叹号（完全权限）
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+      <path
+        d="M8 1.8 13 3.8v3.9c0 3.1-2.1 5.6-5 6.5-2.9-.9-5-3.4-5-6.5V3.8L8 1.8Z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        fill="currentColor"
+        fillOpacity="0.14"
+        strokeLinejoin="round"
+      />
+      <path d="M8 5.2v3.3" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+      <circle cx="8" cy="10.8" r="0.85" fill="currentColor" />
+    </svg>
   )
 }
 

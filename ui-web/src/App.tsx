@@ -13,7 +13,6 @@ import {
   openWebPlugin,
   pasteImage,
   pickFiles,
-  pickImages,
   pickKnowledge,
   queryWebPluginState,
   reportPerf,
@@ -40,6 +39,7 @@ import { SettingsPanel } from './components/SettingsPanel'
 import { SkillsPanel } from './components/SkillsPanel'
 import { UsagePanel } from './components/UsagePanel'
 import { NovelPanel } from './components/NovelPanel'
+import { TxtReaderPanel } from './components/TxtReaderPanel'
 import type { SettingsSave } from './components/SettingsPanel'
 import { SessionDialog } from './components/SessionDialog'
 import { FolderPickerDialog, type DirListing } from './components/FolderPickerDialog'
@@ -117,6 +117,7 @@ export default function App() {
   const [usageOpen, setUsageOpen] = useState(false)
   const [novelOpen, setNovelOpen] = useState(false)
   const [novelMinimized, setNovelMinimized] = useState(false)
+  const [txtReaderOpen, setTxtReaderOpen] = useState(false)
   const [novelEnabled, setNovelEnabled] = useState(false)
   const [novelReport, setNovelReport] = useState<NovelStatusReport | null>(null)
   const [novelLoading, setNovelLoading] = useState(false)
@@ -354,6 +355,7 @@ export default function App() {
       }
     })
     void sendCmd({ cmd: 'list-sessions' })
+    void sendCmd({ cmd: 'skills-list' })
     void sendCmd({ cmd: 'resync' })
     applyAppearance(loadAppearance())
     return () => {
@@ -584,6 +586,7 @@ export default function App() {
       if (generalOpen) { setGeneralOpen(false); return }
       if (updateOpen) { setUpdateOpen(false); return }
       if (skillsOpen) { setSkillsOpen(false); return }
+      if (txtReaderOpen) { setTxtReaderOpen(false); return }
       if (state.dialog) { dispatch({ type: 'close-dialog' }); return }
       if (state.running) void sendCmd({ cmd: 'abort', session: state.sessionId })
     }
@@ -1102,6 +1105,11 @@ export default function App() {
           setNovelLoading(true)
           void sendCmd({ cmd: 'novel-status', requestId: ++reqRef.current })
         }}
+        onTxtReader={
+          state.skills.some((sk) => sk.id === 'txt-reader' && sk.enabled)
+            ? () => setTxtReaderOpen(true)
+            : undefined
+        }
         webPlugins={webPlugins}
         webPluginOpenIds={webPluginOpenIds}
         onToggleWebPlugin={(item) => openWebPlugin(item, 'toggle')}
@@ -1260,7 +1268,6 @@ export default function App() {
               files={state.pendingFiles}
               fileUrls={fileUrls}
               onAttach={pickFiles}
-              onPickImage={pickImages}
               onRemoveFile={onRemoveFile}
               onPreview={setPreview}
               cwd={state.cwd}
@@ -1281,6 +1288,7 @@ export default function App() {
                 skillsOpen ||
                 folderOpen ||
                 (novelOpen && !novelMinimized) ||
+                txtReaderOpen ||
                 Boolean(state.dialog) ||
                 Boolean(preview)
               }
@@ -1510,6 +1518,13 @@ export default function App() {
             setNovelMinimized(false)
             setNovelOpen(false)
           }}
+        />
+      )}
+      {state.skills.some((sk) => sk.id === 'txt-reader' && sk.enabled) && (
+        <TxtReaderPanel
+          open={txtReaderOpen}
+          onOpen={() => setTxtReaderOpen(true)}
+          onClose={() => setTxtReaderOpen(false)}
         />
       )}
       {folderOpen && (

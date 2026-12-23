@@ -9,7 +9,10 @@ import {
   importTxtBook,
   listImportedBooks,
   readImportedChapter,
+  renameImportedBook,
+  searchImportedBook,
   splitTxtIntoChapters,
+  updateBookMeta,
 } from '../src/core/novel-books.ts'
 
 describe('本地 TXT 小说解析与书架管理', () => {
@@ -68,6 +71,23 @@ describe('本地 TXT 小说解析与书架管理', () => {
       const c2 = await readImportedChapter(dir, book.id, 2)
       assert.ok(c2.includes('第二章 远游'))
       assert.ok(c2.includes('少年背剑行'))
+
+      const renamed = await renameImportedBook(dir, book.id, '剑来·精校版')
+      assert.equal(renamed.title, '剑来·精校版')
+
+      const progressed = await updateBookMeta(dir, book.id, {
+        lastChapter: 2,
+        lastPara: 1,
+        lastReadAt: Date.now() + 1000,
+        bookmarks: [{ id: 'bm1', chapter: 2, chapterTitle: '第二章 远游', excerpt: '少年背剑行', createdAt: Date.now() }],
+      })
+      assert.equal(progressed.lastChapter, 2)
+      assert.equal(progressed.bookmarks?.length, 1)
+
+      const hits = await searchImportedBook(dir, book.id, '背剑')
+      assert.equal(hits.length, 1)
+      assert.equal(hits[0]!.chapter, 2)
+      assert.ok(hits[0]!.snippet.includes('少年背剑行'))
 
       await deleteImportedBook(dir, book.id)
       const after = await listImportedBooks(dir)

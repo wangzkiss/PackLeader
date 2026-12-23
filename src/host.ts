@@ -75,7 +75,16 @@ import {
   synthesizeEdgeTts,
   synthesizeSapiTts,
 } from './core/tts.ts'
-import { deleteImportedBook, importTxtBook, listImportedBooks, readImportedChapter } from './core/novel-books.ts'
+import {
+  deleteImportedBook,
+  importTxtBook,
+  listImportedBooks,
+  readImportedChapter,
+  renameImportedBook,
+  searchImportedBook,
+  updateBookMeta,
+  type BookBookmark,
+} from './core/novel-books.ts'
 import {
   HostApprover,
   HostAsker,
@@ -2325,13 +2334,79 @@ async function main(): Promise<void> {
       }
       case 'book-import': {
         const reqId = cmd.requestId ?? null
-        const filePath = String(cmd.path ?? '').trim()
+        const rawPaths = Array.isArray(cmd.paths)
+          ? cmd.paths.map((p) => String(p ?? '').trim()).filter(Boolean)
+          : []
+        const single = String(cmd.path ?? '').trim()
+        const targets = rawPaths.length ? rawPaths : single ? [single] : []
         try {
-          const book = await importTxtBook(opts.dataDir, filePath)
+          if (!targets.length) throw new Error('文件路径不能为空')
+          const imported = []
+          const errors: string[] = []
+          for (const fp of targets) {
+            try {
+              imported.push(await importTxtBook(opts.dataDir, fp))
+            } catch (err) {
+              errors.push(`${fp}: ${(err as Error).message}`)
+            }
+          }
           const books = await listImportedBooks(opts.dataDir)
-          send({ type: 'book-import', requestId: reqId, ok: true, book, books })
+          if (!imported.length) {
+            send({ type: 'book-import', requestId: reqId, ok: false, error: errors.join('；') || '导入失败', books })
+          } else {
+            send({
+              type: 'book-import',
+              requestId: reqId,
+              ok: true,
+              book: imported[0],
+              imported,
+              books,
+              ...(errors.length ? { warning: `部分文件导入失败：${errors.join('；')}` } : {}),
+            })
+          }
         } catch (e) {
           send({ type: 'book-import', requestId: reqId, ok: false, error: (e as Error).message })
+        }
+        break
+      }
+      case 'book-rename': {
+        const reqId = cmd.requestId ?? null
+        const bookId = String(cmd.bookId ?? '').trim()
+        const title = String(cmd.title ?? '').trim()
+        try {
+          const book = await renameImportedBook(opts.dataDir, bookId, title)
+          const books = await listImportedBooks(opts.dataDir)
+          send({ type: 'book-rename', requestId: reqId, ok: true, book, books })
+        } catch (e) {
+          send({ type: 'book-rename', requestId: reqId, ok: false, bookId, error: (e as Error).message })
+        }
+        break
+      }
+      case 'book-progress': {
+        const reqId = cmd.requestId ?? null
+        const bookId = String(cmd.bookId ?? '').trim()
+        try {
+          const patch: { lastChapter?: number; lastPara?: number; lastReadAt?: number; bookmarks?: BookBookmark[] } = {}
+          if (typeof cmd.lastChapter === 'number') patch.lastChapter = cmd.lastChapter
+          if (typeof cmd.lastPara === 'number') patch.lastPara = cmd.lastPara
+          if (typeof cmd.lastReadAt === 'number') patch.lastReadAt = cmd.lastReadAt
+          if (Array.isArray(cmd.bookmarks)) patch.bookmarks = cmd.bookmarks as BookBookmark[]
+          const book = await updateBookMeta(opts.dataDir, bookId, patch)
+          send({ type: 'book-progress', requestId: reqId, ok: true, book })
+        } catch (e) {
+          send({ type: 'book-progress', requestId: reqId, ok: false, bookId, error: (e as Error).message })
+        }
+        break
+      }
+      case 'book-search': {
+        const reqId = cmd.requestId ?? null
+        const bookId = String(cmd.bookId ?? '').trim()
+        const query = String(cmd.query ?? '').trim()
+        try {
+          const hits = await searchImportedBook(opts.dataDir, bookId, query, 60)
+          send({ type: 'book-search', requestId: reqId, ok: true, bookId, query, hits })
+        } catch (e) {
+          send({ type: 'book-search', requestId: reqId, ok: false, bookId, query, hits: [], error: (e as Error).message })
         }
         break
       }

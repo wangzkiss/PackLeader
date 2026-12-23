@@ -137,6 +137,9 @@ export default function App() {
   const [viewerOpen, setViewerOpen] = useState(false)
   const [viewerFile, setViewerFile] = useState<ViewedFile | null>(null)
   const [viewerLoading, setViewerLoading] = useState(false)
+  const [viewerSaving, setViewerSaving] = useState(false)
+  const [viewerSaveError, setViewerSaveError] = useState('')
+  const [viewerSavedAt, setViewerSavedAt] = useState(0)
   const [viewerHighlight, setViewerHighlight] = useState<{ start: number; end: number } | null>(null)
   const [treeCache, setTreeCache] = useState<Record<string, FsTreeEntry[]>>({})
   const [viewerW, setViewerW] = useState(() => {
@@ -182,6 +185,8 @@ export default function App() {
       if (e.type === 'fs-read') {
         if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
         setViewerLoading(false)
+        setViewerSaving(false)
+        setViewerSaveError('')
         setViewerFile({
           path: String(e.path ?? ''),
           relPath: String(e.relPath ?? e.path ?? ''),
@@ -193,6 +198,29 @@ export default function App() {
           binary: Boolean(e.binary),
           error: typeof e.error === 'string' && e.error ? e.error : undefined,
         })
+        return
+      }
+      if (e.type === 'fs-write') {
+        if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
+        setViewerSaving(false)
+        if (e.ok === true) {
+          const savedPath = String(e.path ?? '')
+          const savedContent = typeof e.content === 'string' ? e.content : undefined
+          setViewerSaveError('')
+          setViewerSavedAt(Date.now())
+          setViewerFile((prev) =>
+            prev && prev.path === savedPath
+              ? {
+                  ...prev,
+                  content: savedContent ?? prev.content,
+                  size: typeof e.size === 'number' ? e.size : prev.size,
+                  mtimeMs: typeof e.mtimeMs === 'number' ? e.mtimeMs : prev.mtimeMs,
+                }
+              : prev,
+          )
+        } else {
+          setViewerSaveError(String(e.error ?? '保存失败'))
+        }
         return
       }
       if (e.type === 'dirs-listed') {
@@ -985,8 +1013,16 @@ export default function App() {
   const openViewerFile = useCallback((path: string, line?: number, endLine?: number) => {
     setViewerOpen(true)
     setViewerLoading(true)
+    setViewerSaving(false)
+    setViewerSaveError('')
     setViewerHighlight(line && line > 0 ? { start: line, end: Math.max(line, endLine ?? line) } : null)
     void sendCmd({ cmd: 'fs-read', path, requestId: ++reqRef.current })
+  }, [])
+
+  const saveViewerFile = useCallback((path: string, content: string) => {
+    setViewerSaving(true)
+    setViewerSaveError('')
+    void sendCmd({ cmd: 'fs-write', path, content, requestId: ++reqRef.current })
   }, [])
 
   useEffect(() => {
@@ -1259,10 +1295,15 @@ export default function App() {
                 cwd={state.cwd}
                 file={viewerFile}
                 loading={viewerLoading}
+                saving={viewerSaving}
+                saveError={viewerSaveError}
+                savedAt={viewerSavedAt}
                 highlightRange={viewerHighlight}
                 treeCache={treeCache}
                 onRequestDir={requestFsDir}
                 onOpenFile={(p) => openViewerFile(p)}
+                onSaveFile={saveViewerFile}
+                onPickFolder={openFolderPicker}
                 onRefresh={() => {
                   if (viewerFile?.path) openViewerFile(viewerFile.path, viewerHighlight?.start, viewerHighlight?.end)
                 }}

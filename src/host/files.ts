@@ -3,12 +3,13 @@
  * 供前端右侧代码与 Markdown 查看面板浏览目录树、读取文件内容。
  */
 
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { SendEvent } from './protocol.ts'
 
 const MAX_VIEW_BYTES = 2 * 1024 * 1024 // 2 MB 上限，避免大文件卡死前端渲染
+const EDITABLE_EXTS = new Set(['.txt', '.md'])
 const SKIP_DIRS = new Set(['.git'])
 const SEARCH_SKIP_DIRS = new Set([
   '.git',
@@ -237,6 +238,63 @@ export async function handleFsRead(cmd: Record<string, unknown>, rootDir: string
       relPath,
       name: basename(target),
       error: (e as Error).message || '读取文件失败',
+    })
+  }
+}
+
+export async function handleFsWrite(cmd: Record<string, unknown>, rootDir: string, send: SendEvent): Promise<void> {
+  const reqId = cmd.requestId ?? null
+  const rawPath = typeof cmd.path === 'string' ? cmd.path.trim() : ''
+  if (!rawPath) {
+    send({ type: 'fs-write', requestId: reqId, path: '', ok: false, error: '未指定文件路径' })
+    return
+  }
+  const target = normalizeInputPath(rawPath, rootDir)
+  const ext = extname(target).toLowerCase()
+  if (!EDITABLE_EXTS.has(ext)) {
+    send({
+      type: 'fs-write',
+      requestId: reqId,
+      path: target,
+      ok: false,
+      error: `仅支持手动编辑 .txt 和 .md 文件（当前为 ${ext || '无扩展名'}）`,
+    })
+    return
+  }
+  if (typeof cmd.content !== 'string') {
+    send({ type: 'fs-write', requestId: reqId, path: target, ok: false, error: '文件内容无效' })
+    return
+  }
+  const buf = Buffer.from(cmd.content, 'utf8')
+  if (buf.length > MAX_VIEW_BYTES) {
+    send({
+      type: 'fs-write',
+      requestId: reqId,
+      path: target,
+      ok: false,
+      error: `文件内容超过 2 MB 上限，暂不支持保存`,
+    })
+    return
+  }
+  try {
+    await writeFile(target, buf)
+    const st = await stat(target)
+    send({
+      type: 'fs-write',
+      requestId: reqId,
+      path: target,
+      ok: true,
+      content: cmd.content,
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+    })
+  } catch (e) {
+    send({
+      type: 'fs-write',
+      requestId: reqId,
+      path: target,
+      ok: false,
+      error: (e as Error).message || '保存文件失败',
     })
   }
 }

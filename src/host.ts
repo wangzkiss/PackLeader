@@ -86,7 +86,7 @@ import {
 import { handleGitCommand } from './host/git.ts'
 import { handleListModels } from './host/models.ts'
 import { handleListDirs } from './host/dirs.ts'
-import { handleFsRead, handleFsTree } from './host/files.ts'
+import { handleFsRead, handleFsTree, handleFsWrite } from './host/files.ts'
 
 export { summarizeCall }
 
@@ -2170,6 +2170,10 @@ async function main(): Promise<void> {
       }
       case 'fs-read': {
         await handleFsRead(cmd, opts.root, send)
+        break
+      }
+      case 'fs-write': {
+        await handleFsWrite(cmd, opts.root, send)
         break
       }
       case 'query-usage': {

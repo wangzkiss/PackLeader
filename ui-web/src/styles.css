@@ -9528,6 +9528,16 @@ pre,
   font-size: 12px;
 }
 
+.tr-play-btn {
+  min-width: 72px;
+  text-align: center;
+}
+
+.tr-tts-toggle-btn {
+  min-width: 78px;
+  text-align: center;
+}
+
 .tr-btn {
   padding: 5px 9px;
   border-radius: 7px;

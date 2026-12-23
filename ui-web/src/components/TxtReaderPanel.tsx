@@ -369,7 +369,6 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
 
       if (voice.backendVoiceId || voice.edgeShortName) {
         const backendId = voice.backendVoiceId ?? voice.edgeShortName!
-        setTtsState('loading')
         const chunks = splitParagraphForTts(text)
         for (const chunk of chunks) {
           if (ttsRunIdRef.current !== runId) return false
@@ -477,6 +476,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
       }
 
       stopTts(false)
+      setTtsState('loading')
       const runId = ttsRunIdRef.current
       const clampedStart = Math.max(0, Math.min(paragraphs.length - 1, startIdx))
 
@@ -515,11 +515,20 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
     }
   }, [chapterLoading, paragraphs, startTtsFrom])
 
-  // 当前朗读段落自动滚动居中
+  // 当前朗读段落智能跟随：仅在超出可视区舒适带时平滑滚动，避免逐段切行时整页抖动
   useEffect(() => {
     if (ttsParaIdx < 0 || !bodyRef.current) return
-    const el = bodyRef.current.querySelector(`[data-para="${ttsParaIdx}"]`) as HTMLElement | null
-    if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    const container = bodyRef.current
+    const el = container.querySelector(`[data-para="${ttsParaIdx}"]`) as HTMLElement | null
+    if (!el) return
+    const cRect = container.getBoundingClientRect()
+    const eRect = el.getBoundingClientRect()
+    const relTop = eRect.top - cRect.top
+    const relBottom = eRect.bottom - cRect.top
+    if (relTop < cRect.height * 0.14 || relBottom > cRect.height * 0.78) {
+      const targetTop = container.scrollTop + relTop - cRect.height * 0.28
+      container.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' })
+    }
   }, [ttsParaIdx])
 
   // 暂停 / 继续
@@ -999,7 +1008,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
 
                 <button
                   type="button"
-                  className={`tr-btn${ttsOpen || ttsState !== 'idle' ? ' active' : ''}`}
+                  className={`tr-btn tr-tts-toggle-btn${ttsOpen || ttsState !== 'idle' ? ' active' : ''}`}
                   onClick={() => {
                     if (ttsState !== 'idle') {
                       setTtsOpen((v) => !v)
@@ -1011,7 +1020,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
                     }
                   }}
                 >
-                  {ttsState === 'playing' ? '🔊 朗读中' : '🎧 朗读'}
+                  {ttsState === 'playing' || ttsState === 'loading' ? '🔊 朗读中' : '🎧 朗读'}
                 </button>
 
                 <button
@@ -1049,10 +1058,10 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
               <div className="tr-tts-bar">
                 <button
                   type="button"
-                  className="tr-primary-btn small"
+                  className="tr-primary-btn small tr-play-btn"
                   onClick={togglePlayPause}
                 >
-                  {ttsState === 'playing' ? '⏸ 暂停' : ttsState === 'loading' ? '⏳ 合成中' : '▶ 播放'}
+                  {ttsState === 'playing' ? '⏸ 暂停' : ttsState === 'loading' ? '⏳ 准备' : '▶ 播放'}
                 </button>
                 <button type="button" className="tr-btn" disabled={ttsState === 'idle'} onClick={() => stopTts(true)}>
                   ■ 停止

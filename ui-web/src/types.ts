@@ -45,6 +45,7 @@ export interface SessionItem {
   id: string
   title: string
   group: string
+  cwd?: string
   updatedAt: number
   turns: number
 }

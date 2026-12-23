@@ -126,3 +126,27 @@ test('session: 没有前置调用的 tool 消息会被丢掉（服务端也不�
   await s.append({ kind: 'assistant/message', text: '好了', reasoning: '', toolCalls: [], ms: 1, finish: 'stop' })
   assert.deepEqual(s.deriveMessages().map((m) => m.role), ['user', 'assistant'])
 })
+
+test('session: 切换工作目录后继续对话，saveIndex 不会把 index.json 的 cwd 覆盖回旧目录', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-session-'))
+  const dirA = join(dataDir, 'realty')
+  const dirB = join(dataDir, 'etl')
+  const s = await Session.create(dataDir, { cwd: dirA, model: 'm', baseURL: 'u', mode: 'guarded', version: '0' })
+  await s.append({ kind: 'turn/start', turn: 1 })
+  await s.append({ kind: 'user/message', text: '第一轮提问' })
+  await s.flushIndex()
+
+  // 模拟用户在对话中途切换工作目录
+  await Session.setMeta(dataDir, s.id, { cwd: dirB })
+  s.meta.cwd = dirB
+
+  // 切换目录后继续发消息，触发 touchIndex + saveIndex
+  await s.append({ kind: 'turn/start', turn: 2 })
+  await s.append({ kind: 'user/message', text: '第二轮继续' })
+  await s.flushIndex()
+
+  const items = await Session.list(dataDir)
+  const hit = items.find((it) => it.id === s.id)
+  assert.ok(hit)
+  assert.equal(hit.cwd, dirB)
+})

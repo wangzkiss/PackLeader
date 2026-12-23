@@ -29,6 +29,19 @@ const ago = (at: number): string => {
   return `${Math.floor(h / 24)} 天前`
 }
 
+const cwdText = (cwd?: string): string => (cwd ?? '').trim()
+
+const FolderMiniIcon = () => (
+  <svg className="session-cwd-icon" width="11" height="11" viewBox="0 0 20 20" fill="none" aria-hidden>
+    <path
+      d="M2.5 5.4A1.7 1.7 0 0 1 4.2 3.7h3.4c.44 0 .86.17 1.18.48l1.14 1.12h5.88A1.7 1.7 0 0 1 17.5 7v7.3A1.7 1.7 0 0 1 15.8 16H4.2a1.7 1.7 0 0 1-1.7-1.7V5.4Z"
+      stroke="currentColor"
+      strokeWidth="1.55"
+      strokeLinejoin="round"
+    />
+  </svg>
+)
+
 const COLLAPSE_KEY = 'pl.groups.collapsed'
 
 const loadCollapsed = (): Set<string> => {
@@ -158,6 +171,12 @@ function SidebarView({
                     {runningSet.has(h.id) && <span className="session-run-dot" title="运行中" />}
                     {h.title || '新对话'}
                   </div>
+                  {cwdText(h.cwd) && (
+                    <div className="session-cwd" title={cwdText(h.cwd)}>
+                      <FolderMiniIcon />
+                      <span className="session-cwd-name">{cwdText(h.cwd)}</span>
+                    </div>
+                  )}
                   {h.snippet && <div className="search-snippet">{h.snippet}</div>}
                   <div className="session-meta">
                     {h.matchedTurn ? `第 ${h.matchedTurn} 轮 · ` : ''}
@@ -305,6 +324,12 @@ function SidebarView({
                             {runningSet.has(s.id) && <span className="session-run-dot" title="运行中" />}
                             {s.title || '新对话'}
                           </div>
+                          {cwdText(s.cwd) && (
+                            <div className="session-cwd" title={cwdText(s.cwd)}>
+                              <FolderMiniIcon />
+                              <span className="session-cwd-name">{cwdText(s.cwd)}</span>
+                            </div>
+                          )}
                           <div className="session-meta">
                             {s.turns} 轮 · {ago(s.updatedAt)}
                           </div>

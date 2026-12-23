@@ -387,6 +387,15 @@ const applyEvent = (s: State, e: HostEvent): State => {
         base.memories = Array.isArray(rt?.memories) ? rt!.memories : []
         live = base
       }
+      const nextCwd = String(e.cwd ?? '')
+      const nextTitle = String(e.title ?? '新对话')
+      const syncedSessions = nextCwd
+        ? s.sessions.map((it) => (it.id === sessionId ? { ...it, cwd: nextCwd } : it))
+        : s.sessions
+      const syncedSearchHits =
+        nextCwd && s.searchHits
+          ? s.searchHits.map((it) => (it.id === sessionId ? { ...it, cwd: nextCwd } : it))
+          : s.searchHits
       return {
         ...next,
         connected: true,
@@ -394,8 +403,10 @@ const applyEvent = (s: State, e: HostEvent): State => {
         version: typeof e.version === 'string' && e.version ? e.version : s.version,
         nodeVersion: typeof e.nodeVersion === 'string' && e.nodeVersion ? e.nodeVersion : s.nodeVersion,
         sessionId,
-        title: String(e.title ?? '新对话'),
-        cwd: String(e.cwd ?? ''),
+        title: nextTitle,
+        cwd: nextCwd,
+        sessions: syncedSessions,
+        searchHits: syncedSearchHits,
         mode,
         model: String(e.model ?? ''),
         providers,
@@ -844,8 +855,14 @@ const applyEvent = (s: State, e: HostEvent): State => {
         activeProvider: String(e.activeProvider ?? s.activeProvider),
       }
     }
-    case 'cwd':
-      return { ...next, cwd: String(e.cwd ?? s.cwd) }
+    case 'cwd': {
+      const nextCwd = String(e.cwd ?? s.cwd)
+      const sessions = s.sessions.map((it) => (it.id === s.sessionId ? { ...it, cwd: nextCwd } : it))
+      const searchHits = s.searchHits
+        ? s.searchHits.map((it) => (it.id === s.sessionId ? { ...it, cwd: nextCwd } : it))
+        : null
+      return { ...next, cwd: nextCwd, sessions, searchHits }
+    }
     case 'config-loaded':
       return {
         ...next,

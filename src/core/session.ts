@@ -101,7 +101,7 @@ export interface SessionTurnRange {
  * （手工改过日志、旧版本写的会话），回退到全量解析并重建，绝不拿过期数据糊弄界面。
  */
 export interface SessionIndex {
-  v: 1
+  v: 2
   size: number
   mtimeMs: number
   metaSig: string
@@ -134,6 +134,16 @@ function autoTitle(firstUser: string): string {
   const t = firstUser.replace(/\s+/g, ' ').trim()
   if (!t) return '新对话'
   return t.length > 48 ? `${t.slice(0, 48)}…` : t
+}
+
+/** 归属目录：优先 meta.json 里的 cwd（用户切换目录后会更新），兜底取首条 session/start 的 cwd */
+function sessionCwd(events: SessionEvent[], meta: SessionMeta): string {
+  const fromMeta = (meta.cwd ?? '').trim()
+  if (fromMeta) return fromMeta
+  for (const e of events) {
+    if (e.kind === 'session/start' && e.cwd) return e.cwd.trim()
+  }
+  return ''
 }
 
 const INDEX_FILE = 'index.json'
@@ -173,10 +183,11 @@ function buildIndexParts(
   if (cur) outline.push(cur)
   const last = events.length ? events[events.length - 1]! : null
   const custom = (meta.title ?? '').trim()
+  const cwd = sessionCwd(events, meta)
   return {
     title: custom || autoTitle(firstUser),
     group: (meta.group ?? '').trim(),
-    ...(meta.cwd ? { cwd: meta.cwd } : {}),
+    cwd,
     updatedAt: last ? last.at : 0,
     turns: outline.length,
     // 只有 session/start 的空会话不进列表（删掉当前会话后 host 会立刻新建一个空会话接着用）
@@ -192,7 +203,7 @@ function buildIndexParts(
 async function readIndexFile(dir: string): Promise<SessionIndex | null> {
   try {
     const v = JSON.parse(await readFile(join(dir, INDEX_FILE), 'utf8')) as SessionIndex
-    return v && v.v === 1 && Array.isArray(v.byteLens) ? v : null
+    return v && v.v === 2 && Array.isArray(v.byteLens) && typeof v.cwd === 'string' ? v : null
   } catch {
     return null
   }
@@ -212,6 +223,7 @@ const summaryCache = new Map<
     meta: { mtimeMs: number; size: number } | null
     title: string
     group: string
+    cwd: string
     updatedAt: number
     turns: number
     /** 有内容才进列表：空壳会话（只写了 session/start，或干脆还没落盘）不算一"条"对话 */
@@ -370,10 +382,10 @@ export class Session {
 
   static async list(
     dataDir: string,
-  ): Promise<Array<{ id: string; title: string; group: string; updatedAt: number; turns: number }>> {
+  ): Promise<Array<{ id: string; title: string; group: string; cwd: string; updatedAt: number; turns: number }>> {
     const root = join(dataDir, 'sessions')
     const ids = await readdir(root).catch(() => [] as string[])
-    const out: Array<{ id: string; title: string; group: string; updatedAt: number; turns: number }> = []
+    const out: Array<{ id: string; title: string; group: string; cwd: string; updatedAt: number; turns: number }> = []
     for (const id of ids) {
       try {
         const dir = join(root, id)
@@ -389,7 +401,7 @@ export class Session {
             (hit.meta !== null && meta !== null && hit.meta.mtimeMs === meta.mtimeMs && hit.meta.size === meta.size))
         if (hit && sameJsonl && sameMeta) {
           if (hit.visible) {
-            out.push({ id, title: hit.title, group: hit.group, updatedAt: hit.updatedAt, turns: hit.turns })
+            out.push({ id, title: hit.title, group: hit.group, cwd: hit.cwd, updatedAt: hit.updatedAt, turns: hit.turns })
           }
           continue
         }
@@ -397,17 +409,19 @@ export class Session {
         const metaSig = meta ? `${meta.size}:${meta.mtimeMs}` : 'none'
         const idx = await readIndexFile(dir)
         if (idx && idx.size === jsonl.size && idx.mtimeMs === jsonl.mtimeMs && idx.metaSig === metaSig) {
+          const cwd = (idx.cwd ?? '').trim()
           summaryCache.set(id, {
             jsonl,
             meta,
             title: idx.title,
             group: idx.group,
+            cwd,
             updatedAt: idx.updatedAt,
             turns: idx.turns,
             visible: idx.visible,
           })
           if (idx.visible) {
-            out.push({ id, title: idx.title, group: idx.group, updatedAt: idx.updatedAt, turns: idx.turns })
+            out.push({ id, title: idx.title, group: idx.group, cwd, updatedAt: idx.updatedAt, turns: idx.turns })
           }
           continue
         }
@@ -416,6 +430,7 @@ export class Session {
           id,
           title: s.title(),
           group: (s.meta.group ?? '').trim(),
+          cwd: sessionCwd(s.events, s.meta),
           updatedAt: s.events.length ? s.events[s.events.length - 1]!.at : 0,
           turns: s.events.filter((e) => e.kind === 'turn/start').length,
         }
@@ -429,6 +444,7 @@ export class Session {
           meta,
           title: item.title,
           group: item.group,
+          cwd: item.cwd,
           updatedAt: item.updatedAt,
           turns: item.turns,
           visible,
@@ -592,7 +608,7 @@ export class Session {
       idx.title = custom || autoTitle(idx.firstUser ?? '')
       idx.group = (next.group ?? '').trim()
       if (next.cwd) idx.cwd = next.cwd
-      else delete idx.cwd
+      else if (patch.cwd !== undefined) idx.cwd = ''
       idx.visible = idx.questions.length > 0 || Boolean(custom) || Boolean(idx.group)
       const mst = await statOrNull(join(dir, 'meta.json'))
       idx.metaSig = mst ? `${mst.size}:${mst.mtimeMs}` : 'none'
@@ -634,7 +650,7 @@ export class Session {
     if (!this.idx) {
       // 首次 append（新建会话）：先按「这条事件之前」的事件建索引，再把这条并进去。
       // 拿 this.events 全量建的话这条会被算两次（byteLens 多一条，history-slice 按字节切就错位）。
-      this.idx = { v: 1, size: 0, mtimeMs: 0, metaSig: '', ...buildIndexParts(this.events.slice(0, -1), this.meta) }
+      this.idx = { v: 2, size: 0, mtimeMs: 0, metaSig: '', ...buildIndexParts(this.events.slice(0, -1), this.meta) }
     }
     const idx = this.idx
     idx.byteLens.push(bytes)
@@ -706,11 +722,13 @@ export class Session {
     this.meta = metaNow
     const custom = (metaNow.title ?? '').trim()
     const group = (metaNow.group ?? '').trim()
+    const cwd = sessionCwd(this.events, metaNow)
     const next: SessionIndex = {
       ...parts,
-      v: 1,
+      v: 2,
       title: custom || autoTitle(parts.firstUser ?? ''),
       group,
+      cwd,
       visible: parts.questions.length > 0 || Boolean(custom) || Boolean(group),
       size: st.size,
       mtimeMs: st.mtimeMs,

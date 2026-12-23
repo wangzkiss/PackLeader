@@ -2223,6 +2223,16 @@ async function main(): Promise<void> {
         // 先更新 session.meta.cwd 再重建 root/agent：buildAgent 内部通过 rootOf(session) 读取 session.meta.cwd
         session.meta.cwd = dir
         await Session.setMeta(opts.dataDir, session.id, { cwd: dir })
+        readModel?.syncMeta([
+          {
+            id: session.id,
+            title: session.title(),
+            group: (session.meta.group ?? '').trim(),
+            cwd: dir,
+            updatedAt: session.events.length ? session.events[session.events.length - 1]!.at : Date.now(),
+            turns: session.events.filter((e) => e.kind === 'turn/start').length,
+          },
+        ])
         applyRoot(dir)
         agent = await buildAgent()
         // 非隔离实例同步记录上次工作目录，供下次双击启动时默认落入

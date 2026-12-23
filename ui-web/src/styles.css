@@ -439,15 +439,16 @@ pre,
   position: relative;
   display: flex;
   align-items: center;
-  padding: 8px 11px;
+  padding: 7px 11px;
   margin: 2px 0;
-  border-radius: 16px;
+  border-radius: 12px;
   cursor: pointer;
   user-select: none;
+  transition: background 0.14s ease;
 }
 
 .session-row:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.045);
 }
 
 .session-row.active {
@@ -460,16 +461,57 @@ pre,
 }
 
 .session-title {
-  color: #e6e8ee;
+  color: #e8ebf2;
   font-size: 0.9231rem;
+  font-weight: 500;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-cwd {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+  color: #7c8596;
+  font-size: 0.71rem;
+  line-height: 1.35;
+  min-width: 0;
+  transition: color 0.14s ease;
+}
+
+.session-row:hover .session-cwd {
+  color: #939eb2;
+}
+
+.session-row.active .session-cwd {
+  color: #9ab0d0;
+}
+
+.session-cwd-icon {
+  flex: 0 0 auto;
+  color: #667085;
+  opacity: 0.85;
+  transition: color 0.14s ease;
+}
+
+.session-row.active .session-cwd-icon {
+  color: #7ea8e6;
+  opacity: 0.95;
+}
+
+.session-cwd-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .session-meta {
-  color: #6b7280;
-  font-size: 0.7692rem;
+  color: #5e6675;
+  font-size: 0.73rem;
+  line-height: 1.3;
   margin-top: 2px;
 }
 

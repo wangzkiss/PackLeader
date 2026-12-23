@@ -133,6 +133,7 @@ export interface SearchHit {
   id: string
   title: string
   group: string
+  cwd: string
   updatedAt: number
   turns: number
   snippet: string
@@ -509,6 +510,11 @@ export class ReadModel {
     const hasUser = session.events.some((e) => e.kind === 'user/message')
     const custom = (session.meta.title ?? '').trim()
     const group = (session.meta.group ?? '').trim()
+    let cwd = (session.meta.cwd ?? '').trim()
+    if (!cwd) {
+      const startEv = session.events.find((e) => e.kind === 'session/start')
+      if (startEv && startEv.kind === 'session/start' && startEv.cwd) cwd = startEv.cwd.trim()
+    }
     this.stmt(
       `INSERT INTO sessions(id, title, group_name, cwd, updated_at, turns, visible)
        VALUES(?, ?, ?, ?, ?, ?, ?)
@@ -519,7 +525,7 @@ export class ReadModel {
       session.id,
       session.title(),
       group,
-      session.meta.cwd ?? '',
+      cwd,
       session.events.length ? session.events[session.events.length - 1]!.at : 0,
       session.events.filter((e) => e.kind === 'turn/start').length,
       hasUser || custom || group ? 1 : 0,
@@ -541,17 +547,20 @@ export class ReadModel {
   }
 
   /** 整份会话的元信息（列表页用，不碰事件正文） */
-  syncMeta(items: Array<{ id: string; title: string; group: string; updatedAt: number; turns: number }>): void {
+  syncMeta(
+    items: Array<{ id: string; title: string; group: string; cwd?: string; updatedAt: number; turns: number }>,
+  ): void {
     try {
       this.db.exec('BEGIN')
       for (const it of items) {
         this.stmt(
-          `INSERT INTO sessions(id, title, group_name, updated_at, turns, visible)
-           VALUES(?, ?, ?, ?, ?, 1)
+          `INSERT INTO sessions(id, title, group_name, cwd, updated_at, turns, visible)
+           VALUES(?, ?, ?, ?, ?, ?, 1)
            ON CONFLICT(id) DO UPDATE SET
              title=excluded.title, group_name=excluded.group_name,
+             cwd=CASE WHEN excluded.cwd != '' THEN excluded.cwd ELSE sessions.cwd END,
              updated_at=excluded.updated_at, turns=excluded.turns`,
-        ).run(it.id, it.title, it.group ?? '', it.updatedAt, it.turns)
+        ).run(it.id, it.title, it.group ?? '', (it.cwd ?? '').trim(), it.updatedAt, it.turns)
       }
       this.db.exec('COMMIT')
     } catch {
@@ -800,20 +809,21 @@ export class ReadModel {
     }
     const bySession = new Map<string, SearchHit>()
     try {
-      // 1) 标题/分组匹配
+      // 1) 标题/分组/工作目录匹配
       const like = `%${q}%`
       const titleRows = this.stmt(
-        `SELECT id, title, group_name, updated_at, turns
+        `SELECT id, title, group_name, cwd, updated_at, turns
          FROM sessions
-         WHERE visible != 0 AND (title LIKE ? OR group_name LIKE ?)
+         WHERE visible != 0 AND (title LIKE ? OR group_name LIKE ? OR cwd LIKE ?)
          ORDER BY updated_at DESC LIMIT ?`,
-      ).all(like, like, limit) as Array<Record<string, unknown>>
+      ).all(like, like, like, limit) as Array<Record<string, unknown>>
       for (const r of titleRows) {
         const id = String(r.id)
         bySession.set(id, {
           id,
           title: String(r.title ?? ''),
           group: String(r.group_name ?? ''),
+          cwd: String(r.cwd ?? ''),
           updatedAt: Number(r.updated_at ?? 0),
           turns: Number(r.turns ?? 0),
           snippet: '',
@@ -826,7 +836,7 @@ export class ReadModel {
         try {
           const escaped = `"${q.replace(/"/g, '""')}"`
           turnRows = this.stmt(
-            `SELECT s.id, s.title, s.group_name, s.updated_at, s.turns,
+            `SELECT s.id, s.title, s.group_name, s.cwd, s.updated_at, s.turns,
                     f.turn, f.user_text, f.final_text
              FROM turns_fts f
              JOIN sessions s ON s.id = f.session_id
@@ -840,7 +850,7 @@ export class ReadModel {
       }
       if (!turnRows.length) {
         turnRows = this.stmt(
-          `SELECT s.id, s.title, s.group_name, s.updated_at, s.turns,
+          `SELECT s.id, s.title, s.group_name, s.cwd, s.updated_at, s.turns,
                   t.turn, t.user_text, t.final_text, t.segments_json
            FROM turns t
            JOIN sessions s ON s.id = t.session_id
@@ -871,6 +881,7 @@ export class ReadModel {
             id,
             title: String(r.title ?? ''),
             group: String(r.group_name ?? ''),
+            cwd: String(r.cwd ?? ''),
             updatedAt: Number(r.updated_at ?? 0),
             turns: Number(r.turns ?? 0),
             snippet,

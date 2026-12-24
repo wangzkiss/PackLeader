@@ -143,6 +143,7 @@ namespace PackLeader
         private bool _closing;
         private bool _revealed;
         private bool _webReady;
+        private bool _restoreOnReady;
         private string _pendingOpenFile;
         private System.Windows.Forms.Timer _revealFallback;
         private WebPluginManager _webPlugins;
@@ -164,10 +165,10 @@ namespace PackLeader
             // 启动先保持全透明，等前端把「会话列表等首屏数据渲染完」再显现（时机见 App.tsx 的 notifyWebReady）。
             // 这中间由 launcher 的 splash 遮着，所以用户不会看到空白或半成品界面，
             // 第一眼看到的就是带内容的完整窗口。
-            // --tray 模式同时隐藏任务栏图标，避免开机自启闪一下任务栏按钮。
+            // 注意：绝不能在运行期切换 ShowInTaskbar（false <-> true），否则 WinForms 会调用 RecreateHandle()
+            // 销毁并重建主窗体 HWND，导致已挂载的 WebView2 合成表面脱钩黑屏。
             Opacity = 0;
             DoubleBuffered = true;
-            if (opt.Tray) ShowInTaskbar = false;
             // 0 边距铺满窗体，消除四周 6px 深色暗条；8 方向边缘缩放通过前端透明热区 + WM_NCLBUTTONDOWN 原生处理
             Padding = new Padding(0);
 
@@ -294,6 +295,12 @@ namespace PackLeader
                     + ",\"exit_code\":" + ev.ExitCode;
                 Perf.CrashDetail("webview-process-failed", extra);
                 Log("webview ProcessFailed: " + ev.ProcessFailedKind + " / " + ev.Reason + " exit=" + ev.ExitCode);
+                // 渲染进程异常退出时自动重载，避免窗口永久黑屏
+                if (ev.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited
+                    || ev.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+                {
+                    try { BeginInvoke((Action)delegate { try { core.Reload(); } catch { } }); } catch { }
+                }
             };
             core.NavigationCompleted += delegate(object s, CoreWebView2NavigationCompletedEventArgs ev)
             {
@@ -364,12 +371,15 @@ namespace PackLeader
                 }
             }
             catch { }
-            if (!_opt.Tray)
+            if (!_opt.Tray || _restoreOnReady)
             {
-                ShowInTaskbar = true;
-                Opacity = 1;
+                _restoreOnReady = false;
+                if (!Visible) Show();
+                if (Opacity < 1) Opacity = 1;
+                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
                 Activate();
                 SetForegroundWindow(Handle);
+                RefreshWebViewSurface();
             }
             DeferredInit();
         }
@@ -632,8 +642,47 @@ namespace PackLeader
             _resTimer.Start();
         }
 
+        private void RefreshWebViewSurface()
+        {
+            if (_closing || _web == null || _web.IsDisposed) return;
+            try
+            {
+                if (!_web.Visible) _web.Visible = true;
+                _web.Bounds = ClientRectangle;
+                _web.PerformLayout();
+                _web.Invalidate(true);
+                _web.Update();
+                // 窗口从托盘 Hide() 或最小化恢复时，Edge WebView2 的 DirectComposition 合成表面偶尔停留在黑屏帧；
+                // 下一帧强制同步一次尺寸与前端布局重绘，唤醒合成器提交新帧。
+                BeginInvoke((Action)delegate
+                {
+                    if (_closing || _web == null || _web.IsDisposed) return;
+                    try
+                    {
+                        _web.Bounds = ClientRectangle;
+                        _web.PerformLayout();
+                        _web.Invalidate(true);
+                        if (_web.CoreWebView2 != null)
+                        {
+                            _web.CoreWebView2.ExecuteScriptAsync(
+                                "try{document.body&&void document.body.offsetHeight;window.dispatchEvent(new Event('resize'));}catch(e){}"
+                            );
+                        }
+                    }
+                    catch { }
+                });
+            }
+            catch { }
+        }
+
         private void Restore()
         {
+            // 冷启动前端尚未就绪时不要提前把 Opacity 置 1（否则会直接暴露未渲染完的全黑 WebView2 底色）
+            if (!_webReady)
+            {
+                _restoreOnReady = true;
+                return;
+            }
             _revealed = true;
             try
             {
@@ -645,12 +694,12 @@ namespace PackLeader
                 }
             }
             catch { }
-            ShowInTaskbar = true;
             if (Opacity < 1) Opacity = 1;
-            Show();
+            if (!Visible) Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Activate();
             SetForegroundWindow(Handle);
+            RefreshWebViewSurface();
         }
 
         // 第二个实例（launcher 的单实例互斥）会把 PackLeaderActivate 广播过来：

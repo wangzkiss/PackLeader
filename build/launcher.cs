@@ -601,12 +601,12 @@ static class Program
                 if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
                 SetForegroundWindow(h);
             }
-            // A hidden WPF window must be restored through its dispatcher, not by showing
-            // its HWND directly; doing so can leave an unpainted black surface on screen.
+            // A hidden window must be restored through its own message loop, not by showing
+            // its HWND directly; avoid duplicate HWND_BROADCAST when target handle is already known.
             if (h != IntPtr.Zero) PostMessage(h, message, IntPtr.Zero, IntPtr.Zero);
-            PostMessage(HWND_BROADCAST, message, IntPtr.Zero, IntPtr.Zero);
+            else PostMessage(HWND_BROADCAST, message, IntPtr.Zero, IntPtr.Zero);
 
-            // The first instance may still be attaching its WPF hook while startup is racing.
+            // The first instance may still be starting up while startup is racing.
             for (int i = 0; i < 15; i++)
             {
                 Thread.Sleep(100);
@@ -615,6 +615,7 @@ static class Program
                     SetForegroundWindow(h);
                     break;
                 }
+                if (h == IntPtr.Zero) h = FindWindowEx(IntPtr.Zero, IntPtr.Zero, null, WindowTitle);
                 PostMessage(h != IntPtr.Zero ? h : HWND_BROADCAST, message, IntPtr.Zero, IntPtr.Zero);
             }
         }

@@ -155,3 +155,62 @@ test('runner: wrapExternalTurnRunner 桥接首轮记忆、Shadow Git 快照与�
     await rm(dataDir, { recursive: true, force: true })
   }
 })
+
+test('runner: 外部执行器本轮已运行命令工具时，自动探测 verify 跳过重复验证', async () => {
+  const repo = await makeGitRepo()
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-fusion-skip-verify-'))
+  try {
+    // 放一个会被 detectVerifier 命中的 package.json
+    await writeFile(join(repo, 'package.json'), JSON.stringify({ name: 'demo', scripts: { test: 'node -e "process.exit(0)"' } }), 'utf8')
+    await git(repo, ['add', 'package.json'])
+    await git(repo, ['commit', '-m', 'add pkg'])
+
+    const session = await Session.create(dataDir, { cwd: repo, model: 'mock', baseURL: 'agy://local', mode: 'guarded', version: '0.1.7' })
+    const ckpt = new Checkpoints(join(dataDir, 'ckpt'))
+    let verifyStarted = 0
+
+    const fakeRaw: ExternalTurnRunner = {
+      style: 'agy-cli',
+      async runTurn(ctx, userText) {
+        const turn = ctx.session.nextTurn()
+        await ctx.session.append({ kind: 'turn/start', turn })
+        await ctx.session.append({ kind: 'user/message', text: userText })
+        await writeFile(join(ctx.cwd, 'a.txt'), 'updated-and-tested\n', 'utf8')
+        await ctx.session.append({
+          kind: 'tool/call',
+          turn,
+          step: 1,
+          call: { id: 'c1', name: 'run_command', args: { CommandLine: 'npm test' }, rawArguments: '{}' },
+        })
+        await ctx.session.append({ kind: 'assistant/message', text: 'done' })
+        await ctx.session.append({ kind: 'turn/end', turn, reason: 'done' })
+        return { text: 'done', steps: 1, toolCalls: 1, reason: 'done' }
+      },
+    }
+
+    const wrapped = wrapExternalTurnRunner(fakeRaw)
+    await wrapped.runTurn(
+      {
+        dataDir,
+        cwd: repo,
+        session,
+        audit: {} as never,
+        checkpoints: ckpt,
+        mode: 'guarded',
+        model: 'mock',
+        baseURL: 'agy://local',
+        apiKey: '',
+        verify: undefined,
+        renderer: {
+          onVerifyStart: () => { verifyStarted++ },
+        },
+      },
+      '修改并自测',
+    )
+
+    assert.equal(verifyStarted, 0, '外部执行器轮内已跑过 run_command 时不应重复触发外层 autoVerify')
+  } finally {
+    await rm(repo, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})

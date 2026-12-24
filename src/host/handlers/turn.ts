@@ -406,6 +406,9 @@ export function createTurnController(ctx: TurnControllerCtx): TurnController {
         emit({ type: 'verify-start', label, round })
       },
       onVerifyEnd: (r, round) => {
+        if (r.ms && r.ms > 0) {
+          perf.span('verify', r.ms, { label: r.label, ok: r.ok, round })
+        }
         const out = r.output.slice(0, 3000)
         if (run.liveTurn) {
           const patchVerify = (list: LiveTurnSnapshot['verifies']): boolean => {

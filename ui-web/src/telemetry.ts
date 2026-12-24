@@ -36,6 +36,10 @@ export function initUiTelemetry(): void {
     (ev: Event) => {
       const now = Date.now()
       if (ev instanceof ErrorEvent) {
+        // Chromium / WebView2 布局变化时的良性提示，不应作为 JS 运行时异常刷盘
+        if (/^ResizeObserver loop (completed with undelivered notifications|limit exceeded)/i.test(ev.message || '')) {
+          return
+        }
         const sig = `${ev.message}|${ev.filename}|${ev.lineno}`
         if (sig === lastErrSig && now - lastErrAt < 2000) return
         lastErrSig = sig

@@ -94,6 +94,7 @@ export function wrapExternalTurnRunner(raw: ExternalTurnRunner): ExternalTurnRun
               .catch(() => null)
           : null
 
+      const beforeEventCount = ctx.session.events.length
       const result = await raw.runTurn(ctx, effectivePrompt, files)
 
       // 3) 收口 Shadow Git 快照并检测改动文件
@@ -103,12 +104,19 @@ export function wrapExternalTurnRunner(raw: ExternalTurnRunner): ExternalTurnRun
         changedFiles = fin.changedFiles
       }
 
-      // 4) 若外部执行器正常收尾且确实改动了工作区文件，按配置执行统一验证闭环
+      // 4) 若外部执行器正常收尾且确实改动了工作区文件，按配置执行统一验证闭环；
+      //    注意：仅自动探测（ctx.verify === undefined）时，若外部执行器本轮已主动执行过命令/测试，则跳过外层重复全量验证，避免每轮白耗 20~30s
+      const SHELL_TOOL_RE = /^(run_command|shell|bash|exec_command|terminal|powershell|cmd)$/i
+      const ranShellInTurn = ctx.session.events
+        .slice(beforeEventCount)
+        .some((ev) => ev.kind === 'tool/call' && SHELL_TOOL_RE.test(ev.call.name))
+
       if (
         result.reason === 'done' &&
         !ctx.signal?.aborted &&
         changedFiles.length > 0 &&
-        ctx.verify !== null
+        ctx.verify !== null &&
+        (ctx.verify !== undefined || !ranShellInTurn)
       ) {
         const verifier = ctx.verify
           ? { label: ctx.verify.label, reason: 'explicit' }

@@ -196,7 +196,7 @@ async function main(): Promise<void> {
   let tools!: ReturnType<typeof createDefaultTools>
 
   // ---------- 性能采样：event loop lag 与资源占用 ----------
-  const lagState = { busy: false }
+  const lagState = { busy: false, lastCmd: '' }
   let lagPrev = Date.now()
   const lagTimer = setInterval(() => {
     const now = Date.now()
@@ -206,7 +206,13 @@ async function main(): Promise<void> {
       perf.point('suspend', { gap_ms: Math.round(lag) })
       return
     }
-    if (lag >= 100) perf.point('loop-lag', { lag_ms: Math.round(lag), busy: lagState.busy })
+    if (lag >= 100) {
+      perf.point('loop-lag', {
+        lag_ms: Math.round(lag),
+        busy: lagState.busy,
+        ...(lagState.lastCmd ? { cmd: lagState.lastCmd } : {}),
+      })
+    }
   }, 100)
   lagTimer.unref?.()
 
@@ -809,10 +815,12 @@ async function main(): Promise<void> {
   }
 
   let opChain: Promise<void> = Promise.resolve()
-  const runSafely = (cmd: Record<string, unknown>): Promise<void> =>
-    handleCommand(cmd).catch((e) => {
+  const runSafely = (cmd: Record<string, unknown>): Promise<void> => {
+    lagState.lastCmd = String(cmd.cmd ?? '')
+    return handleCommand(cmd).catch((e) => {
       send({ type: 'error', message: `命令 ${String(cmd.cmd ?? '')} 执行失败：${(e as Error).message}` })
     })
+  }
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
   for await (const raw of rl) {

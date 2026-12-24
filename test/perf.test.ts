@@ -328,7 +328,7 @@ test('perf & perfreport: 支持 logs/perf/desk-*.jsonl 子目录读取与清理�
   assert.equal(await exists(join(perfSub, `desk-${today}.jsonl`)), true, '当天的 desk 日志不能删')
 })
 
-test('perf: shouldEmitResSample 空闲心跳降频到 5 分钟、忙碌静默降频到 15s，波动或切换立即放行', () => {
+test('perf: shouldEmitResSample 空闲心跳降频到 5 分钟、忙碌静默降频到 60s，波动或切换立即放行', () => {
   const st: ResThrottleState = { lastWriteAt: 0, lastRss: -1, lastBusy: null }
   // 首次采样必写
   assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 70, busy: false }, 10_000), true)
@@ -346,16 +346,16 @@ test('perf: shouldEmitResSample 空闲心跳降频到 5 分钟、忙碌静默降
   assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: false }, 350_000), true)
   // 进入忙碌状态：立即写
   assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: true }, 355_000), true)
-  // 忙碌中 CPU=0 且内存无变化，5s 后跳过（降频到 15s）
-  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: true }, 360_000), false)
-  // 忙碌静默满 15s：写一条
-  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: true }, 370_000), true)
+  // 忙碌中 CPU=0 且内存无变化，15s 后跳过（降频到 60s）
+  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: true }, 370_000), false)
+  // 忙碌静默满 60s：写一条
+  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: true }, 415_000), true)
   // 忙碌中 CPU 偏高：立即写
-  assert.equal(shouldEmitResSample(st, { cpu: 0.6, rssMb: 76, busy: true }, 375_000), true)
+  assert.equal(shouldEmitResSample(st, { cpu: 0.6, rssMb: 76, busy: true }, 420_000), true)
   // 从忙碌切回空闲：立即写一次状态切换
-  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: false }, 380_000), true)
+  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: false }, 425_000), true)
   // 之后继续空闲无变化：跳过
-  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: false }, 385_000), false)
+  assert.equal(shouldEmitResSample(st, { cpu: 0, rssMb: 76, busy: false }, 430_000), false)
 })
 
 test('perf: PerfLog 跨零点自动切换日期文件，两条记录各自落入对应日期', async () => {

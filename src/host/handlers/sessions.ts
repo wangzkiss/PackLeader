@@ -2,8 +2,7 @@
  * Host 会话管理、历史回放、压缩、撤销、工作目录切换、用量查询与文件上下文辅助处理器。
  */
 
-import { appendFileSync, mkdirSync } from 'node:fs'
-import { mkdir, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type { Audit } from '../../core/audit.ts'
 import type { Checkpoints, Manifest } from '../../core/checkpoint.ts'
@@ -352,22 +351,33 @@ export async function handleSessionCommand(
       return true
     }
     case 'ui-log': {
-      try {
-        const d = new Date()
-        const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`
-        const rec = {
-          v: 1,
-          src: 'ui',
-          ts: Date.now(),
+      const now = Date.now()
+      const d = new Date(now)
+      const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`
+      const t0Env = Number(process.env.PL_PERF_T0)
+      const mono = Number.isFinite(t0Env) && t0Env > 0 ? Math.max(0, now - t0Env) : undefined
+      const runId = process.env.PL_PERF_RUN?.trim() || undefined
+      const extra = cmd.data && typeof cmd.data === 'object' && !Array.isArray(cmd.data)
+        ? (cmd.data as Record<string, unknown>)
+        : {}
+      const rec = {
+        v: 1,
+        src: 'ui',
+        ...(runId ? { run: runId } : {}),
+        ts: now,
+        ...(mono !== undefined ? { mono } : {}),
+        payload: {
+          t: 'ui-log',
           level: String(cmd.level ?? 'warn'),
           name: String(cmd.name ?? 'ui-event'),
-          data: cmd.data ?? {},
-        }
-        mkdirSync(logsRoot, { recursive: true })
-        appendFileSync(join(logsRoot, `ui-${ymd}.jsonl`), `${JSON.stringify(rec)}\n`, 'utf8')
-      } catch {
-        /* ignore */
+          ts: now,
+          ...extra,
+        },
       }
+      // 异步落盘，避免同步 FS 阻塞 host 事件循环
+      void mkdir(logsRoot, { recursive: true })
+        .then(() => appendFile(join(logsRoot, `ui-${ymd}.jsonl`), `${JSON.stringify(rec)}\n`, 'utf8'))
+        .catch(() => {})
       return true
     }
     case 'compact': {

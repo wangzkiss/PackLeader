@@ -44,8 +44,8 @@ export const TOOL_LOG_KEEP_DAYS = 30
 export const TOOL_LOG_MAX_BYTES = 50 * 1024 * 1024
 /** 空闲且无显著变化时的资源心跳间隔（毫秒，默认 5 分钟） */
 export const IDLE_RES_INTERVAL_MS = 300_000
-/** 忙碌但处于等 I/O 静默期（CPU<0.5 且内存波动 <5MB）的心跳间隔（毫秒，默认 15 秒） */
-export const BUSY_QUIET_RES_INTERVAL_MS = 15_000
+/** 忙碌但处于等 I/O 静默期（CPU<0.5 且内存波动 <5MB）的心跳间隔（毫秒，默认 60 秒） */
+export const BUSY_QUIET_RES_INTERVAL_MS = 60_000
 
 export interface ResThrottleState {
   lastWriteAt: number

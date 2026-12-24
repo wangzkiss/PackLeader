@@ -172,7 +172,7 @@ export class AgyAcpClient {
   private requestHandler?: (method: string, params: Record<string, unknown>) => Promise<unknown>
   private eventChain = Promise.resolve()
   private idleTimer: ReturnType<typeof setTimeout> | null = null
-  private idlePaused = false
+  private idlePauseCount = 0
   private readonly idleMs: number
   private onIdleTimeout?: () => void
   private readonly onActivity?: () => void
@@ -257,16 +257,16 @@ export class AgyAcpClient {
     this.onIdleTimeout = handler
   }
 
-  /** 暂停空闲超时（例如等待用户点击审批弹窗期间） */
+  /** 暂停空闲超时（支持引用计数：等待用户审批或外部长耗时工具执行期间互不覆盖） */
   pauseIdleTimer(): void {
-    this.idlePaused = true
+    this.idlePauseCount++
     this.clearIdleTimer()
   }
 
   /** 恢复空闲超时 */
   resumeIdleTimer(): void {
-    this.idlePaused = false
-    this.bumpIdleTimer()
+    if (this.idlePauseCount > 0) this.idlePauseCount--
+    if (this.idlePauseCount === 0) this.bumpIdleTimer()
   }
 
   private clearIdleTimer(): void {
@@ -277,7 +277,7 @@ export class AgyAcpClient {
   }
 
   private bumpIdleTimer(): void {
-    if (this.idleMs <= 0 || this.idlePaused || this.closed) return
+    if (this.idleMs <= 0 || this.idlePauseCount > 0 || this.closed) return
     this.clearIdleTimer()
     this.idleTimer = setTimeout(() => {
       this.onIdleTimeout?.()
@@ -666,7 +666,9 @@ export async function runAgyAcpTurn(
   const activeTools = new Map<string, { call: ToolCall; startedAt: number; step: number }>()
   const sessionAllowedTools = new Set<string>()
 
-  const idleMs = idleSecs && Number.isFinite(idleSecs) && idleSecs > 0 ? Math.round(idleSecs * 1000) : 0
+  const rawIdleMs = idleSecs && Number.isFinite(idleSecs) && idleSecs > 0 ? Math.round(idleSecs * 1000) : 0
+  // ACP 深度思考或内部子代理阶段可能较长时间无流式分片；常规配置下保底 300s，同时保留测试场景下的短超时控制
+  const idleMs = rawIdleMs >= 60_000 ? Math.max(rawIdleMs, 300_000) : rawIdleMs
   const reqTimeoutMs = requestSecs && Number.isFinite(requestSecs) && requestSecs > 0 ? Math.round(requestSecs * 1000) : undefined
 
   const client = new AgyAcpClient({
@@ -762,6 +764,7 @@ export async function runAgyAcpTurn(
       const status = String(update.status ?? '')
 
       if (!activeTools.has(callId)) {
+        const wasEmpty = activeTools.size === 0
         totalCalls++
         const call: ToolCall = {
           id: callId,
@@ -770,6 +773,8 @@ export async function runAgyAcpTurn(
           rawArguments: JSON.stringify(rawArgs),
         }
         activeTools.set(callId, { call, startedAt: Date.now(), step: currentStep })
+        // 外部工具正在执行期间暂停空闲超时，避免长命令（如全量单测/构建）触发误杀
+        if (wasEmpty) client.pauseIdleTimer()
         await session.append({ kind: 'tool/call', turn, step: currentStep, call })
         renderer?.onToolStart?.(call)
       }
@@ -778,6 +783,7 @@ export async function runAgyAcpTurn(
         const entry = activeTools.get(callId)
         if (entry) {
           activeTools.delete(callId)
+          if (activeTools.size === 0) client.resumeIdleTimer()
           const ok = status === 'completed'
           const outText = extractAcpToolOutput(update, ok)
           const ms = Math.max(0, Date.now() - entry.startedAt)

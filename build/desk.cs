@@ -333,7 +333,8 @@ namespace PackLeader
 
             // 托盘/采样/父进程看护都不影响首帧：非 tray 模式等窗口显出来再做（见 RevealWindow），
             // 免得 NotifyIcon 建图标这类几十毫秒的活挡住 web-ready 消息处理。
-            if (_opt.Tray)
+            // 若是通过双击 .md 启动，主界面同样隐藏在后台托盘，仅弹出独立 .md 预览窗口。
+            if (StartHiddenInTray())
             {
                 Hide();
                 DeferredInit();
@@ -346,6 +347,18 @@ namespace PackLeader
                 _revealFallback.Tick += delegate { RevealWindow(); };
                 _revealFallback.Start();
             }
+        }
+
+        private static bool IsMarkdownFile(string p)
+        {
+            if (string.IsNullOrEmpty(p)) return false;
+            return p.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
+                || p.EndsWith(".markdown", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private bool StartHiddenInTray()
+        {
+            return _opt.Tray || IsMarkdownFile(_opt.OpenFile);
         }
 
         private bool _deferredDone;
@@ -374,7 +387,7 @@ namespace PackLeader
                 }
             }
             catch { }
-            if (!_opt.Tray || _restoreOnReady)
+            if (!StartHiddenInTray() || _restoreOnReady)
             {
                 _restoreOnReady = false;
                 if (!Visible) Show();
@@ -645,24 +658,49 @@ namespace PackLeader
             _resTimer.Start();
         }
 
+        private FormWindowState _lastWindowState = FormWindowState.Normal;
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (_lastWindowState == FormWindowState.Minimized && WindowState != FormWindowState.Minimized)
+            {
+                RefreshWebViewSurface();
+            }
+            _lastWindowState = WindowState;
+        }
+
         private void RefreshWebViewSurface()
         {
             if (_closing || _web == null || _web.IsDisposed) return;
             try
             {
-                if (!_web.Visible) _web.Visible = true;
-                _web.Bounds = ClientRectangle;
+                // WinForms + Edge WebView2 从 Hide() 或最小化恢复时，若 Visible 一直为 true 且 Bounds 未变，
+                // CoreWebView2Controller 不会重新绑定 DirectComposition Surface，导致整窗黑屏。
+                // 必须真实触发一次 Visible(false -> true) 与 1px Bounds 变化强制重建合成帧。
+                Rectangle r = ClientRectangle;
+                _web.Visible = false;
+                if (r.Width > 2 && r.Height > 2)
+                {
+                    _web.Bounds = new Rectangle(r.X, r.Y, r.Width - 1, r.Height);
+                }
+                _web.Visible = true;
+                _web.Bounds = r;
                 _web.PerformLayout();
                 _web.Invalidate(true);
                 _web.Update();
-                // 窗口从托盘 Hide() 或最小化恢复时，Edge WebView2 的 DirectComposition 合成表面偶尔停留在黑屏帧；
-                // 下一帧强制同步一次尺寸与前端布局重绘，唤醒合成器提交新帧。
+
                 BeginInvoke((Action)delegate
                 {
-                    if (_closing || _web == null || _web.IsDisposed) return;
+                    if (_closing || _web == null || _web.IsDisposed || !Visible) return;
                     try
                     {
-                        _web.Bounds = ClientRectangle;
+                        Rectangle r2 = ClientRectangle;
+                        if (r2.Width > 2 && r2.Height > 2)
+                        {
+                            _web.Bounds = new Rectangle(r2.X, r2.Y, r2.Width - 1, r2.Height);
+                            _web.Bounds = r2;
+                        }
                         _web.PerformLayout();
                         _web.Invalidate(true);
                         if (_web.CoreWebView2 != null)
@@ -718,8 +756,12 @@ namespace PackLeader
             base.WndProc(ref m);
             if (m.Msg == (int)ActivateMsg)
             {
-                Restore();
-                ConsumePendingOpenFile();
+                string opened = ConsumePendingOpenFile();
+                // 双击外部 .md 文件时仅弹出独立预览窗口，主界面保持后台隐藏/原状态不强行拉出
+                if (!IsMarkdownFile(opened))
+                {
+                    Restore();
+                }
             }
             if (m.Msg == WM_NCHITTEST && m.Result == (IntPtr)HTCLIENT)
             {
@@ -1254,8 +1296,9 @@ namespace PackLeader
         [DllImport("shell32.dll")]
         private static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 
-        private void ConsumePendingOpenFile()
+        private string ConsumePendingOpenFile()
         {
+            string opened = null;
             try
             {
                 string p = Path.Combine(
@@ -1270,11 +1313,13 @@ namespace PackLeader
                     if (!string.IsNullOrEmpty(target) && File.Exists(target))
                     {
                         _pendingOpenFile = target;
+                        opened = target;
                     }
                 }
             }
             catch { }
             FlushPendingOpenFile();
+            return opened;
         }
 
         private void FlushPendingOpenFile()

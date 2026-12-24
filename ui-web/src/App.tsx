@@ -146,9 +146,13 @@ export default function App() {
   const [viewerSaveError, setViewerSaveError] = useState('')
   const [viewerSavedAt, setViewerSavedAt] = useState(0)
   const [viewerHighlight, setViewerHighlight] = useState<{ start: number; end: number } | null>(null)
+  const viewerHighlightRef = useRef(viewerHighlight)
+  viewerHighlightRef.current = viewerHighlight
   const [detachedViewerOpen, setDetachedViewerOpen] = useState(false)
   const detachedViewerOpenRef = useRef(false)
   detachedViewerOpenRef.current = detachedViewerOpen
+  const cwdRef = useRef(state.cwd)
+  cwdRef.current = state.cwd
   const [treeCache, setTreeCache] = useState<Record<string, FsTreeEntry[]>>({})
   const [fsDrives, setFsDrives] = useState<string[]>([])
   const [fsShortcuts, setFsShortcuts] = useState<Array<{ label: string; path: string }>>([])
@@ -211,7 +215,7 @@ export default function App() {
                 note: typeof rawDiff.note === 'string' ? rawDiff.note : undefined,
               }
             : undefined
-        setViewerFile({
+        const nextFile: ViewedFile = {
           path: String(e.path ?? ''),
           relPath: String(e.relPath ?? e.path ?? ''),
           name: String(e.name ?? ''),
@@ -222,7 +226,16 @@ export default function App() {
           binary: Boolean(e.binary),
           error: typeof e.error === 'string' && e.error ? e.error : undefined,
           diff,
-        })
+        }
+        setViewerFile(nextFile)
+        // 独立窗口冷启动时可能晚于 fs-read 到达，这里把完整文件对象再推一次给壳（壳会缓存到 viewer-ready 后下发）
+        if (detachedViewerOpenRef.current && hasWebView()) {
+          openDetachedViewer({
+            cwd: cwdRef.current,
+            file: nextFile,
+            highlight: viewerHighlightRef.current,
+          })
+        }
         return
       }
       if (e.type === 'fs-write') {
@@ -1071,7 +1084,11 @@ export default function App() {
 
   const openViewerFile = useCallback((path: string, line?: number, endLine?: number) => {
     const hl = line && line > 0 ? { start: line, end: Math.max(line, endLine ?? line) } : null
-    if (detachedViewerOpenRef.current) {
+    const isMdPath = /\.(?:md|markdown)$/i.test(path.trim())
+    const useDetached = hasWebView() && (detachedViewerOpenRef.current || isMdPath)
+    if (useDetached) {
+      detachedViewerOpenRef.current = true
+      setDetachedViewerOpen(true)
       openDetachedViewer({ cwd: state.cwd, file: null, highlight: hl })
     } else {
       setViewerOpen(true)

@@ -54,6 +54,10 @@ static class Program
         // 双击两次桌面图标不能变成两个程序：第二个只负责把已有窗口叫出来，然后自己退出。
         // 为什么互斥锁捏在启动器手里（而不是界面里）：界面是 powershell 子进程，启动器本来
         // 就要等它，锁放在这一层「一个 exe = 一个实例」最直观；--cli 不参与（命令行可以开多个）。
+        bool isMdOpen = !string.IsNullOrEmpty(openFile)
+            && (openFile.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
+                || openFile.EndsWith(".markdown", StringComparison.OrdinalIgnoreCase));
+
         Mutex single = null;
         if (!cli && !HasFlag(args, "--allow-multi"))
         {
@@ -62,7 +66,7 @@ static class Program
             if (!created)
             {
                 if (!string.IsNullOrEmpty(openFile)) WritePendingOpenFile(openFile);
-                ActivateRunningInstance();
+                ActivateRunningInstance(isMdOpen);
                 return 0;
             }
             // 退出时不能留一串「幽灵实例」：进程被强杀时锁要靠这个释放
@@ -70,7 +74,7 @@ static class Program
         }
 
         bool tray = HasFlag(args, "--tray");
-        if (!cli && !tray) ShowSplash();
+        if (!cli && !tray && !isMdOpen) ShowSplash();
         PerfWrite("span", "splash", PerfClock.Elapsed.TotalMilliseconds, null);
         double mark = PerfClock.Elapsed.TotalMilliseconds;
         string node = FindNode(appDir);
@@ -133,7 +137,7 @@ static class Program
             dpsi.EnvironmentVariables["PL_NODE"] = node;
             dpsi.EnvironmentVariables["PL_GUI_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString();
 
-            if (!tray) WatchForWindow();
+            if (!tray && !isMdOpen) WatchForWindow();
             mark = PerfClock.Elapsed.TotalMilliseconds;
             using (Process dp = Process.Start(dpsi))
             {
@@ -589,13 +593,20 @@ static class Program
     /// 找到就还原+置前；找不到（比如它正收在托盘里、窗口 Hidden）就退回广播
     /// 一个自定义消息，界面那边在 Loaded 时挂了钩子，会自己 Show 出来。
     /// </summary>
-    static void ActivateRunningInstance()
+    static void ActivateRunningInstance(bool silentForMd)
     {
         try
         {
             IntPtr h = FindByClassPrefix(WPF_CLASS_PREFIX);
             if (h == IntPtr.Zero) h = FindWindowEx(IntPtr.Zero, IntPtr.Zero, null, WindowTitle);
             uint message = RegisterWindowMessage(ActivateMessage);
+            if (silentForMd)
+            {
+                // 打开 .md 文件时只需通知已有实例弹出独立预览窗口，不把主窗口从托盘/最小化状态拉出来
+                if (h != IntPtr.Zero) PostMessage(h, message, IntPtr.Zero, IntPtr.Zero);
+                else PostMessage(HWND_BROADCAST, message, IntPtr.Zero, IntPtr.Zero);
+                return;
+            }
             if (h != IntPtr.Zero && IsWindowVisible(h))
             {
                 if (IsIconic(h)) ShowWindow(h, SW_RESTORE);

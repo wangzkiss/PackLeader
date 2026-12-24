@@ -74,7 +74,7 @@ function parseUnifiedDiff(diffText: string): ParsedDiffRow[] {
   return rows
 }
 
-function fileBadge(ext: string): { label: string; color: string } {
+function fileBadge(ext: string): { label: string; color: string } | null {
   const e = ext.toLowerCase().replace(/^\./, '')
   if (e === 'tsx' || e === 'jsx') return { label: '⚛', color: '#38bdf8' }
   if (e === 'ts' || e === 'mts') return { label: 'TS', color: '#3b82f6' }
@@ -87,8 +87,21 @@ function fileBadge(ext: string): { label: string; color: string } {
   if (e === 'ps1' || e === 'sh') return { label: '>_', color: '#4ade80' }
   if (e === 'html' || e === 'xml' || e === 'svg') return { label: '<>', color: '#fb923c' }
   if (e === 'sql') return { label: 'DB', color: '#f472b6' }
-  return { label: '📄', color: '#94a3b8' }
+  if (e === 'txt' || e === 'log') return { label: 'TXT', color: '#94a3b8' }
+  return null
 }
+
+const GenericFileIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
+    <path
+      d="M4 2.2h5.2L12.5 5.5v8.3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1Z"
+      stroke="currentColor"
+      strokeWidth="1.25"
+      strokeLinejoin="round"
+    />
+    <path d="M9 2.3V5.6h3.3" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
+  </svg>
+)
 
 function isMarkdownExt(ext: string): boolean {
   const e = ext.toLowerCase()
@@ -216,7 +229,7 @@ export function FileViewerPane({
   onRefresh: () => void
   onClose: () => void
 }) {
-  const [treeOpen, setTreeOpen] = useState(!file)
+  const [treeOpen, setTreeOpen] = useState(false)
   const [browseDir, setBrowseDir] = useState<string>(() => cwd || DRIVES_ROOT)
   const [navHist, setNavHist] = useState<string[]>(() => [cwd || DRIVES_ROOT])
   const [navIdx, setNavIdx] = useState(0)
@@ -234,6 +247,7 @@ export function FileViewerPane({
   const [copied, setCopied] = useState(false)
   const [justSaved, setJustSaved] = useState(false)
   const codeBodyRef = useRef<HTMLDivElement>(null)
+  const editorRef = useRef<HTMLTextAreaElement>(null)
   const prevCwdRef = useRef(cwd)
   const pathInputRef = useRef<HTMLInputElement>(null)
 
@@ -350,15 +364,42 @@ export function FileViewerPane({
     }
   }, [browseDir, treeOpen, treeCache, onRequestDir])
 
-  // 滚动到高亮行
+  // 滚动定位：源码带高亮行时滚到高亮行；否则预览 / 编辑 / 源码默认定位到内容最后的位置
   useEffect(() => {
-    if (!highlightRange?.start || !codeBodyRef.current) return
-    if (effectiveMode !== 'source') return
-    const row = codeBodyRef.current.querySelector(`[data-line="${highlightRange.start}"]`) as HTMLElement | null
-    if (row) {
-      row.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    if (!file || file.binary || file.error) return
+    if (effectiveMode === 'diff') return
+    if (effectiveMode === 'source' && highlightRange?.start && codeBodyRef.current) {
+      const row = codeBodyRef.current.querySelector(`[data-line="${highlightRange.start}"]`) as HTMLElement | null
+      if (row) {
+        row.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        return
+      }
     }
-  }, [file?.path, highlightRange?.start, highlightRange?.end, effectiveMode])
+    let raf1 = 0
+    let raf2 = 0
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        if (effectiveMode === 'edit') {
+          const ed = editorRef.current
+          if (ed) {
+            ed.scrollTop = ed.scrollHeight
+            const end = ed.value.length
+            try {
+              ed.setSelectionRange(end, end)
+            } catch {
+              /* ignore */
+            }
+          }
+        } else if (codeBodyRef.current) {
+          codeBodyRef.current.scrollTop = codeBodyRef.current.scrollHeight
+        }
+      })
+    })
+    return () => {
+      if (raf1) cancelAnimationFrame(raf1)
+      if (raf2) cancelAnimationFrame(raf2)
+    }
+  }, [file?.path, file?.mtimeMs, file?.binary, file?.error, highlightRange?.start, highlightRange?.end, effectiveMode])
 
   const displayContent = dirty ? draft : (file?.content ?? '')
 
@@ -422,21 +463,30 @@ export function FileViewerPane({
   }, [treeCache, browseDir, showHidden, q, sortBy, sortAsc])
 
   const badge = file ? fileBadge(file.ext) : null
+  const hasFileView = Boolean(file || loading)
+  const showTree = (!hasFileView && !detached) || treeOpen
+  const fullTree = !hasFileView && !detached
 
   return (
     <aside className="fv-pane" aria-label="代码与文档查看器">
       <div className="fv-head">
-        <div className="fv-crumbs" title={file?.path || cwd}>
+        <div className="fv-crumbs" title={file?.path || browseDir || cwd}>
           {file ? (
             breadcrumbs.map((seg, i) => {
               const isLast = i === breadcrumbs.length - 1
               return (
                 <span className="fv-crumb-seg" key={`${seg}-${i}`}>
                   {i > 0 && <span className="fv-crumb-sep">›</span>}
-                  {isLast && badge && (
-                    <span className="fv-crumb-ico" style={{ color: badge.color }}>
-                      {badge.label}
-                    </span>
+                  {isLast && (
+                    badge ? (
+                      <span className="fv-crumb-ico" style={{ color: badge.color }}>
+                        {badge.label}
+                      </span>
+                    ) : (
+                      <span className="fv-crumb-ico fv-generic-ico">
+                        <GenericFileIcon />
+                      </span>
+                    )
                   )}
                   <span className={isLast ? 'fv-crumb-file' : 'fv-crumb-dir'}>{seg}</span>
                   {isLast && dirty && <span className="fv-dirty-dot" title="有未保存的修改" />}
@@ -444,12 +494,22 @@ export function FileViewerPane({
               )
             })
           ) : (
-            <span className="fv-crumb-dir">{cwd || '工作区文件查看器'}</span>
+            <span className="fv-head-title">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+                <path
+                  d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.2 1.2h5.4A1.2 1.2 0 0 1 14 5.4v6.4A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8V4.2Z"
+                  stroke="currentColor"
+                  strokeWidth="1.3"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span>文件浏览</span>
+            </span>
           )}
         </div>
 
         <div className="fv-acts">
-          {(isMd || canEdit) && (
+          {hasFileView && (isMd || canEdit) && (
             <div className="fv-md-toggle" role="tablist" aria-label="文件视图切换">
               {isMd && (
                 <button
@@ -478,85 +538,89 @@ export function FileViewerPane({
               )}
             </div>
           )}
-          <div className="fv-font-ctrl" aria-label="调整查看与编辑字号">
-            <button
-              type="button"
-              className="fv-font-btn"
-              title="缩小字号"
-              disabled={fontSize <= FV_FONT_MIN}
-              onClick={() => changeFontSize(fontSize - 1)}
-            >
-              A-
-            </button>
-            <button
-              type="button"
-              className="fv-font-val"
-              title={`当前 ${fontSize}px（点击恢复默认 ${FV_FONT_DEFAULT}px）`}
-              onClick={() => changeFontSize(FV_FONT_DEFAULT)}
-            >
-              {fontSize}
-            </button>
-            <button
-              type="button"
-              className="fv-font-btn"
-              title="放大字号"
-              disabled={fontSize >= FV_FONT_MAX}
-              onClick={() => changeFontSize(fontSize + 1)}
-            >
-              A+
-            </button>
-          </div>
-          <button
-            type="button"
-            className="fv-icon-btn"
-            title={copied ? '已复制全文' : '复制文件内容'}
-            disabled={!file || !displayContent}
-            onClick={copyContent}
-          >
-            {copied ? (
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                <path d="M3.2 8.4 6.5 11.6 12.8 4.6" stroke="#22c55e" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            ) : (
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                <rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.4" stroke="currentColor" strokeWidth="1.3" />
-                <path d="M10.8 5.2V3.6A1.1 1.1 0 0 0 9.7 2.5H3.6A1.1 1.1 0 0 0 2.5 3.6v6.1a1.1 1.1 0 0 0 1.1 1.1h1.6" stroke="currentColor" strokeWidth="1.3" />
-              </svg>
-            )}
-          </button>
-          <button
-            type="button"
-            className="fv-icon-btn"
-            title="刷新文件与目录"
-            onClick={() => {
-              if (cwd) onRequestDir(cwd)
-              if (file) onRefresh()
-            }}
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-              <path
-                d="M13.5 8a5.5 5.5 0 1 1-1.48-3.75M13.5 2.5v2.75h-2.75"
-                stroke="currentColor"
-                strokeWidth="1.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className={`fv-icon-btn${treeOpen ? ' active' : ''}`}
-            title={treeOpen ? '收起文件目录' : '展开文件目录'}
-            onClick={() => {
-              const next = !treeOpen
-              setTreeOpen(next)
-              if (next && cwd && !treeCache[cwd]) onRequestDir(cwd)
-            }}
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-              <path d="M2.5 4h11M2.5 8h7.5M2.5 12h9.5" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
-            </svg>
-          </button>
+          {hasFileView && (
+            <>
+              <div className="fv-font-ctrl" aria-label="调整查看与编辑字号">
+                <button
+                  type="button"
+                  className="fv-font-btn"
+                  title="缩小字号"
+                  disabled={fontSize <= FV_FONT_MIN}
+                  onClick={() => changeFontSize(fontSize - 1)}
+                >
+                  A-
+                </button>
+                <button
+                  type="button"
+                  className="fv-font-val"
+                  title={`当前 ${fontSize}px（点击恢复默认 ${FV_FONT_DEFAULT}px）`}
+                  onClick={() => changeFontSize(FV_FONT_DEFAULT)}
+                >
+                  {fontSize}
+                </button>
+                <button
+                  type="button"
+                  className="fv-font-btn"
+                  title="放大字号"
+                  disabled={fontSize >= FV_FONT_MAX}
+                  onClick={() => changeFontSize(fontSize + 1)}
+                >
+                  A+
+                </button>
+              </div>
+              <button
+                type="button"
+                className="fv-icon-btn"
+                title={copied ? '已复制全文' : '复制文件内容'}
+                disabled={!file || !displayContent}
+                onClick={copyContent}
+              >
+                {copied ? (
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                    <path d="M3.2 8.4 6.5 11.6 12.8 4.6" stroke="#22c55e" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                ) : (
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                    <rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.4" stroke="currentColor" strokeWidth="1.3" />
+                    <path d="M10.8 5.2V3.6A1.1 1.1 0 0 0 9.7 2.5H3.6A1.1 1.1 0 0 0 2.5 3.6v6.1a1.1 1.1 0 0 0 1.1 1.1h1.6" stroke="currentColor" strokeWidth="1.3" />
+                  </svg>
+                )}
+              </button>
+              <button
+                type="button"
+                className="fv-icon-btn"
+                title="刷新当前文件"
+                onClick={() => {
+                  if (browseDir) onRequestDir(browseDir)
+                  if (file) onRefresh()
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                  <path
+                    d="M13.5 8a5.5 5.5 0 1 1-1.48-3.75M13.5 2.5v2.75h-2.75"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className={`fv-icon-btn${treeOpen ? ' active' : ''}`}
+                title={treeOpen ? '收起文件目录' : '展开文件目录'}
+                onClick={() => {
+                  const next = !treeOpen
+                  setTreeOpen(next)
+                  if (next && browseDir && !treeCache[browseDir]) onRequestDir(browseDir)
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                  <path d="M2.5 4h11M2.5 8h7.5M2.5 12h9.5" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+                </svg>
+              </button>
+            </>
+          )}
           {!detached && onDetach && (
             <button
               type="button"
@@ -679,8 +743,8 @@ export function FileViewerPane({
       )}
 
       <div className="fv-main">
-        {treeOpen && (
-          <div className="fv-tree">
+        {showTree && (
+          <div className={`fv-tree${fullTree ? ' full' : ''}`}>
             <div className="fv-nav">
               <div className="fv-nav-top">
                 <div className="fv-nav-left">
@@ -763,7 +827,7 @@ export function FileViewerPane({
                   {onSetCwd && (
                     <button
                       type="button"
-                      className={`fv-nav-btn${cwd && browseDir === cwd ? ' active' : ''}`}
+                      className={`fv-nav-btn${cwd && browseDir === cwd ? ' cwd-now' : ''}`}
                       title={browseDir === cwd ? '已是当前会话工作目录' : '将此目录设为当前会话工作目录'}
                       disabled={browseDir === DRIVES_ROOT || browseDir === cwd}
                       onClick={() => {
@@ -963,13 +1027,17 @@ export function FileViewerPane({
                       className={`fv-tree-row${active ? ' active' : ''}`}
                       title={entry.path}
                       onClick={() => {
-                        if (entry.isDir) navigateTo(entry.path, true)
-                        else onOpenFile(entry.path)
+                        if (entry.isDir) {
+                          navigateTo(entry.path, true)
+                        } else {
+                          onOpenFile(entry.path)
+                          if (!detached) setTreeOpen(false)
+                        }
                       }}
                     >
                       {entry.isDir ? (
                         <span className="fv-tree-folder" aria-hidden>
-                          <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
                             <path
                               d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.2 1.2h5.4A1.2 1.2 0 0 1 14 5.4v6.4A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8V4.2Z"
                               stroke="currentColor"
@@ -978,9 +1046,13 @@ export function FileViewerPane({
                             />
                           </svg>
                         </span>
+                      ) : fBadge ? (
+                        <span className="fv-tree-ico" style={{ color: fBadge.color }}>
+                          {fBadge.label}
+                        </span>
                       ) : (
-                        <span className="fv-tree-ico" style={{ color: fBadge?.color }}>
-                          {fBadge?.label}
+                        <span className="fv-tree-ico fv-generic-ico">
+                          <GenericFileIcon />
                         </span>
                       )}
                       <span className="fv-tree-name">{entry.name}</span>
@@ -992,6 +1064,7 @@ export function FileViewerPane({
           </div>
         )}
 
+        {hasFileView && (
         <div
           className="fv-content"
           ref={codeBodyRef}
@@ -1053,6 +1126,7 @@ export function FileViewerPane({
             </div>
           ) : effectiveMode === 'edit' ? (
             <textarea
+              ref={editorRef}
               className="fv-editor mono"
               value={draft}
               spellCheck={false}
@@ -1110,6 +1184,7 @@ export function FileViewerPane({
             </div>
           )}
         </div>
+        )}
       </div>
     </aside>
   )

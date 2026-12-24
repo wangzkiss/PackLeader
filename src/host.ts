@@ -16,6 +16,7 @@ import { Checkpoints } from './core/checkpoint.ts'
 import { Agent, type PendingInsert, type Renderer } from './core/loop.ts'
 import { estimateMessagesTokens, estimateTextTokens } from './core/compact.ts'
 import { Policy, loadProjectPermissionRules, mergePermissionRules } from './core/policy.ts'
+import { HookRunner, loadHooksConfig } from './core/hooks.ts'
 import { setCustomModelPrices } from './core/usage.ts'
 import { Session } from './core/session.ts'
 import {
@@ -33,7 +34,8 @@ import {
 import type { PerfMode, Provider, ReasoningEffort } from './core/settings.ts'
 import { PerfLog, resolveLogsDir, shouldEmitResSample, type ResThrottleState } from './core/perf.ts'
 import { registerSecret } from './core/redact.ts'
-import { formatSkillsContext, registerSkillSecrets, type SkillState } from './core/skills.ts'
+import { formatSkillsContext, formatUserSkillsContext, registerSkillSecrets, type SkillState } from './core/skills.ts'
+import { SubagentManager } from './core/subagent-manager.ts'
 import { McpManager, formatMcpConfigJson, registerMcpSecrets, type McpServersMap } from './core/mcp.ts'
 import { MemoryStore } from './core/memory.ts'
 import { formatProjectRulesContext } from './core/project-rules.ts'
@@ -402,6 +404,7 @@ async function main(): Promise<void> {
 
   let mcpManager!: McpManager
   let turnCtrl!: ReturnType<typeof createTurnController>
+  let subagentManager!: SubagentManager
 
   const createToolsForRoot = (rootDir: string, mem: MemoryStore) =>
     rootDir === opts.root && tools
@@ -416,6 +419,7 @@ async function main(): Promise<void> {
           jobs: jobManager,
           onJobDone: (job) => turnCtrl.notifyJobDone(job),
           subagent: (req) => turnCtrl.runSubagent(req),
+          subagentManager,
         })
 
   const buildAgent = async (
@@ -465,6 +469,7 @@ async function main(): Promise<void> {
           await formatProjectRulesContext({ root: sessRoot, dataDir: opts.dataDir }),
           formatMemoryContext(await curMemory.all(), await globalMemory.all()),
           formatSkillsContext(skillStates, { root: sessRoot }),
+          await formatUserSkillsContext({ root: sessRoot, dataDir: opts.dataDir }),
           mcpManager.describeForContext(),
         ]
           .filter(Boolean)
@@ -474,6 +479,7 @@ async function main(): Promise<void> {
       vision: opts.vision,
       insertQueue: overrides?.insertQueue,
       contextWindow: () => contextWindowFor(sessLlm.cfg.model),
+      hooks: new HookRunner(loadHooksConfig({ root: sessRoot, dataDir: opts.dataDir }), sessRoot),
       ...(budgetCfg
         ? {
             budget: {
@@ -516,6 +522,19 @@ async function main(): Promise<void> {
     formatMemoryContext,
   })
 
+  subagentManager = new SubagentManager({
+    runner: (req) => turnCtrl.runSubagent(req),
+    onDone: (summary) => {
+      const target = summary.parentSessionId ? activeRuns.get(summary.parentSessionId) : undefined
+      const line = `[异步子代理完成] ${summary.id}（${summary.label}）状态=${summary.status}${summary.worktreeBranch ? ` 分支=${summary.worktreeBranch}` : ''}，用 subagent_status(agent_id="${summary.id}") 查看完整结论。`
+      if (target) target.insertQueue.push({ text: line, at: Date.now() })
+      else send({ type: 'notice', text: line })
+    },
+    onChange: (items) => {
+      if (hostReady) send({ type: 'subagents', items })
+    },
+  })
+
   const rebuildDefaultTools = () => {
     tools = createDefaultTools({
       root: opts.root,
@@ -527,6 +546,7 @@ async function main(): Promise<void> {
       jobs: jobManager,
       onJobDone: (job) => turnCtrl.notifyJobDone(job),
       subagent: (req) => turnCtrl.runSubagent(req),
+      subagentManager,
     })
   }
 

@@ -35,6 +35,7 @@ import type { Attachment, Decision, LlmMessage, ToolCall, ToolResult } from './t
 import type { DiffPreview } from './diff.ts'
 import { detectVerifier, looksPassedDespiteExit, runVerifier, type VerifyResult } from './verify.ts'
 import { estimateCallCostRmb } from './usage.ts'
+import type { HookRunner } from './hooks.ts'
 import { LlmError, type OpenAiClient } from '../llm/openai.ts'
 
 export interface PendingInsert {
@@ -110,6 +111,8 @@ export interface AgentOptions {
   fastLlm?: OpenAiClient
   /** 主供应商连续故障时的自动 Fallback 备用供应商列表 */
   fallbackLlms?: Array<{ label: string; client: OpenAiClient }>
+  /** 生命周期钩子执行器（PreToolUse / PostToolUse / TurnEnd） */
+  hooks?: HookRunner
 }
 
 export interface CompactionOutcome {
@@ -844,6 +847,20 @@ export class Agent {
       }
     }
 
+    // 2.5) PreToolUse 生命周期钩子（可拦截危险/不合规调用）
+    if (this.opts.hooks?.hasHooks('PreToolUse')) {
+      const pre = await this.opts.hooks.run(
+        'PreToolUse',
+        { sessionId: session.id, turn, step, tool: tool.name, args: call.args, targets },
+        { toolName: tool.name, signal: this.signal },
+      )
+      if (pre.blocked) {
+        const result: ToolResult = { ok: false, content: `被 Hook 拦截：${pre.reason || tool.name}`, ms: 0 }
+        renderer?.onToolEnd?.(call, result)
+        return { result, decision: 'denied' }
+      }
+    }
+
     // 3) 写前快照：声明了 targets 的写工具做文件级快照；未声明 targets 的前台 shell 命令在 Git 仓库内做 Shadow Git 树快照
     let manifest: Awaited<ReturnType<Checkpoints['snapshot']>> | undefined
     let gitManifest: Awaited<ReturnType<Checkpoints['snapshotGitWorkspace']>> = null
@@ -899,6 +916,17 @@ export class Agent {
 
     if (manifest) await checkpoints.finalize(session.id, manifest).catch(() => undefined)
     if (gitManifest) await checkpoints.finalizeGitWorkspace(session.id, gitManifest).catch(() => undefined)
+
+    // 4.5) PostToolUse 生命周期钩子
+    if (this.opts.hooks?.hasHooks('PostToolUse')) {
+      void this.opts.hooks
+        .run(
+          'PostToolUse',
+          { sessionId: session.id, turn, step, tool: tool.name, ok: result.ok, ms: result.ms, targets },
+          { toolName: tool.name, signal: this.signal },
+        )
+        .catch(() => {})
+    }
 
     // 技能门禁主动拦截（exitCode=3 或 [拒绝执行] 前缀）单独归入 denied，不与真实工具失败混淆
     const gateDenied = !result.ok && (result.exitCode === 3 || /^\s*\[拒绝执行\]/.test(result.content))
@@ -1430,6 +1458,11 @@ export class Agent {
 
     await session.append({ kind: 'turn/end', turn, reason })
     this.syncAudit()
+    if (this.opts.hooks?.hasHooks('TurnEnd')) {
+      void this.opts.hooks
+        .run('TurnEnd', { sessionId: session.id, turn, reason, steps, toolCalls: totalCalls })
+        .catch(() => {})
+    }
     ;(globalThis as any).gc?.()
     return { text: finalText, steps, toolCalls: totalCalls, reason }
   }

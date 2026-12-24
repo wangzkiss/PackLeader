@@ -139,6 +139,26 @@ export class JobManager {
     return this.jobs.get(id)
   }
 
+  /** 向正在运行的后台作业写入标准输入（支持交互式 CLI 确认与输入） */
+  writeInput(
+    id: string,
+    input: string,
+    opts: { newline?: boolean; eof?: boolean } = {},
+  ): { ok: boolean; message: string } {
+    const job = this.jobs.get(id)
+    if (!job) return { ok: false, message: `找不到作业 ${id}` }
+    if (job.status !== 'running') return { ok: false, message: `作业 ${id} 已处于 ${job.status} 状态，无法写入输入` }
+    const stdin = job.child?.stdin
+    if (!stdin || !stdin.writable) return { ok: false, message: `作业 ${id} 的标准输入不可写` }
+    const payload = opts.newline === false ? input : `${input}\n`
+    if (payload) stdin.write(payload, 'utf8')
+    if (opts.eof) stdin.end()
+    return {
+      ok: true,
+      message: `已向作业 ${id} 写入 ${Buffer.byteLength(payload, 'utf8')} 字节输入${opts.eof ? '并关闭 stdin' : ''}`,
+    }
+  }
+
   /** 把超时未结束的前台命令正式转为后台作业：进入界面作业条并挂上完成提醒回调 */
   promoteToBackground(id: string, onDone?: (job: Job) => void): void {
     const job = this.jobs.get(id)

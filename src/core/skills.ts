@@ -10,8 +10,9 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { cp, mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseFrontmatter } from './project-rules.ts'
 import { registerSecret } from './redact.ts'
 
 /** 设置面板上的一个可填字段 */
@@ -631,4 +632,75 @@ export function mutatingHit(command: string): string | null {
   if (m) return m[0]
   const r = REDIRECT_RE.exec(stripQuotedLiterals(command))
   return r ? r[0] : null
+}
+
+// ---------- 开放式用户自定义 Skills 自动发现（渐进式披露，零改源码扩展） ----------
+
+export interface UserSkillMeta {
+  name: string
+  description: string
+  triggers?: string[]
+  skillFile: string
+  dir: string
+  scope: 'project' | 'global'
+}
+
+/**
+ * 扫描开放式用户自定义技能目录：
+ *   - 全局：`<dataDir>/user-skills/<name>/SKILL.md`
+ *   - 项目：`<root>/.packleader/skills/<name>/SKILL.md`（同名时项目级覆盖全局）
+ * 仅解析 YAML Frontmatter 元数据，不把完整正文塞入上下文。
+ */
+export async function discoverUserSkills(opts: { root?: string; dataDir?: string }): Promise<UserSkillMeta[]> {
+  const map = new Map<string, UserSkillMeta>()
+  const scanDir = async (base: string, scope: 'project' | 'global') => {
+    let dirs: string[] = []
+    try {
+      dirs = (await readdir(base)).sort()
+    } catch {
+      return
+    }
+    for (const d of dirs) {
+      const skillDir = join(base, d)
+      const skillFile = join(skillDir, 'SKILL.md')
+      if (!existsSync(skillFile)) continue
+      try {
+        const raw = await readFile(skillFile, 'utf8')
+        const { meta, body } = parseFrontmatter(raw)
+        if (!body) continue
+        const name = (typeof meta.name === 'string' && meta.name.trim()) || d
+        const firstLine = body.split(/\r?\n/).find((l) => l.trim())?.replace(/^#+\s*/, '').slice(0, 120) ?? ''
+        const description = (typeof meta.description === 'string' && meta.description.trim()) || firstLine || `自定义技能 ${name}`
+        const triggers = Array.isArray(meta.triggers)
+          ? meta.triggers
+          : typeof meta.triggers === 'string' && meta.triggers
+            ? meta.triggers.split(',').map((s) => s.trim()).filter(Boolean)
+            : undefined
+        map.set(name.toLowerCase(), {
+          name,
+          description,
+          ...(triggers?.length ? { triggers } : {}),
+          skillFile: resolve(skillFile),
+          dir: resolve(skillDir),
+          scope,
+        })
+      } catch {
+        /* 跳过损坏的 SKILL.md */
+      }
+    }
+  }
+  if (opts.dataDir) await scanDir(join(resolve(opts.dataDir), 'user-skills'), 'global')
+  if (opts.root) await scanDir(join(resolve(opts.root), '.packleader', 'skills'), 'project')
+  return [...map.values()]
+}
+
+/** 将发现的用户自定义技能格式化为极简渐进式披露索引（注入 runtimeContext） */
+export async function formatUserSkillsContext(opts: { root?: string; dataDir?: string }): Promise<string> {
+  const list = await discoverUserSkills(opts)
+  if (!list.length) return ''
+  const lines = list.map((s) => {
+    const trig = s.triggers?.length ? `（触发：${s.triggers.join(' / ')}）` : ''
+    return `- ${s.name} [${s.scope}]：${s.description}${trig} → 使用前先 read "${s.skillFile}"`
+  })
+  return `用户自定义技能（按需读取 SKILL.md 后执行）：\n${lines.join('\n')}`
 }

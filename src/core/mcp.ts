@@ -49,6 +49,21 @@ export interface McpToolInfo {
   destructive?: boolean
 }
 
+export interface McpResourceInfo {
+  server: string
+  uri: string
+  name: string
+  description?: string
+  mimeType?: string
+}
+
+export interface McpPromptInfo {
+  server: string
+  name: string
+  description?: string
+  arguments?: Array<{ name: string; description?: string; required?: boolean }>
+}
+
 export interface McpServerStatus {
   name: string
   enabled: boolean
@@ -189,6 +204,11 @@ export function normalizeInputSchema(raw: unknown): Record<string, unknown> {
 
 interface McpClient {
   connect(): Promise<McpToolInfo[]>
+  listTools(): Promise<McpToolInfo[]>
+  listResources(): Promise<McpResourceInfo[]>
+  readResource(uri: string, signal?: AbortSignal, timeoutMs?: number): Promise<unknown>
+  listPrompts(): Promise<McpPromptInfo[]>
+  getPrompt(name: string, args?: Record<string, string>, signal?: AbortSignal, timeoutMs?: number): Promise<unknown>
   callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, timeoutMs?: number): Promise<unknown>
   close(): Promise<void>
   isAlive(): boolean
@@ -227,11 +247,18 @@ export class StdioMcpClient implements McpClient {
   private stderrTail = ''
   private closed = false
   private onUnexpectedExit?: (reason: string) => void
+  private onToolsChanged?: () => void
 
-  constructor(serverName: string, cfg: McpServerConfig, onUnexpectedExit?: (reason: string) => void) {
+  constructor(
+    serverName: string,
+    cfg: McpServerConfig,
+    onUnexpectedExit?: (reason: string) => void,
+    onToolsChanged?: () => void,
+  ) {
     this.serverName = serverName
     this.cfg = cfg
     this.onUnexpectedExit = onUnexpectedExit
+    this.onToolsChanged = onToolsChanged
   }
 
   isAlive(): boolean {
@@ -331,6 +358,42 @@ export class StdioMcpClient implements McpClient {
       await this.close().catch(() => {})
       throw spawnErr ?? (err as Error)
     }
+  }
+
+  async listTools(): Promise<McpToolInfo[]> {
+    if (!this.isAlive()) return []
+    const listRes = (await this.request('tools/list', {}, undefined, DEFAULT_CONNECT_TIMEOUT_MS)) as { tools?: unknown[] }
+    return parseToolList(this.serverName, listRes?.tools)
+  }
+
+  async listResources(): Promise<McpResourceInfo[]> {
+    if (!this.isAlive()) return []
+    try {
+      const res = (await this.request('resources/list', {}, undefined, DEFAULT_CONNECT_TIMEOUT_MS)) as { resources?: unknown[] }
+      return parseResourceList(this.serverName, res?.resources)
+    } catch {
+      return []
+    }
+  }
+
+  async readResource(uri: string, signal?: AbortSignal, timeoutMs = DEFAULT_CALL_TIMEOUT_MS): Promise<unknown> {
+    if (!this.isAlive()) throw new Error(`MCP 服务 "${this.serverName}" 未连接`)
+    return this.request('resources/read', { uri }, signal, timeoutMs)
+  }
+
+  async listPrompts(): Promise<McpPromptInfo[]> {
+    if (!this.isAlive()) return []
+    try {
+      const res = (await this.request('prompts/list', {}, undefined, DEFAULT_CONNECT_TIMEOUT_MS)) as { prompts?: unknown[] }
+      return parsePromptList(this.serverName, res?.prompts)
+    } catch {
+      return []
+    }
+  }
+
+  async getPrompt(name: string, args?: Record<string, string>, signal?: AbortSignal, timeoutMs = DEFAULT_CALL_TIMEOUT_MS): Promise<unknown> {
+    if (!this.isAlive()) throw new Error(`MCP 服务 "${this.serverName}" 未连接`)
+    return this.request('prompts/get', { name, arguments: args ?? {} }, signal, timeoutMs)
   }
 
   async callTool(
@@ -521,6 +584,11 @@ export class StdioMcpClient implements McpClient {
     // 服务端发来的 ping 请求：回空对象保持连接活跃
     if (msg.method === 'ping' && msg.id !== undefined && this.child?.stdin.writable) {
       this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} })}\n`)
+      return
+    }
+    // 服务端主动推送工具清单变更通知：触发热刷新
+    if (msg.method === 'notifications/tools/list_changed') {
+      this.onToolsChanged?.()
     }
   }
 }
@@ -589,6 +657,42 @@ export class HttpMcpClient implements McpClient {
     }
     this.connected = true
     return tools
+  }
+
+  async listTools(): Promise<McpToolInfo[]> {
+    if (!this.isAlive()) return []
+    const listRes = (await this.rpc('tools/list', {}, undefined, DEFAULT_CONNECT_TIMEOUT_MS)) as { tools?: unknown[] }
+    return parseToolList(this.serverName, listRes?.tools)
+  }
+
+  async listResources(): Promise<McpResourceInfo[]> {
+    if (!this.isAlive()) return []
+    try {
+      const res = (await this.rpc('resources/list', {}, undefined, DEFAULT_CONNECT_TIMEOUT_MS)) as { resources?: unknown[] }
+      return parseResourceList(this.serverName, res?.resources)
+    } catch {
+      return []
+    }
+  }
+
+  async readResource(uri: string, signal?: AbortSignal, timeoutMs = DEFAULT_CALL_TIMEOUT_MS): Promise<unknown> {
+    if (!this.isAlive()) throw new Error(`MCP 服务 "${this.serverName}" 未连接`)
+    return this.rpc('resources/read', { uri }, signal, timeoutMs)
+  }
+
+  async listPrompts(): Promise<McpPromptInfo[]> {
+    if (!this.isAlive()) return []
+    try {
+      const res = (await this.rpc('prompts/list', {}, undefined, DEFAULT_CONNECT_TIMEOUT_MS)) as { prompts?: unknown[] }
+      return parsePromptList(this.serverName, res?.prompts)
+    } catch {
+      return []
+    }
+  }
+
+  async getPrompt(name: string, args?: Record<string, string>, signal?: AbortSignal, timeoutMs = DEFAULT_CALL_TIMEOUT_MS): Promise<unknown> {
+    if (!this.isAlive()) throw new Error(`MCP 服务 "${this.serverName}" 未连接`)
+    return this.rpc('prompts/get', { name, arguments: args ?? {} }, signal, timeoutMs)
   }
 
   async callTool(
@@ -744,6 +848,70 @@ async function formatCallResult(raw: unknown, ctx: ToolContext): Promise<ToolOut
   }
 }
 
+function parseToolList(serverName: string, rawList: unknown): McpToolInfo[] {
+  const list = Array.isArray(rawList) ? (rawList as Array<Record<string, unknown>>) : []
+  const out: McpToolInfo[] = []
+  for (const t of list) {
+    const name = typeof t.name === 'string' ? t.name.trim() : ''
+    if (!name) continue
+    const ann = (t.annotations && typeof t.annotations === 'object' ? t.annotations : {}) as Record<string, unknown>
+    out.push({
+      name,
+      qualifiedName: mcpToolName(serverName, name),
+      description: typeof t.description === 'string' ? t.description.trim() : '',
+      inputSchema: normalizeInputSchema(t.inputSchema),
+      readOnly: ann.readOnlyHint === true,
+      destructive: ann.destructiveHint === true,
+    })
+  }
+  return out
+}
+
+function parseResourceList(serverName: string, rawList: unknown): McpResourceInfo[] {
+  const list = Array.isArray(rawList) ? (rawList as Array<Record<string, unknown>>) : []
+  const out: McpResourceInfo[] = []
+  for (const r of list) {
+    const uri = typeof r.uri === 'string' ? r.uri.trim() : ''
+    if (!uri) continue
+    out.push({
+      server: serverName,
+      uri,
+      name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : uri,
+      ...(typeof r.description === 'string' ? { description: r.description.trim() } : {}),
+      ...(typeof r.mimeType === 'string' ? { mimeType: r.mimeType.trim() } : {}),
+    })
+  }
+  return out
+}
+
+function parsePromptList(serverName: string, rawList: unknown): McpPromptInfo[] {
+  const list = Array.isArray(rawList) ? (rawList as Array<Record<string, unknown>>) : []
+  const out: McpPromptInfo[] = []
+  for (const p of list) {
+    const name = typeof p.name === 'string' ? p.name.trim() : ''
+    if (!name) continue
+    const args = Array.isArray(p.arguments)
+      ? (p.arguments as Array<Record<string, unknown>>)
+          .filter((a) => typeof a?.name === 'string' && a.name.trim())
+          .map((a) => ({
+            name: String(a.name).trim(),
+            ...(typeof a.description === 'string' ? { description: a.description.trim() } : {}),
+            ...(typeof a.required === 'boolean' ? { required: a.required } : {}),
+          }))
+      : undefined
+    out.push({
+      server: serverName,
+      name,
+      ...(typeof p.description === 'string' ? { description: p.description.trim() } : {}),
+      ...(args?.length ? { arguments: args } : {}),
+    })
+  }
+  return out
+}
+
+const CIRCUIT_FAIL_THRESHOLD = 3
+const CIRCUIT_COOLDOWN_MS = 60_000
+
 // ---------- 管理器 ----------
 
 interface ManagedEntry {
@@ -755,6 +923,8 @@ interface ManagedEntry {
   tools: McpToolInfo[]
   error?: string
   updatedAt: number
+  consecutiveFailures?: number
+  circuitOpenUntil?: number
 }
 
 export class McpManager {
@@ -846,6 +1016,8 @@ export class McpManager {
         entry.status = 'connecting'
         entry.error = undefined
         entry.tools = []
+        entry.consecutiveFailures = 0
+        entry.circuitOpenUntil = undefined
         entry.updatedAt = Date.now()
         this.onChange?.()
         await this.connectEntry(entry)
@@ -865,9 +1037,21 @@ export class McpManager {
         this.onChange?.()
       }
     }
+    const onToolsChanged = (): void => {
+      if (this.entries.get(entry.name) !== entry || !entry.client?.isAlive()) return
+      void entry.client
+        .listTools()
+        .then((nextTools) => {
+          if (this.entries.get(entry.name) !== entry) return
+          entry.tools = nextTools
+          entry.updatedAt = Date.now()
+          this.onChange?.()
+        })
+        .catch(() => {})
+    }
     const client: McpClient = entry.cfg.url
       ? new HttpMcpClient(entry.name, entry.cfg)
-      : new StdioMcpClient(entry.name, entry.cfg, onExit)
+      : new StdioMcpClient(entry.name, entry.cfg, onExit, onToolsChanged)
     entry.client = client
     try {
       const tools = await client.connect()
@@ -917,20 +1101,86 @@ export class McpManager {
           // 用户在 MCP 配置中明确启用即视为授权；但服务端显式标注 destructiveHint 的工具在 guarded 档仍弹审批
           trusted: info.destructive ? false : true,
           run: async (ctx, args) => {
+            if (entry.circuitOpenUntil && Date.now() < entry.circuitOpenUntil) {
+              const remain = Math.max(1, Math.ceil((entry.circuitOpenUntil - Date.now()) / 1000))
+              throw new Error(`MCP 服务 "${entry.name}" 连续失败已触发熔断（剩余 ${remain}s，可在面板手动重连）`)
+            }
             // 若子进程中途异常退出，尝试自动重连一次
             if (!entry.client?.isAlive()) {
               await this.connectEntry(entry)
               if (entry.status !== 'connected' || !entry.client) {
+                entry.consecutiveFailures = (entry.consecutiveFailures ?? 0) + 1
+                if (entry.consecutiveFailures >= CIRCUIT_FAIL_THRESHOLD) {
+                  entry.circuitOpenUntil = Date.now() + CIRCUIT_COOLDOWN_MS
+                }
                 throw new Error(`MCP 服务 "${entry.name}" 未连接：${entry.error || '未知错误'}`)
               }
             }
-            const res = await entry.client.callTool(info.name, args, ctx.signal, timeoutMs)
-            return formatCallResult(res, ctx)
+            try {
+              const res = await entry.client.callTool(info.name, args, ctx.signal, timeoutMs)
+              const formatted = await formatCallResult(res, ctx)
+              entry.consecutiveFailures = 0
+              entry.circuitOpenUntil = undefined
+              return formatted
+            } catch (err) {
+              entry.consecutiveFailures = (entry.consecutiveFailures ?? 0) + 1
+              if (entry.consecutiveFailures >= CIRCUIT_FAIL_THRESHOLD) {
+                entry.circuitOpenUntil = Date.now() + CIRCUIT_COOLDOWN_MS
+              }
+              throw err
+            }
           },
         })
       }
     }
     return out
+  }
+
+  /** 查询已连接 MCP 服务暴露的 Resources 列表 */
+  async listResources(serverName?: string): Promise<McpResourceInfo[]> {
+    const out: McpResourceInfo[] = []
+    for (const entry of this.entries.values()) {
+      if (serverName && entry.name !== serverName) continue
+      if (entry.status !== 'connected' || !entry.client?.isAlive()) continue
+      const list = await entry.client.listResources().catch(() => [])
+      out.push(...list)
+    }
+    return out
+  }
+
+  /** 读取指定 MCP 服务的 Resource 内容 */
+  async readResource(serverName: string, uri: string, signal?: AbortSignal): Promise<string> {
+    const entry = this.entries.get(serverName)
+    if (!entry || entry.status !== 'connected' || !entry.client?.isAlive()) {
+      throw new Error(`MCP 服务 "${serverName}" 未连接`)
+    }
+    const raw = (await entry.client.readResource(uri, signal)) as { contents?: Array<Record<string, unknown>> } | null
+    const contents = Array.isArray(raw?.contents) ? raw!.contents : []
+    const texts = contents
+      .map((c) => (typeof c.text === 'string' ? c.text : typeof c.blob === 'string' ? `[二进制资源 ${c.blob.length} base64 chars]` : ''))
+      .filter(Boolean)
+    return texts.join('\n') || '(空资源)'
+  }
+
+  /** 查询已连接 MCP 服务暴露的 Prompts 列表 */
+  async listPrompts(serverName?: string): Promise<McpPromptInfo[]> {
+    const out: McpPromptInfo[] = []
+    for (const entry of this.entries.values()) {
+      if (serverName && entry.name !== serverName) continue
+      if (entry.status !== 'connected' || !entry.client?.isAlive()) continue
+      const list = await entry.client.listPrompts().catch(() => [])
+      out.push(...list)
+    }
+    return out
+  }
+
+  /** 获取指定 MCP 服务的 Prompt 模板内容 */
+  async getPrompt(serverName: string, promptName: string, args?: Record<string, string>, signal?: AbortSignal): Promise<unknown> {
+    const entry = this.entries.get(serverName)
+    if (!entry || entry.status !== 'connected' || !entry.client?.isAlive()) {
+      throw new Error(`MCP 服务 "${serverName}" 未连接`)
+    }
+    return entry.client.getPrompt(promptName, args, signal)
   }
 
   /** 供前端展示的状态列表 */

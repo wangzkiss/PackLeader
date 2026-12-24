@@ -75,5 +75,30 @@ export function createJobTools(jobs: JobManager): Tool[] {
         return { content: r.message, exitCode: r.ok ? 0 : 2 }
       },
     },
+    {
+      name: 'job_input',
+      description: '向正在运行的后台作业写入标准输入（stdin），用于交互式命令确认（如 y/n、输入参数）或发送文本。',
+      parameters: {
+        type: 'object',
+        properties: {
+          job: { type: 'string', description: '作业 ID（job-…）' },
+          input: { type: 'string', description: '要发送的输入文本' },
+          newline: { type: 'boolean', description: '是否在末尾自动附加换行符，默认 true' },
+          eof: { type: 'boolean', description: '写入后是否关闭 stdin（发送 EOF），默认 false' },
+        },
+        required: ['job', 'input'],
+      },
+      permission: 'write',
+      tier: 'deferred',
+      category: 'jobs',
+      keywords: ['job', 'stdin', 'input', 'interactive', 'pty'],
+      run: async (_ctx, args) => {
+        const r = jobs.writeInput(String(args.job ?? ''), String(args.input ?? ''), {
+          newline: args.newline !== false,
+          eof: args.eof === true,
+        })
+        return { content: r.message, exitCode: r.ok ? 0 : 2 }
+      },
+    },
   ]
 }

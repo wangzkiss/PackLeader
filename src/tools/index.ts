@@ -12,7 +12,8 @@ import { createShellTools } from './shell.ts'
 import { JobManager, type Job } from './jobs.ts'
 import { createJobTools } from './jobtools.ts'
 import { createWebTools } from './web.ts'
-import { createSubagentTool, type SubagentRunner } from './subagent.ts'
+import { createSubagentControlTools, createSubagentTool, type SubagentRunner } from './subagent.ts'
+import type { SubagentManager } from '../core/subagent-manager.ts'
 import { createTodoTools } from './todo.ts'
 import { createPlanTools } from './plan.ts'
 import { createGitTools } from './git.ts'
@@ -58,6 +59,8 @@ export function createDefaultTools(opts: {
   mcp?: McpManager
   /** 子代理执行器：注册进默认工具集，避免 host/CLI 重建工具集时静默丢失 subagent */
   subagent?: SubagentRunner
+  /** 异步子代理管理器（可选：提供后支持 async=true 后台并发派发及控制面工具） */
+  subagentManager?: SubagentManager
 }): ToolRegistry {
   const registry = new ToolRegistry()
   for (const t of createFsTools(opts.root)) registry.register(t)
@@ -95,7 +98,10 @@ export function createDefaultTools(opts: {
     for (const t of opts.mcp.tools()) registry.register(t)
   }
   if (opts.subagent) {
-    registry.register(createSubagentTool(opts.subagent))
+    registry.register(createSubagentTool(opts.subagent, opts.subagentManager))
+  }
+  if (opts.subagentManager) {
+    for (const t of createSubagentControlTools(opts.subagentManager)) registry.register(t)
   }
   // 按需工具发现元工具：仅在存在 deferred 工具时暴露给模型
   registry.register(createToolSearchTool(registry))

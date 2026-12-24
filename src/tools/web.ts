@@ -443,5 +443,106 @@ export function createWebTools(): Tool[] {
         }
       },
     },
+    {
+      name: 'web_search',
+      description:
+        '联网搜索公开资料并返回标题、链接与摘要列表（随后可用 web_fetch 抓取详情正文）。' +
+        '支持 Tavily（TAVILY_API_KEY）、Exa（EXA_API_KEY）或自定义搜索端点（PL_SEARCH_URL / SearXNG）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '搜索关键词' },
+          max_results: { type: 'integer', description: '返回条数，默认 5（1–10）' },
+        },
+        required: ['query'],
+      },
+      permission: 'read',
+      tier: 'core',
+      category: 'web',
+      run: async (ctx, args) => {
+        const query = String(args.query ?? '').trim()
+        if (!query) return { content: 'query 不能为空', exitCode: 2 }
+        const maxResults = Math.max(1, Math.min(10, Number(args.max_results) || 5))
+        const customUrl = process.env.PL_SEARCH_URL?.trim()
+        const customKey = process.env.PL_SEARCH_API_KEY?.trim()
+        const tavilyKey = process.env.TAVILY_API_KEY?.trim()
+        const exaKey = process.env.EXA_API_KEY?.trim()
+
+        if (!customUrl && !tavilyKey && !exaKey) {
+          return {
+            content:
+              '尚未配置联网搜索服务。请设置环境变量之一：\n' +
+              '  - TAVILY_API_KEY（Tavily Search）\n' +
+              '  - EXA_API_KEY（Exa Search）\n' +
+              '  - PL_SEARCH_URL（自建 SearXNG 或自定义 JSON 搜索接口，可选 PL_SEARCH_API_KEY）',
+            exitCode: 1,
+          }
+        }
+
+        const ac = new AbortController()
+        const onAbort = () => ac.abort()
+        ctx.signal?.addEventListener('abort', onAbort, { once: true })
+        const timer = setTimeout(() => ac.abort(), 25_000)
+        try {
+          let results: Array<{ title: string; url: string; snippet: string }> = []
+          if (customUrl) {
+            const sep = customUrl.includes('?') ? '&' : '?'
+            const target = `${customUrl}${sep}q=${encodeURIComponent(query)}&format=json&limit=${maxResults}`
+            const resp = await fetch(target, {
+              headers: {
+                accept: 'application/json',
+                ...(customKey ? { authorization: `Bearer ${customKey}` } : {}),
+              },
+              signal: ac.signal,
+            })
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+            const data = (await resp.json()) as { results?: Array<Record<string, unknown>> }
+            results = (data.results ?? []).slice(0, maxResults).map((r) => ({
+              title: String(r.title ?? r.url ?? ''),
+              url: String(r.url ?? ''),
+              snippet: String(r.content ?? r.snippet ?? r.description ?? '').slice(0, 300),
+            }))
+          } else if (tavilyKey) {
+            const resp = await fetch('https://api.tavily.com/search', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ api_key: tavilyKey, query, max_results: maxResults }),
+              signal: ac.signal,
+            })
+            if (!resp.ok) throw new Error(`Tavily HTTP ${resp.status}`)
+            const data = (await resp.json()) as { results?: Array<Record<string, unknown>> }
+            results = (data.results ?? []).slice(0, maxResults).map((r) => ({
+              title: String(r.title ?? ''),
+              url: String(r.url ?? ''),
+              snippet: String(r.content ?? '').slice(0, 300),
+            }))
+          } else if (exaKey) {
+            const resp = await fetch('https://api.exa.ai/search', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', 'x-api-key': exaKey },
+              body: JSON.stringify({ query, numResults: maxResults, contents: { text: { maxCharacters: 300 } } }),
+              signal: ac.signal,
+            })
+            if (!resp.ok) throw new Error(`Exa HTTP ${resp.status}`)
+            const data = (await resp.json()) as { results?: Array<Record<string, unknown>> }
+            results = (data.results ?? []).slice(0, maxResults).map((r) => ({
+              title: String(r.title ?? ''),
+              url: String(r.url ?? ''),
+              snippet: String(r.text ?? '').slice(0, 300),
+            }))
+          }
+          if (!results.length) return { content: `未搜索到关于 "${query}" 的公开结果。` }
+          const lines = results.map(
+            (r, i) => `${i + 1}. ${r.title}\n   URL: ${r.url}${r.snippet ? `\n   摘要: ${r.snippet}` : ''}`,
+          )
+          return { content: `搜索 "${query}" 命中 ${results.length} 条结果：\n\n${lines.join('\n\n')}` }
+        } catch (e) {
+          return { content: `[搜索失败] ${(e as Error).message}`, exitCode: 1 }
+        } finally {
+          clearTimeout(timer)
+          ctx.signal?.removeEventListener('abort', onAbort)
+        }
+      },
+    },
   ]
 }

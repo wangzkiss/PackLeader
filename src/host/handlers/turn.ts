@@ -493,7 +493,7 @@ export function createTurnController(ctx: TurnControllerCtx): TurnController {
     send({ type: 'notice', text: line })
   }
 
-  const runSubagent: SubagentRunner = async ({ prompt, label, maxSteps, signal, sessionId, model }) => {
+  const runSubagent: SubagentRunner = async ({ prompt, label, maxSteps, signal, sessionId, model, mode, cwd }) => {
     const t0 = Date.now()
     let sub: Session | null = null
     try {
@@ -504,17 +504,21 @@ export function createTurnController(ctx: TurnControllerCtx): TurnController {
           : curSession
       const parentEff = sessionLlmConfig(parent)
       const wantModel = (model && model.trim()) || parentEff.model
-      sub = await Session.create(opts.dataDir, { ...meta(), model: wantModel, baseURL: parentEff.baseURL })
+      const effectiveRoot = cwd?.trim() || rootOf(parent)
+      sub = await Session.create(opts.dataDir, { ...meta(), cwd: effectiveRoot, model: wantModel, baseURL: parentEff.baseURL })
       sub.meta = await Session.setMeta(opts.dataDir, sub.id, {
+        cwd: effectiveRoot,
         providerId: parentEff.providerId,
         model: wantModel,
         reasoning: parentEff.reasoning,
       })
-      const subRoot = rootOf(sub)
+      // 仅当在独立 Worktree（cwd 与父工作区不同）中运行时才允许 coder 预设的非只读权限；同工作区默认强制 read-only 防越权
+      const isIsolated = Boolean(cwd && resolve(cwd) !== resolve(rootOf(parent)))
+      const subMode = isIsolated && mode ? mode : 'read-only'
       const subAgent = await buildAgent(sub, {
         signal,
         noApproval: true,
-        policy: new Policy(subRoot, 'read-only'),
+        policy: new Policy(effectiveRoot, subMode),
         maxSteps: Math.max(1, Math.min(maxSteps ?? 12, opts.maxSteps)),
       })
       const task = label ? `[${label}]\n${prompt}` : prompt

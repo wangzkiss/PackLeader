@@ -142,7 +142,7 @@ test('jobs: job_list / job_output / job_kill 工具可用，kill 后状态为 ki
   const reg = new ToolRegistry()
   for (const t of createJobTools(jobs)) reg.register(t)
   const names = reg.all().map((t) => t.name)
-  assert.deepEqual(names.sort(), ['job_kill', 'job_list', 'job_output'])
+  assert.deepEqual(names.sort(), ['job_input', 'job_kill', 'job_list', 'job_output'])
 
   // 跑一个不退出的命令
   const cmd = process.platform === 'win32' ? 'ping -n 30 127.0.0.1' : 'sleep 30'

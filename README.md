@@ -4,7 +4,7 @@
 
 - **零构建后端**：Node.js ≥ 22.18 原生运行 TypeScript，无需打包器即可直接跑 CLI 与 Host；唯一的 npm 运行时依赖 `ssh2` 已随 `server-ops` 技能内嵌（`dbx` 技能另需全局安装 `@dbx-app/mcp-server`，见下文）。
 - **双前端**：命令行（单次执行 / 交互 REPL / 审计 / 撤销 / 性能报告）+ 原生桌面窗口（C# .NET Framework 4.8 + Edge WebView2 + React，无边框黑曜石主题，冷启动约 0.5s，不监听本地端口）。
-- **工具与扩展**：28 个内置工具 + 7 个零 Python 依赖的内置技能插件 + **通用 MCP（Model Context Protocol）多服务支持**（兼容标准 `mcpServers` JSON）。
+- **工具与扩展**：35 个内置工具 + 10 个零 Python 依赖的内置技能插件 + **通用 MCP（Model Context Protocol）多服务支持**（兼容标准 `mcpServers` JSON）。
 - **多会话并发与隔离**：支持多个对话同时运行，每个对话独立记住工作目录、模型与思考等级，互不干扰。
 - **自包含分发**：`npm run dist` 产出精简自解压安装包（~2.6 MB，安装时自动检测/静默下载 Node.js）；`npm run dist:full` 内置 Node.js 运行时（~33.8 MB，离线环境免装 Node / Python 开箱即用）。
 
@@ -146,19 +146,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -Incl
 
 | 产物 | 典型大小 | 说明 |
 |---|---|---|
-| `dist/PackLeader-Setup-0.1.4.exe` | ~2.6 MB | 精简版图形自解压安装包（PLGZ 流式 GZip 压缩），支持快捷方式、开机自启、覆盖升级、应用和功能卸载 |
-| `dist/PackLeader-0.1.4-portable.zip` | ~2.1 MB | 精简版便携包，解压后双击 `PackLeader.exe` 即可运行（需系统已装 Node.js ≥ 22.18） |
-| `dist/PackLeader-Setup-0.1.4-full.exe` | ~33.8 MB | 自包含版安装包（内置 Node.js 运行时），离线环境免装 Node / Python |
-| `dist/PackLeader-0.1.4-portable-full.zip` | ~33.7 MB | 自包含版便携包 |
+
 
 打包脚本会自动剥离 `ssh2` 原生模块的无用编译残留（`obj/`、`*.pdb`、`*.lib`、`*.sln` 等）与临时备份文件，并单独编译轻量化 `Uninstall.exe`（~0.6 MB，不含 payload）。
 
 ### 3. 安装与卸载命令
 
 ```powershell
-dist\PackLeader-Setup-0.1.4.exe                  # 图形界面安装（默认装到 %LOCALAPPDATA%\Programs\PackLeader）
-dist\PackLeader-Setup-0.1.4.exe /S               # 静默安装
-dist\PackLeader-Setup-0.1.4.exe --uninstall /S   # 静默卸载（默认保留 ~/.packleader 下的会话与配置）
+
 ```
 
 卸载时默认保留历史会话与 `config.json`；在卸载界面勾选「同时删除会话记录和配置」（或加 `--purge`）才会清理数据目录。
@@ -167,18 +162,7 @@ dist\PackLeader-Setup-0.1.4.exe --uninstall /S   # 静默卸载（默认保留 ~
 
 ## 四、核心功能
 
-### 1. 工具体系（28 内置 + 7 内置技能 + 无限外部 MCP）
 
-| 类别 | 工具 |
-|---|---|
-| 文件（12） | `read`（支持 `offset`/`limit`、`ranges` 多段读与读缓存）、`write`、`edit`（唯一命中校验与行/列级报错提示）、`glob`、`grep`（带时间预算）、`list`、`find`、`outline`、`stat`、`hash`、`move`、`remove` |
-| 运行时（6） | `shell`、`logtail`（自动识别 UTF-8 / UTF-16 / GBK）、`processlist`、`netprobe`、`sysstat`、`waitfor` |
-| 后台作业（3） | `job_output`（按字节游标增量读，支持 `wait_ms` / `until_exit`）、`job_list`（列出本进程的作业）、`job_kill`（杀整棵进程树）。`shell` 传 `background: true` 立刻返回作业号；前台命令超时也不杀进程，自动转后台继续跑 |
-| 网络（1） | `web_fetch`（抓取 http(s) 页面并转纯文本，带标题与截断；内置 SSRF 防护，拒绝内网/保留地址，重定向逐跳复检） |
-| 视觉（2） | `screenshot`（窗口/整屏截图，支持先点击再截）、`view_image`（将图片交回多模态模型） |
-| 协作与记忆（4） | `todo_write`（执行方案进度卡）、`ask`（向用户发起列表选项提问）、`remember`（按工作目录持久化长期记忆，支持撤销）、`subagent`（把独立调研任务委派给子会话，只回结论，不占父会话上下文） |
-| 内置技能（7） | `archery`（生产库只读查询）、`jumpserver`（堡垒机命令执行）、`eo`（Jenkins + GitLab 发版部署）、`devops`（Redmine 问题查询流转）、`server-ops`（开发/测试服务器 SSH）、`dbx`（开发/测试库访问）、`knowledge`（本地 Markdown 知识库查阅） |
-| 外部 MCP（动态） | 已连接的外部 MCP 服务工具自动注册为 `mcp__<服务名>__<工具名>` |
 
 - 只读工具同批并发执行，写类工具串行独占执行，结果按模型调用顺序落盘。
 - 超长工具输出按字节预算保留头尾（不切碎多字节字符），完整内容落盘至 `spill/` 并附路径。
@@ -231,7 +215,7 @@ dist\PackLeader-Setup-0.1.4.exe --uninstall /S   # 静默卸载（默认保留 ~
 - **会话级模型与思考等级隔离**：在某个对话底部切换模型或思考等级（`跟随模型 / 快速 / 标准 / 深入`）只对当前对话生效（存于 `sessions/<id>/meta.json`），不影响其他对话与全局默认配置；悬停模型胶囊可查看当前生效范围。
 - **多会话并发、排队与插话**：可同时在多个会话里运行任务；运行中按 Enter 将消息加入待发送队列，轮次结束后自动发送，也可点击「立即发送」在步骤边界插话。
 - **可续跑 / 可撤销 / 可分叉 / 全文检索**：所有事件以 append-only JSONL 落盘；写前自动快照支持按轮次 `pl undo` 回滚；支持从任意历史轮次分叉新会话、侧栏跨会话 FTS5 中英文搜索、拖拽会话移组、托盘常驻与 `Ctrl+滚轮` 缩放（带安全上下限）。
-- **长上下文压缩与自动验证闭环**：支持三级上下文压缩（优先压缩工具结果，保护历史助手结论不被截断或污染模型输出）+ `/compact` 持久化摘要；修改代码后自动识别并运行项目测试（`npm`/`pnpm`/`yarn`/`cargo`/`go`/`pytest`），失败结果回灌给模型自修。
+
 
 ---
 

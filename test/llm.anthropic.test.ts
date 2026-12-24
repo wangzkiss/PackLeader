@@ -121,11 +121,16 @@ describe('Anthropic Messages API 流式请求与解析', () => {
       assert.equal(seenUrl, '/apps/anthropic/v1/messages')
       assert.equal(seenHeaders['x-api-key'], 'sk-test-anthropic')
       assert.equal(seenHeaders['anthropic-version'], '2023-06-01')
-      assert.equal(seenBody.system, '你是助手')
+      assert.equal(seenHeaders['anthropic-beta'], 'prompt-caching-2024-07-31')
+      // system / 最后一个 tool / 倒数第 2 条消息均自动注入 ephemeral Prompt Caching 断点
+      assert.deepEqual(seenBody.system, [{ type: 'text', text: '你是助手', cache_control: { type: 'ephemeral' } }])
       assert.equal(seenBody.reasoning_effort, undefined, '不应向 Anthropic 协议透传 reasoning_effort')
       assert.equal(seenBody.tools[0].input_schema.type, 'object')
-      // 两条连续 tool_result 应被合并进同一条 user 消息
+      assert.deepEqual(seenBody.tools[0].cache_control, { type: 'ephemeral' })
+      // 两条连续 tool_result 应被合并进同一条 user 消息；倒数第 2 条消息末尾块应带 cache_control
       assert.equal(seenBody.messages.length, 3)
+      const prevBlocks = seenBody.messages[1].content
+      assert.deepEqual(prevBlocks[prevBlocks.length - 1].cache_control, { type: 'ephemeral' })
       assert.equal(seenBody.messages[2].role, 'user')
       assert.equal(seenBody.messages[2].content.length, 2)
       assert.equal(seenBody.messages[2].content[0].type, 'tool_result')

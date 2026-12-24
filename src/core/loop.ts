@@ -34,6 +34,7 @@ import { RepeatToolGuard, callSignature } from './guard.ts'
 import type { Attachment, Decision, LlmMessage, ToolCall, ToolResult } from './types.ts'
 import type { DiffPreview } from './diff.ts'
 import { detectVerifier, looksPassedDespiteExit, runVerifier, type VerifyResult } from './verify.ts'
+import { estimateCallCostRmb } from './usage.ts'
 import { LlmError, type OpenAiClient } from '../llm/openai.ts'
 
 export interface PendingInsert {
@@ -97,6 +98,14 @@ export interface AgentOptions {
   vision?: boolean
   /** 轮内待注入的插话队列（由宿主推入，循环在步骤边界统一落盘，避免与在途 LLM/工具调用因果倒置） */
   insertQueue?: PendingInsert[]
+  /** 费用预算提醒与熔断护栏 */
+  budget?: {
+    perTurnRmb?: number
+    dailyRmb?: number
+    action?: 'warn' | 'pause'
+    /** 查询今日已花费用（不含本轮）的回调 */
+    dailySpentRmb?: () => number
+  }
 }
 
 export interface CompactionOutcome {
@@ -231,6 +240,8 @@ export class Agent {
   private insertQueue: PendingInsert[]
   /** 本会话内已授权「同类操作不再问」的 key（tool:目标） */
   private readonly sessionAllowed = new Set<string>()
+  /** 本会话内通过 tool_search 激活的延迟工具名（单调追加，保 Prompt Cache） */
+  private readonly activatedTools = new Set<string>()
   /** 可逐轮设置：GUI 点「停止」时中断当前轮，不需要重建 Agent */
   signal?: AbortSignal
   /** 当前正在等待审批的请求 id */
@@ -395,7 +406,7 @@ export class Agent {
         }
       }
     }
-    const toolsTokens = estimateTextTokens(JSON.stringify(tools.schemas()))
+    const toolsTokens = estimateTextTokens(JSON.stringify(tools.schemas(this.activatedTools)))
     return estimateMessagesTokens(msgs) + activeImages * IMAGE_TOKEN_WEIGHT + toolsTokens
   }
 
@@ -525,7 +536,7 @@ export class Agent {
           ...prefix,
           { role: 'user', content: COMPACTION_INSTRUCTION },
         ],
-        tools: tools.schemas(),
+        tools: tools.schemas(this.activatedTools),
         signal: this.signal,
       })
       summary = res.text.trim()
@@ -706,19 +717,23 @@ export class Agent {
     })()
     const danger = toolDanger ?? (cmdText ? dangerOf(cmdText) : null)
     const allowKey = `${tool.name}:${targets[0] ?? (cmdText.slice(0, 120) || '*')}`
-    // 所有 target 都要过边界：一次 move 有 from/to 两个，只看第一个等于没查
-    let gate = policy.gate(tool.permission, targets, cmdText)
-    // 危险命令：full 档也要问一次
-    if (danger) gate = 'ask'
+    // 所有 target 都要过边界：一次 move 有 from/to 两个，只看第一个等于没查；同时传入 tool.name 走细粒度权限规则
+    let gate = policy.gate(tool.permission, targets, cmdText, tool.name)
+    // 危险命令：full 档也要问一次（除非已被 deny 规则拦截）
+    if (danger && gate !== 'deny') gate = 'ask'
     let decision: Decision | undefined
     let autoApproved = false
     if (gate === 'deny') {
       decision = 'denied'
       const outside = policy.outsideOf(targets)
       const reason =
-        policy.mode === 'read-only'
-          ? `read-only 模式下不允许 ${tool.name}`
-          : `路径越界（${policy.mode}）：${outside ?? targets[0] ?? ''}`
+        tool.permission === 'read'
+          ? `权限规则禁止访问 ${tool.name}（${targets[0] ?? ''}）`
+          : policy.mode === 'read-only'
+            ? `read-only 模式下不允许 ${tool.name}`
+            : outside
+              ? `路径越界（${policy.mode}）：${outside}`
+              : `权限规则拒绝执行 ${tool.name}`
       const result: ToolResult = { ok: false, content: `已拒绝：${reason}`, ms: 0 }
       await session.append({ kind: 'approval/decided', reqId: `deny-${startedAt}`, decision })
       audit.recordApproval({
@@ -839,6 +854,9 @@ export class Agent {
           signal: this.signal,
           ask: this.opts.ask,
           sessionId: session.id,
+          activateTools: (names: string[]) => {
+            for (const n of names) this.activatedTools.add(n)
+          },
         },
         call.args,
       )
@@ -914,6 +932,9 @@ export class Agent {
     const repeatGuard = new RepeatToolGuard()
     let consecutiveEmptyArgFails = 0
     let userMsgCount = session.userMessageCount
+    let turnCostRmb = 0
+    let budgetAlerted = false
+    let budgetApprovedToContinue = false
     this.lastAutoCompactStep = -999
 
     try {
@@ -985,7 +1006,7 @@ export class Agent {
           }
           res = await llm.chat({
             messages,
-            tools: tools.schemas(),
+            tools: tools.schemas(this.activatedTools),
             signal: this.signal,
             onText: (c) => renderer?.onText?.(c),
             onReasoning: (c) => renderer?.onReasoning?.(c),
@@ -1003,7 +1024,7 @@ export class Agent {
             messages = buildStepMessages(tightBudget)
             res = await llm.chat({
               messages,
-              tools: tools.schemas(),
+              tools: tools.schemas(this.activatedTools),
               signal: this.signal,
               onText: (c) => renderer?.onText?.(c),
               onReasoning: (c) => renderer?.onReasoning?.(c),
@@ -1019,7 +1040,7 @@ export class Agent {
             messages = buildStepMessages(tightBudget)
             res = await llm.chat({
               messages,
-              tools: tools.schemas(),
+              tools: tools.schemas(this.activatedTools),
               signal: this.signal,
               onText: (c) => renderer?.onText?.(c),
               onReasoning: (c) => renderer?.onReasoning?.(c),
@@ -1041,7 +1062,7 @@ export class Agent {
             })
             res = await llm.chat({
               messages,
-              tools: tools.schemas(),
+              tools: tools.schemas(this.activatedTools),
               signal: this.signal,
               onText: (c) => renderer?.onText?.(c),
               onReasoning: (c) => renderer?.onReasoning?.(c),
@@ -1084,7 +1105,7 @@ export class Agent {
           step,
           model: llm.cfg.model,
           msgs: messages.length,
-          toolsN: tools.all().length,
+          toolsN: tools.visible(this.activatedTools).length,
           prompt: res.usage.prompt,
           completion: res.usage.completion,
           cacheRead: res.usage.cacheRead,
@@ -1095,6 +1116,41 @@ export class Agent {
         })
         renderer?.onAssistantEnd?.(res.text)
         if (res.text) finalText = res.text
+
+        // 费用预算护栏：按步累加实时费用，超限时按 warn / pause 处理
+        const budget = this.opts.budget
+        if (budget && (budget.perTurnRmb || budget.dailyRmb) && !budgetApprovedToContinue) {
+          turnCostRmb += estimateCallCostRmb(llm.cfg.model, res.usage)
+          const dailyTotal = (budget.dailySpentRmb ? budget.dailySpentRmb() : 0) + turnCostRmb
+          const hitTurn = typeof budget.perTurnRmb === 'number' && budget.perTurnRmb > 0 && turnCostRmb >= budget.perTurnRmb
+          const hitDaily = typeof budget.dailyRmb === 'number' && budget.dailyRmb > 0 && dailyTotal >= budget.dailyRmb
+          if (hitTurn || hitDaily) {
+            const detailMsg = hitTurn
+              ? `本轮费用已达 ¥${turnCostRmb.toFixed(4)}（上限 ¥${budget.perTurnRmb!.toFixed(2)}）`
+              : `今日累计费用已达 ¥${dailyTotal.toFixed(4)}（上限 ¥${budget.dailyRmb!.toFixed(2)}）`
+            if (budget.action === 'pause' && res.toolCalls.length > 0) {
+              const reqId = `budget-${Date.now()}`
+              const dec = await this.opts.broker.decide({
+                reqId,
+                tool: 'budget',
+                reason: `费用预算触发熔断：${detailMsg}，是否允许继续本轮执行？`,
+                detail: detailMsg,
+              })
+              if (dec === 'allowed-once' || dec === 'allowed-session') {
+                budgetApprovedToContinue = true
+                renderer?.onNotice?.(`已放行预算上限，继续执行（${detailMsg}）`)
+              } else {
+                renderer?.onNotice?.(`已按预算熔断终止本轮：${detailMsg}`)
+                reason = 'cancelled'
+                await session.append({ kind: 'step/end', turn, step, toolCalls: 0 })
+                break
+              }
+            } else if (!budgetAlerted) {
+              budgetAlerted = true
+              renderer?.onNotice?.(`费用预算提醒：${detailMsg}`)
+            }
+          }
+        }
 
         if (!res.toolCalls.length) {
           await session.append({ kind: 'step/end', turn, step, toolCalls: 0 })

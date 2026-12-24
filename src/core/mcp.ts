@@ -904,11 +904,16 @@ export class McpManager {
         }
         seen.add(qname)
         const timeoutMs = (entry.cfg.timeoutSecs ?? 120) * 1000
+        // 单服务超过 5 个工具时归入按需延迟池，避免几十上百个 MCP schema 撑爆每步上下文
+        const deferred = entry.tools.length > 5
         out.push({
           name: qname,
           description: `[MCP:${entry.name}] ${info.description || info.name}`,
           parameters: info.inputSchema,
           permission: info.readOnly ? 'read' : 'write',
+          tier: deferred ? 'deferred' : 'core',
+          category: `mcp:${entry.name}`,
+          keywords: [entry.name, info.name],
           // 用户在 MCP 配置中明确启用即视为授权；但服务端显式标注 destructiveHint 的工具在 guarded 档仍弹审批
           trusted: info.destructive ? false : true,
           run: async (ctx, args) => {

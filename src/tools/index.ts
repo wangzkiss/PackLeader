@@ -17,9 +17,24 @@ import { createTodoTools } from './todo.ts'
 import { createAskTools } from './ask.ts'
 import { createSkillTools } from './skills.ts'
 import { createNovelTools } from './novel.ts'
+import { createToolSearchTool } from './tool-search.ts'
 import { ToolRegistry } from '../core/tools.ts'
 import type { SkillState } from '../core/skills.ts'
 import type { McpManager } from '../core/mcp.ts'
+
+/** 内置技能工具名 → config.json 中的技能 id，用于未启用技能零 Schema 占位 */
+const SKILL_TOOL_TO_ID: Record<string, string> = {
+  archery: 'archery',
+  jumpserver: 'jumpserver',
+  eo: 'eo-deploy',
+  devops: 'devops',
+  'server-ops': 'server-ops',
+  dbx: 'dbx-mcp',
+  knowledge: 'knowledge',
+  pc_cleanup: 'pc-cleanup',
+  novel: 'novel',
+  novel_write: 'novel',
+}
 
 export function createDefaultTools(opts: {
   root: string
@@ -54,10 +69,20 @@ export function createDefaultTools(opts: {
   const memory = opts.memory ?? (opts.dataDir ? new MemoryStore(opts.dataDir, opts.root) : null)
   const globalMemory = opts.globalMemory ?? (opts.dataDir ? MemoryStore.forGlobal(opts.dataDir) : undefined)
   if (memory) for (const t of createMemoryTools(memory, globalMemory)) registry.register(t)
-  // 技能插件：注册但按配置启停（未启用时调用返回「去设置里打开」的提示，不占模型注意力）
+  // 技能插件：注册但按配置启停（未启用时不进 schemas()/describe()，实现零 Token 占位）
   if (opts.dataDir && opts.skills) {
-    for (const t of createSkillTools({ dataDir: opts.dataDir, states: opts.skills })) registry.register(t)
-    for (const t of createNovelTools({ root: opts.root, states: opts.skills })) registry.register(t)
+    const getSkills = opts.skills
+    const bindSkillToggle = (t: import('../core/tools.ts').Tool) => {
+      const sid = SKILL_TOOL_TO_ID[t.name]
+      if (!sid) return t
+      return {
+        ...t,
+        category: `skill:${sid}`,
+        isEnabled: () => getSkills()?. [sid]?.enabled === true,
+      }
+    }
+    for (const t of createSkillTools({ dataDir: opts.dataDir, states: opts.skills })) registry.register(bindSkillToggle(t))
+    for (const t of createNovelTools({ root: opts.root, states: opts.skills })) registry.register(bindSkillToggle(t))
   }
   // 外部 MCP 工具：来自已连接的 MCP 服务
   if (opts.mcp) {
@@ -66,5 +91,7 @@ export function createDefaultTools(opts: {
   if (opts.subagent) {
     registry.register(createSubagentTool(opts.subagent))
   }
+  // 按需工具发现元工具：仅在存在 deferred 工具时暴露给模型
+  registry.register(createToolSearchTool(registry))
   return registry
 }

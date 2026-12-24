@@ -15,7 +15,8 @@ import { ApprovalBroker } from './core/approval.ts'
 import { Checkpoints } from './core/checkpoint.ts'
 import { Agent, type PendingInsert, type Renderer } from './core/loop.ts'
 import { estimateMessagesTokens, estimateTextTokens } from './core/compact.ts'
-import { Policy } from './core/policy.ts'
+import { Policy, loadProjectPermissionRules, mergePermissionRules } from './core/policy.ts'
+import { setCustomModelPrices } from './core/usage.ts'
 import { Session } from './core/session.ts'
 import {
   PERF_MODES,
@@ -35,6 +36,7 @@ import { registerSecret } from './core/redact.ts'
 import { formatSkillsContext, registerSkillSecrets, type SkillState } from './core/skills.ts'
 import { McpManager, formatMcpConfigJson, registerMcpSecrets, type McpServersMap } from './core/mcp.ts'
 import { MemoryStore } from './core/memory.ts'
+import { formatProjectRulesContext } from './core/project-rules.ts'
 import { ReadModel } from './core/readmodel.ts'
 import type { Mode } from './core/types.ts'
 import { OpenAiClient } from './llm/openai.ts'
@@ -145,6 +147,9 @@ async function main(): Promise<void> {
 
   const { Audit: AuditClass } = await import('./core/audit.ts')
   const audit: Audit = await AuditClass.open(join(opts.dataDir, 'audit.sqlite'), { logsDir: logsRoot })
+  setCustomModelPrices(saved.customPrices)
+  const globalPermRules = saved.permissionRules
+  const budgetCfg = saved.budget
   registerSecret(opts.apiKey)
   let skillStates: Record<string, SkillState> | undefined = saved.skills
   registerSkillSecrets(skillStates)
@@ -181,7 +186,7 @@ async function main(): Promise<void> {
     extraBody: reasoningExtraBody(reasoning),
     ...opts.llmTimeouts,
   })
-  const policy = new Policy(opts.root, opts.mode)
+  const policy = new Policy(opts.root, opts.mode, mergePermissionRules(globalPermRules, loadProjectPermissionRules(opts.root)))
   let session!: Session
   let agent!: Agent
   let tools!: ReturnType<typeof createDefaultTools>
@@ -228,7 +233,8 @@ async function main(): Promise<void> {
   const policyOf = (s: Session): Policy => {
     let p = sessionPolicies.get(s.id)
     if (!p) {
-      p = new Policy(rootOf(s), policy.mode)
+      const r = rootOf(s)
+      p = new Policy(r, policy.mode, mergePermissionRules(globalPermRules, loadProjectPermissionRules(r)))
       sessionPolicies.set(s.id, p)
     }
     return p
@@ -444,6 +450,7 @@ async function main(): Promise<void> {
       systemPrompt: MEMORY_RULE_PROMPT,
       runtimeContext: async () =>
         [
+          await formatProjectRulesContext({ root: sessRoot, dataDir: opts.dataDir }),
           formatMemoryContext(await curMemory.all(), await globalMemory.all()),
           formatSkillsContext(skillStates, { root: sessRoot }),
           mcpManager.describeForContext(),
@@ -455,6 +462,14 @@ async function main(): Promise<void> {
       vision: opts.vision,
       insertQueue: overrides?.insertQueue,
       contextWindow: () => contextWindowFor(sessLlm.cfg.model),
+      ...(budgetCfg
+        ? {
+            budget: {
+              ...budgetCfg,
+              dailySpentRmb: () => audit.queryUsageReport({ range: 'today', recentLimit: 1 }).summary.costRmb,
+            },
+          }
+        : {}),
     })
   }
 

@@ -478,6 +478,28 @@ const openAiResponsesAdapter: HttpProtocolAdapter = {
   },
 }
 
+/** 为 Anthropic 消息列表的指定下标附加 ephemeral Prompt Caching 断点（最多使用 3 个断点，低于官方 4 断点上限） */
+function markAnthropicCacheBreakpoint(
+  messages: Array<{ role: 'user' | 'assistant'; content: string | Array<Record<string, unknown>> }>,
+  index: number,
+): Array<{ role: 'user' | 'assistant'; content: string | Array<Record<string, unknown>> }> {
+  if (index < 0 || index >= messages.length) return messages
+  return messages.map((msg, i) => {
+    if (i !== index) return msg
+    if (typeof msg.content === 'string') {
+      return {
+        role: msg.role,
+        content: [{ type: 'text', text: msg.content, cache_control: { type: 'ephemeral' } }],
+      }
+    }
+    if (!msg.content.length) return msg
+    const blocks = msg.content.map((b, bi) =>
+      bi === msg.content.length - 1 ? { ...b, cache_control: { type: 'ephemeral' } } : b,
+    )
+    return { role: msg.role, content: blocks }
+  })
+}
+
 const anthropicAdapter: HttpProtocolAdapter = {
   style: 'anthropic',
   buildRequest(input) {
@@ -485,25 +507,40 @@ const anthropicAdapter: HttpProtocolAdapter = {
     const wire = toAnthropicWire(input.messages)
     const extra: Record<string, unknown> = { ...(input.extraBody ?? {}) }
     delete extra.reasoning_effort
+    const disableCache = extra.disablePromptCaching === true
+    delete extra.disablePromptCaching
+
+    const systemPayload = wire.system
+      ? disableCache
+        ? wire.system
+        : [{ type: 'text', text: wire.system, cache_control: { type: 'ephemeral' } }]
+      : undefined
+    const cachedMessages =
+      !disableCache && wire.messages.length >= 2
+        ? markAnthropicCacheBreakpoint(wire.messages, wire.messages.length - 2)
+        : wire.messages
+
     const body: Record<string, unknown> = {
       model: input.model,
       max_tokens: input.maxTokens ?? 8192,
-      ...(wire.system ? { system: wire.system } : {}),
-      messages: wire.messages,
+      ...(systemPayload !== undefined ? { system: systemPayload } : {}),
+      messages: cachedMessages,
       stream: true,
       ...(extra.thinking ? {} : { temperature: input.temperature }),
       ...extra,
     }
     if (input.tools.length) {
-      body.tools = input.tools.map((t) => ({
+      body.tools = input.tools.map((t, idx) => ({
         name: t.name,
         description: t.description,
         input_schema: t.parameters,
+        ...(!disableCache && idx === input.tools.length - 1 ? { cache_control: { type: 'ephemeral' } } : {}),
       }))
     }
     const headers: Record<string, string> = {
       'content-type': 'application/json',
       'anthropic-version': '2023-06-01',
+      ...(!disableCache ? { 'anthropic-beta': 'prompt-caching-2024-07-31' } : {}),
       ...(input.apiKey ? { 'x-api-key': input.apiKey } : {}),
       accept: 'text/event-stream',
     }

@@ -222,6 +222,7 @@ export function createFsTools(root: string): Tool[] {
       required: ['path'],
     },
     permission: 'read',
+    targets: (args) => (typeof args.path === 'string' && args.path.trim() ? [abs(args.path)] : []),
     async run(ctx, args) {
       const file = abs(needString(args, 'path'))
       const st = await stat(file)
@@ -583,6 +584,7 @@ export function createFsTools(root: string): Tool[] {
       required: ['pattern'],
     },
     permission: 'read',
+    targets: (args) => (typeof args.path === 'string' && args.path.trim() ? [abs(args.path)] : []),
     async run(ctx, args) {
       const pattern = needString(args, 'pattern').replace(/\\/g, '/')
       const re = toRegExp(pattern)
@@ -634,6 +636,7 @@ export function createFsTools(root: string): Tool[] {
       required: ['pattern'],
     },
     permission: 'read',
+    targets: (args) => (typeof args.path === 'string' && args.path.trim() ? [abs(args.path)] : []),
     async run(ctx, args) {
       const source = needString(args, 'pattern')
       let re: RegExp
@@ -749,6 +752,7 @@ export function createFsTools(root: string): Tool[] {
       required: [],
     },
     permission: 'read',
+    targets: (args) => (typeof args.path === 'string' && args.path.trim() ? [abs(args.path)] : []),
     async run(ctx, args) {
       const target = abs(optString(args, 'path') ?? '.')
       const depth = Math.min(8, Math.max(1, optNumber(args, 'depth') ?? 1))
@@ -833,6 +837,7 @@ export function createFsTools(root: string): Tool[] {
       required: ['path', 'pattern'],
     },
     permission: 'read',
+    targets: (args) => (typeof args.path === 'string' && args.path.trim() ? [abs(args.path)] : []),
     async run(ctx, args) {
       const pattern = needString(args, 'pattern').replace(/\\/g, '/')
       // 文件名查找不分大小写（*.LOG 和 *.log 是同一件事）
@@ -909,6 +914,7 @@ export function createFsTools(root: string): Tool[] {
       required: ['path'],
     },
     permission: 'read',
+    targets: (args) => (typeof args.path === 'string' && args.path.trim() ? [abs(args.path)] : []),
     async run(ctx, args) {
       const target = abs(needString(args, 'path'))
       const langArg = optString(args, 'lang')?.toLowerCase()

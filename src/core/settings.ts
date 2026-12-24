@@ -14,7 +14,18 @@ import { join } from 'node:path'
 import type { Mode } from './types.ts'
 import { cleanSkills, mergeSkills, type SkillState } from './skills.ts'
 import { cleanMcpServers, type McpServersMap } from './mcp.ts'
+import { cleanPermissionRules, type PermissionRules } from './policy.ts'
+import type { CustomModelPrice } from './usage.ts'
 import { DEFAULT_UPDATE_FEED_URL, type UpdateMode } from './updater.ts'
+
+export interface BudgetSettings {
+  /** 单轮费用阈值（人民币元） */
+  perTurnRmb?: number
+  /** 单日费用阈值（人民币元） */
+  dailyRmb?: number
+  /** 超限动作：warn 仅提醒（默认）/ pause 弹窗确认是否继续 */
+  action?: 'warn' | 'pause'
+}
 
 export const UPDATE_MODES = ['auto', 'notify', 'manual'] as const
 export interface UpdateSettings {
@@ -131,6 +142,12 @@ export interface Settings {
   agyPath?: string
   /** Antigravity CLI 额外工作目录（每次对话自动作为 --add-dir 传入） */
   agyAddDirs?: string[]
+  /** 持久化细粒度权限规则（allow / ask / deny） */
+  permissionRules?: PermissionRules
+  /** 费用预算提醒与熔断护栏 */
+  budget?: BudgetSettings
+  /** 自定义模型单价表（人民币 / 1M tokens，覆盖内置单价） */
+  customPrices?: CustomModelPrice[]
 }
 
 /** 超时类字段的取值范围（秒）：手改坏了也不会把客户端设成 0 秒或者 100 小时 */
@@ -237,6 +254,36 @@ function coerce(raw: unknown): Settings {
       .filter(Boolean)
       .slice(0, 12)
     if (dirs.length) out.agyAddDirs = dirs
+  }
+  const permRules = cleanPermissionRules(obj.permissionRules)
+  if (permRules) out.permissionRules = permRules
+  if (obj.budget && typeof obj.budget === 'object' && !Array.isArray(obj.budget)) {
+    const b = obj.budget as Record<string, unknown>
+    const bud: BudgetSettings = {}
+    const pt = Number(b.perTurnRmb)
+    if (Number.isFinite(pt) && pt > 0) bud.perTurnRmb = pt
+    const dr = Number(b.dailyRmb)
+    if (Number.isFinite(dr) && dr > 0) bud.dailyRmb = dr
+    if (b.action === 'warn' || b.action === 'pause') bud.action = b.action
+    if (Object.keys(bud).length) out.budget = bud
+  }
+  if (Array.isArray(obj.customPrices)) {
+    const prices: CustomModelPrice[] = []
+    for (const item of obj.customPrices) {
+      if (!item || typeof item !== 'object') continue
+      const p = item as Record<string, unknown>
+      const pattern = typeof p.pattern === 'string' ? p.pattern.trim() : ''
+      const input = Number(p.input)
+      const output = Number(p.output)
+      if (!pattern || !Number.isFinite(input) || input < 0 || !Number.isFinite(output) || output < 0) continue
+      const rec: CustomModelPrice = { pattern, input, output }
+      const cr = Number(p.cacheRead)
+      if (Number.isFinite(cr) && cr >= 0) rec.cacheRead = cr
+      const cw = Number(p.cacheWrite)
+      if (Number.isFinite(cw) && cw >= 0) rec.cacheWrite = cw
+      prices.push(rec)
+    }
+    if (prices.length) out.customPrices = prices.slice(0, 50)
   }
   if (obj.update && typeof obj.update === 'object' && !Array.isArray(obj.update)) {
     const u = obj.update as Record<string, unknown>
@@ -525,6 +572,30 @@ export async function saveSettings(
     const dirs = patch.agyAddDirs.map((d) => d.trim()).filter(Boolean).slice(0, 12)
     if (dirs.length) merged.agyAddDirs = dirs
     else delete merged.agyAddDirs
+  }
+  if (patch.permissionRules !== undefined) {
+    const cleaned = cleanPermissionRules(patch.permissionRules)
+    if (cleaned) merged.permissionRules = cleaned
+    else delete merged.permissionRules
+  }
+  if (patch.budget !== undefined) {
+    const nextBud: BudgetSettings = {}
+    if (typeof patch.budget.perTurnRmb === 'number' && Number.isFinite(patch.budget.perTurnRmb) && patch.budget.perTurnRmb > 0) {
+      nextBud.perTurnRmb = patch.budget.perTurnRmb
+    }
+    if (typeof patch.budget.dailyRmb === 'number' && Number.isFinite(patch.budget.dailyRmb) && patch.budget.dailyRmb > 0) {
+      nextBud.dailyRmb = patch.budget.dailyRmb
+    }
+    if (patch.budget.action === 'warn' || patch.budget.action === 'pause') nextBud.action = patch.budget.action
+    if (Object.keys(nextBud).length) merged.budget = nextBud
+    else delete merged.budget
+  }
+  if (patch.customPrices !== undefined) {
+    const list = patch.customPrices
+      .filter((p) => p && typeof p.pattern === 'string' && p.pattern.trim() && Number.isFinite(p.input) && Number.isFinite(p.output))
+      .slice(0, 50)
+    if (list.length) merged.customPrices = list
+    else delete merged.customPrices
   }
   // 自动更新配置：增量合并 feedUrl / mode
   if (patch.update !== undefined) {

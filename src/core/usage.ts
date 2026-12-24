@@ -107,6 +107,64 @@ interface ModelPrice {
   output: number
 }
 
+/** 用户自定义模型单价配置（存 config.json，优先于内置 MODEL_PRICES 匹配） */
+export interface CustomModelPrice {
+  /** 模型名子串或正则（不区分大小写） */
+  pattern: string
+  input: number
+  cacheRead?: number
+  cacheWrite?: number
+  output: number
+}
+
+let customCompiledPrices: ModelPrice[] = []
+
+/** 更新运行时自定义模型单价表（非法正则自动降级为字面子串匹配） */
+export function setCustomModelPrices(list: CustomModelPrice[] | undefined): void {
+  if (!Array.isArray(list) || !list.length) {
+    customCompiledPrices = []
+    return
+  }
+  const out: ModelPrice[] = []
+  for (const item of list) {
+    if (!item || typeof item.pattern !== 'string' || !item.pattern.trim()) continue
+    const input = Number(item.input)
+    const output = Number(item.output)
+    if (!Number.isFinite(input) || input < 0 || !Number.isFinite(output) || output < 0) continue
+    let re: RegExp
+    try {
+      re = new RegExp(item.pattern.trim(), 'i')
+    } catch {
+      const escaped = item.pattern.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      re = new RegExp(escaped, 'i')
+    }
+    const cacheRead = Number.isFinite(Number(item.cacheRead)) && Number(item.cacheRead) >= 0 ? Number(item.cacheRead) : input * 0.1
+    const cacheWrite = Number.isFinite(Number(item.cacheWrite)) && Number(item.cacheWrite) >= 0 ? Number(item.cacheWrite) : input
+    out.push({ pattern: re, input, cacheRead, cacheWrite, output })
+  }
+  customCompiledPrices = out
+}
+
+/** 估算单次模型调用的人民币费用（优先自定义单价表，其次内置单价表） */
+export function estimateCallCostRmb(
+  model: string,
+  usage: { prompt: number; completion: number; cacheRead: number; cacheWrite?: number },
+): number {
+  const m = (model ?? '').trim()
+  const hit =
+    customCompiledPrices.find((p) => p.pattern.test(m)) ??
+    MODEL_PRICES.find((p) => p.pattern.test(m))
+  if (!hit) return 0
+  const uncached = Math.max(0, usage.prompt - usage.cacheRead - (usage.cacheWrite ?? 0))
+  return (
+    (uncached * hit.input +
+      usage.cacheRead * hit.cacheRead +
+      (usage.cacheWrite ?? 0) * hit.cacheWrite +
+      usage.completion * hit.output) /
+    1_000_000
+  )
+}
+
 const MODEL_PRICES: ModelPrice[] = [
   // DeepSeek
   { pattern: /deepseek.*(reasoner|r1)/i, input: 4, cacheRead: 1, cacheWrite: 4, output: 16 },
@@ -144,7 +202,9 @@ export function estimateLlmCostRmb(
 ): { costRmb: number; priced: boolean } {
   const m = model.trim()
   if (!m) return { costRmb: 0, priced: false }
-  const rule = MODEL_PRICES.find((p) => p.pattern.test(m))
+  const rule =
+    customCompiledPrices.find((p) => p.pattern.test(m)) ??
+    MODEL_PRICES.find((p) => p.pattern.test(m))
   if (!rule) return { costRmb: 0, priced: false }
   const cost =
     (inputUncached * rule.input +

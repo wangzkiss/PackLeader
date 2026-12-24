@@ -27,6 +27,8 @@ export interface ToolContext {
   ask?: Asker
   /** 当前会话 id：后台作业按会话归属（界面只画本会话的作业条），独立工具测试时可能没有 */
   sessionId?: string
+  /** 延迟工具激活回调（由 Agent 注入，单调追加进当前会话可见工具集以保持 Prompt Cache 稳定） */
+  activateTools?: (names: string[]) => void
 }
 
 export interface ToolOutcome {
@@ -44,6 +46,14 @@ export interface Tool {
   description: string
   parameters: Record<string, unknown>
   permission: Permission
+  /** 工具加载层级：core 常驻请求体；deferred 仅在目录留一行摘要，模型调用 tool_search 后单调激活 */
+  tier?: 'core' | 'deferred'
+  /** 工具分组标签（如 mcp:github / runtime / skill），供延迟目录聚合与检索 */
+  category?: string
+  /** 供 tool_search 匹配的额外关键词 */
+  keywords?: string[]
+  /** 动态启用判定：返回 false 时不进 schemas()/describe()（省 token），仍保留 get() 兼容显式调用 */
+  isEnabled?: () => boolean
   /** 写类工具声明要快照的绝对路径（缺省则不快照） */
   targets?: (args: Record<string, unknown>) => string[]
   /**
@@ -80,15 +90,75 @@ export class ToolRegistry {
     return [...this.tools.values()]
   }
 
-  schemas(): ToolSchema[] {
-    return this.all().map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }))
+  private isEnabled(t: Tool): boolean {
+    return t.isEnabled ? t.isEnabled() : true
+  }
+
+  /** 是否存在已启用的延迟加载工具 */
+  hasDeferred(): boolean {
+    for (const t of this.tools.values()) {
+      if (t.tier === 'deferred' && this.isEnabled(t)) return true
+    }
+    return false
+  }
+
+  /** 按名称/分组/关键词/描述搜索已启用的延迟工具 */
+  searchDeferred(query: string, limit = 10): Tool[] {
+    const q = query.trim().toLowerCase()
+    const deferred = this.all().filter((t) => t.tier === 'deferred' && this.isEnabled(t))
+    if (!q || q === '*' || q === 'all') return deferred.slice(0, limit)
+    const tokens = q.split(/\s+/).filter(Boolean)
+    const scored: Array<{ tool: Tool; score: number }> = []
+    for (const t of deferred) {
+      const hay = [t.name, t.category ?? '', ...(t.keywords ?? []), t.description].join(' ').toLowerCase()
+      let score = 0
+      if (t.name.toLowerCase().includes(q)) score += 10
+      if ((t.category ?? '').toLowerCase().includes(q)) score += 6
+      for (const tok of tokens) {
+        if (t.name.toLowerCase().includes(tok)) score += 5
+        else if (hay.includes(tok)) score += 2
+      }
+      if (score > 0) scored.push({ tool: t, score })
+    }
+    scored.sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name))
+    return scored.slice(0, limit).map((x) => x.tool)
+  }
+
+  /** 返回当前对模型可见的工具列表（过滤未启用工具；deferred 工具需在 activated 集合中） */
+  visible(activated?: ReadonlySet<string>): Tool[] {
+    return this.all().filter((t) => {
+      if (!this.isEnabled(t)) return false
+      if (t.tier === 'deferred') return Boolean(activated?.has(t.name))
+      return true
+    })
+  }
+
+  schemas(activated?: ReadonlySet<string>): ToolSchema[] {
+    return this.visible(activated).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }))
+  }
+
+  /** 延迟工具池的极简一行目录（不展开完整 schema，大幅节省 token） */
+  deferredCatalog(activated?: ReadonlySet<string>): string {
+    const counts = new Map<string, number>()
+    let total = 0
+    for (const t of this.tools.values()) {
+      if (t.tier !== 'deferred' || !this.isEnabled(t)) continue
+      if (activated?.has(t.name)) continue
+      const cat = t.category || 'extra'
+      counts.set(cat, (counts.get(cat) ?? 0) + 1)
+      total++
+    }
+    if (!total) return ''
+    const parts = [...counts.entries()].map(([k, n]) => `${k}(${n})`).join('、')
+    return `\n按需工具池（共 ${total} 个未加载：${parts}；需要时先调用 tool_search 激活）`
   }
 
   /** 面向模型的清单（用于系统提示） */
-  describe(): string {
-    return this.all()
+  describe(activated?: ReadonlySet<string>): string {
+    const base = this.visible(activated)
       .map((t) => `- ${t.name}(${t.permission})：${t.description.split('\n')[0]}`)
       .join('\n')
+    return `${base}${this.deferredCatalog(activated)}`
   }
 }
 

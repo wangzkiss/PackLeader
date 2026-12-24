@@ -1,0 +1,611 @@
+/**
+ * Host 会话管理、历史回放、压缩、撤销、工作目录切换、用量查询与文件上下文辅助处理器。
+ */
+
+import { appendFileSync, mkdirSync } from 'node:fs'
+import { mkdir, stat, writeFile } from 'node:fs/promises'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import type { Audit } from '../../core/audit.ts'
+import type { Checkpoints, Manifest } from '../../core/checkpoint.ts'
+import type { Agent } from '../../core/loop.ts'
+import type { MemoryStore } from '../../core/memory.ts'
+import type { Policy } from '../../core/policy.ts'
+import type { ReadModel } from '../../core/readmodel.ts'
+import { Session } from '../../core/session.ts'
+import type { JobManager } from '../../tools/jobs.ts'
+import type { HostOpts, SendEvent } from '../protocol.ts'
+
+export interface SessionUsageSnapshot {
+  calls: number
+  prompt: number
+  completion: number
+  cacheRead: number
+  cacheWrite: number
+  latestPrompt: number
+  latestCacheRead: number
+  latestModel: string
+}
+
+export interface SessionCommandCtx {
+  opts: HostOpts
+  logsRoot: string
+  audit: Audit
+  checkpoints: Checkpoints
+  readModel: ReadModel | null
+  jobManager: JobManager
+  sessionPolicies: Map<string, Policy>
+  send: SendEvent
+  getSession: () => Session
+  setSession: (s: Session) => void
+  getAgent: () => Agent
+  getMemory: () => MemoryStore
+  globalMemory: MemoryStore
+  hasActiveRun: (sid: string) => boolean
+  getActiveSession: (sid: string) => Session | undefined
+  stopSessionTurn: (sid: string) => Promise<boolean>
+  attachReadModel: (s: Session) => void
+  adoptSessionRoot: (s: Session) => Promise<void>
+  applyRoot: (dir: string) => void
+  rebuildAgent: (forSession?: Session) => Promise<void>
+  meta: () => { cwd: string; model: string; baseURL: string; mode: string; version: string }
+  state: () => Record<string, unknown>
+  sessionUsage: (forSession?: Session) => SessionUsageSnapshot
+  contextWindowFor: (model: string) => number | null
+  questionPositions: () => Array<{ turn: number; eventIndex: number; text: string; at: number; answer: string }>
+}
+
+/** 收集当前会话相关的文件/目录上下文，供 fs-read 跨目录预览与 Diff 计算使用 */
+export async function collectSessionFileContext(
+  session: Session | null,
+  checkpoints: Checkpoints,
+): Promise<{
+  knownPaths: string[]
+  extraDirs: string[]
+  checkpoints: Manifest[]
+  latestTurn?: number
+}> {
+  const ckpts = session ? await checkpoints.list(session.id).catch(() => []) : []
+  const knownPaths: string[] = []
+  const extraDirs: string[] = []
+  const seenPath = new Set<string>()
+  const seenDir = new Set<string>()
+  const addKnown = (p: unknown) => {
+    if (typeof p !== 'string') return
+    const s = p.trim().replace(/^["'`]|["'`]$/g, '')
+    if (!s || !isAbsolute(s)) return
+    const norm = resolve(s)
+    const key = process.platform === 'win32' ? norm.toLowerCase() : norm
+    if (!seenPath.has(key)) {
+      seenPath.add(key)
+      knownPaths.push(norm)
+    }
+    const d = dirname(norm)
+    const dKey = process.platform === 'win32' ? d.toLowerCase() : d
+    if (!seenDir.has(dKey)) {
+      seenDir.add(dKey)
+      extraDirs.push(d)
+    }
+  }
+  const addDir = (d: unknown) => {
+    if (typeof d !== 'string') return
+    const s = d.trim().replace(/^["'`]|["'`]$/g, '')
+    if (!s || !isAbsolute(s)) return
+    const norm = resolve(s)
+    const key = process.platform === 'win32' ? norm.toLowerCase() : norm
+    if (!seenDir.has(key)) {
+      seenDir.add(key)
+      extraDirs.push(norm)
+    }
+  }
+  for (let i = ckpts.length - 1; i >= 0; i--) {
+    const m = ckpts[i]!
+    addDir(m.cwd)
+    for (const f of m.files) addKnown(f.path)
+  }
+  let latestTurn = 0
+  const evs = session?.events ?? []
+  const absPathRe = /[A-Za-z]:[\\/][^\s"'`<>|*?]+/g
+  for (let i = evs.length - 1; i >= 0; i--) {
+    const ev = evs[i]!
+    if (ev.kind === 'turn/start' && ev.turn > latestTurn) latestTurn = ev.turn
+    if (ev.kind === 'tool/call') {
+      const a = ev.call.args as Record<string, unknown> | undefined
+      if (a && typeof a === 'object') {
+        for (const k of ['path', 'file', 'filePath', 'target', 'from', 'to', 'src', 'dest']) addKnown(a[k])
+        for (const k of ['cwd', 'dir', 'directory', 'root']) addDir(a[k])
+        if (typeof a.command === 'string') {
+          for (const m of a.command.matchAll(absPathRe)) addKnown(m[0].replace(/[),.;:]+$/, ''))
+        }
+      }
+    } else if (ev.kind === 'user/message' && ev.files?.length) {
+      for (const f of ev.files) addKnown(f.path)
+    } else if (ev.kind === 'assistant/message' && ev.text) {
+      for (const m of ev.text.matchAll(absPathRe)) addKnown(m[0].replace(/[),.;:]+$/, ''))
+    }
+  }
+  return {
+    knownPaths,
+    extraDirs,
+    checkpoints: ckpts,
+    latestTurn: latestTurn || undefined,
+  }
+}
+
+export async function handleSessionCommand(
+  cmd: Record<string, unknown>,
+  ctx: SessionCommandCtx,
+): Promise<boolean> {
+  const {
+    opts,
+    logsRoot,
+    audit,
+    checkpoints,
+    readModel,
+    jobManager,
+    sessionPolicies,
+    send,
+    getSession,
+    setSession,
+    getAgent,
+    getMemory,
+    globalMemory,
+    hasActiveRun,
+    getActiveSession,
+    stopSessionTurn,
+    attachReadModel,
+    adoptSessionRoot,
+    applyRoot,
+    rebuildAgent,
+    meta,
+    state,
+    sessionUsage,
+    contextWindowFor,
+    questionPositions,
+  } = ctx
+
+  switch (cmd.cmd) {
+    case 'query-usage': {
+      const reqId = cmd.requestId ?? null
+      const rawRange = String(cmd.range ?? 'month')
+      const range =
+        rawRange === 'today' ||
+        rawRange === '24h' ||
+        rawRange === '7d' ||
+        rawRange === '30d' ||
+        rawRange === 'month' ||
+        rawRange === 'all'
+          ? rawRange
+          : 'month'
+      const month = typeof cmd.month === 'string' && /^\d{4}-\d{2}$/.test(cmd.month) ? cmd.month : undefined
+      const report = audit.queryUsageReport({ range, month, recentLimit: 80 })
+      send({ type: 'usage-report', requestId: reqId, report })
+      return true
+    }
+    case 'cwd': {
+      const dir = resolve(String(cmd.dir ?? ''))
+      try {
+        const st = await stat(dir)
+        if (!st.isDirectory()) {
+          send({ type: 'error', message: `不是有效的文件夹：${dir}` })
+          return true
+        }
+      } catch {
+        send({ type: 'error', message: `目录不存在或无权限访问：${dir}` })
+        return true
+      }
+      const session = getSession()
+      if (hasActiveRun(session.id) && !(await stopSessionTurn(session.id))) {
+        send({ type: 'error', message: '这一轮没停下来（可能有工具不响应），稍后再切目录' })
+        return true
+      }
+      session.meta.cwd = dir
+      await Session.setMeta(opts.dataDir, session.id, { cwd: dir })
+      readModel?.syncMeta([
+        {
+          id: session.id,
+          title: session.title(),
+          group: (session.meta.group ?? '').trim(),
+          cwd: dir,
+          updatedAt: session.events.length ? session.events[session.events.length - 1]!.at : Date.now(),
+          turns: session.events.filter((e) => e.kind === 'turn/start').length,
+        },
+      ])
+      applyRoot(dir)
+      await rebuildAgent()
+      if (!opts.dataDirSet && process.env.LOCALAPPDATA) {
+        const stateDir = join(process.env.LOCALAPPDATA, 'PackLeader')
+        void mkdir(stateDir, { recursive: true })
+          .then(() => writeFile(join(stateDir, 'last-cwd.txt'), dir, 'utf8'))
+          .catch(() => {})
+      }
+      send({ type: 'cwd', cwd: dir })
+      return true
+    }
+    case 'new-session': {
+      const group = typeof cmd.group === 'string' ? cmd.group.trim() : ''
+      const next = await Session.create(opts.dataDir, meta())
+      if (group) {
+        await Session.setMeta(opts.dataDir, next.id, { group })
+        next.meta.group = group
+      }
+      setSession(next)
+      attachReadModel(next)
+      await rebuildAgent()
+      send(state())
+      if (group) {
+        const items = await Session.list(opts.dataDir)
+        readModel?.syncMeta(items)
+        send({ type: 'sessions', items })
+      }
+      return true
+    }
+    case 'delete-session': {
+      const id = String(cmd.id ?? '')
+      if (hasActiveRun(id) && !(await stopSessionTurn(id))) {
+        send({ type: 'error', message: '这一轮没停下来（可能有工具不响应），稍后再删' })
+        return true
+      }
+      try {
+        await Session.remove(opts.dataDir, id)
+        readModel?.removeSession(id)
+        await jobManager.killSession(id)
+        sessionPolicies.delete(id)
+        if (id === getSession().id) {
+          const next = await Session.create(opts.dataDir, meta())
+          setSession(next)
+          attachReadModel(next)
+          await rebuildAgent()
+          send(state())
+        }
+        const items = await Session.list(opts.dataDir)
+        readModel?.syncMeta(items)
+        send({ type: 'sessions', items })
+      } catch (e) {
+        send({ type: 'error', message: `删除会话失败：${(e as Error).message}` })
+      }
+      return true
+    }
+    case 'rename-session': {
+      try {
+        await Session.setMeta(opts.dataDir, String(cmd.id ?? ''), { title: String(cmd.title ?? '') })
+        const items = await Session.list(opts.dataDir)
+        readModel?.syncMeta(items)
+        send({ type: 'sessions', items })
+      } catch (e) {
+        send({ type: 'error', message: `重命名失败：${(e as Error).message}` })
+      }
+      return true
+    }
+    case 'group-session': {
+      try {
+        await Session.setMeta(opts.dataDir, String(cmd.id ?? ''), { group: String(cmd.group ?? '') })
+        const items = await Session.list(opts.dataDir)
+        readModel?.syncMeta(items)
+        send({ type: 'sessions', items })
+      } catch (e) {
+        send({ type: 'error', message: `分组失败：${(e as Error).message}` })
+      }
+      return true
+    }
+    case 'undo-memory': {
+      const ids = Array.isArray(cmd.ids) ? (cmd.ids as unknown[]).filter((x): x is string => typeof x === 'string') : []
+      try {
+        const removedProj = await getMemory().remove(ids)
+        const removedGlob = await globalMemory.remove(ids)
+        const removed = [...removedProj, ...removedGlob]
+        if (removed.length) {
+          await getSession().append({ kind: 'memory/undone', ids: removed })
+          send({ type: 'memory-undone', ids: removed })
+        }
+      } catch (e) {
+        send({ type: 'error', message: `撤销记忆失败：${(e as Error).message}` })
+      }
+      return true
+    }
+    case 'list-sessions': {
+      const items = await Session.list(opts.dataDir)
+      readModel?.syncMeta(items)
+      send({ type: 'sessions', items })
+      return true
+    }
+    case 'search-sessions': {
+      const query = String(cmd.query ?? '').trim()
+      const requestId = Number(cmd.requestId ?? 0)
+      if (!query) {
+        send({ type: 'search-results', requestId, query: '', items: [] })
+        return true
+      }
+      try {
+        let items = readModel?.searchSessions(query, 30) ?? []
+        if (!items.length && !readModel) {
+          const all = await Session.list(opts.dataDir)
+          const q = query.toLowerCase()
+          items = all
+            .filter((s) => s.title.toLowerCase().includes(q) || s.group.toLowerCase().includes(q))
+            .map((s) => ({ ...s, snippet: '' }))
+        }
+        send({ type: 'search-results', requestId, query, items })
+      } catch (e) {
+        send({ type: 'error', message: `搜索失败：${(e as Error).message}` })
+      }
+      return true
+    }
+    case 'fork-session': {
+      const session = getSession()
+      const srcId = String(cmd.id ?? '').trim() || session.id
+      const turn = typeof cmd.turn === 'number' && cmd.turn > 0 ? cmd.turn : undefined
+      try {
+        await session.flushIndex().catch(() => {})
+        const forked = await Session.fork(opts.dataDir, srcId, turn)
+        setSession(forked)
+        attachReadModel(forked)
+        await adoptSessionRoot(forked)
+        await rebuildAgent()
+        send(state())
+        const items = await Session.list(opts.dataDir)
+        readModel?.syncMeta(items)
+        send({ type: 'sessions', items })
+        send({ type: 'notice', text: turn ? `已从第 ${turn} 轮分叉出新会话` : '已分叉出新会话' })
+      } catch (e) {
+        send({ type: 'error', message: `分叉会话失败：${(e as Error).message}` })
+      }
+      return true
+    }
+    case 'ui-log': {
+      try {
+        const d = new Date()
+        const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`
+        const rec = {
+          v: 1,
+          src: 'ui',
+          ts: Date.now(),
+          level: String(cmd.level ?? 'warn'),
+          name: String(cmd.name ?? 'ui-event'),
+          data: cmd.data ?? {},
+        }
+        mkdirSync(logsRoot, { recursive: true })
+        appendFileSync(join(logsRoot, `ui-${ymd}.jsonl`), `${JSON.stringify(rec)}\n`, 'utf8')
+      } catch {
+        /* ignore */
+      }
+      return true
+    }
+    case 'compact': {
+      const session = getSession()
+      if (hasActiveRun(session.id)) {
+        send({ type: 'error', message: '当前会话正在运行，等这一轮结束后再执行 /compact' })
+        return true
+      }
+      const t0 = Date.now()
+      const turn = session.nextTurn()
+      send({ type: 'turn-start', session: session.id, turn, text: '/compact（手动压缩上下文）' })
+      await session.append({ kind: 'turn/start', turn })
+      try {
+        const r = await getAgent().compactNow('manual')
+        const usage = sessionUsage(session)
+        const win = contextWindowFor(usage.latestModel)
+        const afterPct = win && usage.latestPrompt ? Math.round((usage.latestPrompt / win) * 100) : null
+        let resultText: string
+        let noticeText: string
+        if (!r) {
+          noticeText =
+            afterPct !== null && afterPct >= 80
+              ? `当前仅剩不可拆分的最近一步（上下文占用约 ${afterPct}%），无法继续压缩，建议开新会话。`
+              : '没有可压缩的早期历史（当前会话内容已很精简），无需压缩。'
+          resultText = noticeText
+        } else {
+          const pct = r.beforeChars > 0 ? Math.max(0, Math.round((1 - r.afterChars / r.beforeChars) * 100)) : 0
+          const scope = r.coveredTurns > 0 ? `覆盖 ${r.coveredTurns} 轮` : '覆盖早期步骤'
+          const pruneNote = r.prunedTools > 0 ? `，同时精简 ${r.prunedTools} 条大工具输出` : ''
+          const ctxLine =
+            afterPct !== null
+              ? `\n- 压缩后上下文：约 ${afterPct}%（${usage.latestPrompt.toLocaleString()} / ${win!.toLocaleString()} tokens）`
+              : ''
+          noticeText = r.summary
+            ? `已压缩早期上下文（${scope}${pruneNote}，约缩减 ${pct}%：${r.beforeChars} → ${r.afterChars} 字符）`
+            : `已精简 ${r.prunedTools} 条大工具输出（约缩减 ${pct}%：${r.beforeChars} → ${r.afterChars} 字符）`
+          resultText = r.summary
+            ? `**已完成上下文压缩**\n\n- 压缩范围：${scope}${pruneNote}\n- 体积变化：${r.beforeChars.toLocaleString()} → ${r.afterChars.toLocaleString()} 字符（约缩减 ${pct}%）${ctxLine}\n\n---\n\n${r.summary}`
+            : `**已精简工具输出**\n\n- 精简条目：${r.prunedTools} 条大工具输出\n- 体积变化：${r.beforeChars.toLocaleString()} → ${r.afterChars.toLocaleString()} 字符（约缩减 ${pct}%）${ctxLine}`
+        }
+        await session.append({ kind: 'turn/end', turn, reason: 'done' })
+        send({ type: 'assistant-end', session: session.id, text: resultText })
+        send({ type: 'turn-end', session: session.id, turn, reason: 'done', ms: Date.now() - t0, text: resultText })
+        send({ type: 'usage', session: session.id, ...usage, contextWindow: win })
+        send({ type: 'notice', text: noticeText })
+      } catch (e) {
+        const msg = `压缩失败：${(e as Error).message}`
+        await session.append({ kind: 'turn/end', turn, reason: 'error', error: msg })
+        send({ type: 'assistant-end', session: session.id, text: msg })
+        send({ type: 'turn-end', session: session.id, turn, reason: 'error', error: msg, ms: Date.now() - t0, text: msg })
+        send({ type: 'error', message: msg })
+      }
+      return true
+    }
+    case 'undo': {
+      const session = getSession()
+      if (hasActiveRun(session.id)) {
+        send({ type: 'error', message: '当前会话正在运行，先停止再撤销' })
+        return true
+      }
+      try {
+        const turn = typeof cmd.turn === 'number' && cmd.turn > 0 ? cmd.turn : undefined
+        const r = await checkpoints.undo(session.id, turn, { force: cmd.force === true })
+        if (!r.restored.length && !r.removed.length && !r.conflicts.length) {
+          send({ type: 'notice', text: '本会话没有可撤销的文件改动' })
+        } else {
+          const parts: string[] = []
+          if (r.restored.length) parts.push(`恢复 ${r.restored.length} 个文件`)
+          if (r.removed.length) parts.push(`删除 ${r.removed.length} 个新建文件`)
+          if (r.conflicts.length) parts.push(`${r.conflicts.length} 个冲突未覆盖`)
+          send({ type: 'notice', text: `撤销完成：${parts.join('，')}` })
+        }
+      } catch (e) {
+        send({ type: 'error', message: `撤销失败：${(e as Error).message}` })
+      }
+      return true
+    }
+    case 'load-session': {
+      try {
+        await getSession().flushIndex().catch(() => {})
+        const targetId = String(cmd.id ?? '')
+        const active = getActiveSession(targetId)
+        let next: Session
+        if (active) {
+          next = active
+        } else {
+          next = await Session.open(opts.dataDir, targetId)
+          attachReadModel(next)
+        }
+        setSession(next)
+        await adoptSessionRoot(next)
+        await rebuildAgent()
+        send(state())
+      } catch (e) {
+        send({ type: 'error', message: `打开会话失败：${(e as Error).message}` })
+      }
+      return true
+    }
+    case 'history-slice': {
+      const session = getSession()
+      const requestId = Number(cmd.requestId ?? 0)
+      const requestedSession = String(cmd.session ?? '')
+      if (requestedSession !== session.id) return true
+      const mode = String(cmd.mode ?? 'tail')
+      const cursor = Math.max(0, Math.min(session.events.length, Number(cmd.cursor ?? session.events.length)))
+      const target = Math.max(0, Math.min(session.events.length - 1, Number(cmd.target ?? 0)))
+      const questions = questionPositions().map((q) => q.eventIndex)
+      const questionBefore = (limit: number): number => {
+        for (let i = questions.length - 1; i >= 0; i--) if (questions[i]! < limit) return questions[i]!
+        return 0
+      }
+      const turnStart = (question: number): number => {
+        for (let i = question; i >= 0; i--) if (session.events[i]?.kind === 'turn/start') return i
+        return question
+      }
+      let from = 0
+      let to = session.events.length
+      let jumpTo: number | undefined
+      const safeStart = (index: number): number => {
+        for (let i = index; i >= 0; i--) {
+          const k = session.events[i]?.kind
+          if (k === 'step/start' || k === 'user/message' || k === 'turn/start') return i
+        }
+        return 0
+      }
+      if (mode === 'before') {
+        to = cursor
+        const backEvents = Math.max(8, Math.min(400, Number(cmd.tailEvents ?? 40)))
+        const begin = Math.max(0, to - backEvents)
+        from = begin === 0 ? 0 : safeStart(begin)
+      } else if (mode === 'after') {
+        from = cursor
+        const question = questions.find((index) => index >= from)
+        const next = question === undefined ? undefined : questions.find((index) => index > question)
+        to = next === undefined ? session.events.length : turnStart(next)
+      } else if (mode === 'around' || mode === 'active') {
+        const question = questionBefore(target + 1)
+        from = turnStart(question)
+        const next = questions.find((index) => index > question)
+        to = next === undefined ? session.events.length : turnStart(next)
+        if (mode === 'around') jumpTo = question
+      } else {
+        const tailEvents = Math.max(8, Math.min(400, Number(cmd.tailEvents ?? 40)))
+        from = safeStart(Math.max(0, session.events.length - tailEvents))
+      }
+      const maxBytes = Math.max(16 * 1024, Math.min(4 * 1024 * 1024, Number(cmd.maxBytes ?? 512 * 1024)))
+      let bytes = 0
+      let cut = to
+      const bytesPer = session.eventBytes()
+      for (let i = from; i < to; i++) {
+        bytes += (bytesPer[i] ?? 0) + 1
+        if (bytes > maxBytes && i > from) {
+          cut = i
+          break
+        }
+      }
+      const turnAt = (index: number): number => {
+        for (let i = Math.min(index, session.events.length - 1); i >= 0; i--) {
+          const t = (session.events[i] as unknown as { turn?: unknown }).turn
+          if (typeof t === 'number') return t
+        }
+        return 0
+      }
+      send({
+        type: 'history-slice',
+        session: session.id,
+        requestId,
+        mode,
+        from,
+        to: cut,
+        truncated: cut < to,
+        nextFrom: cut,
+        turn: turnAt(from),
+        jumpTo,
+        events: session.events.slice(from, cut),
+      })
+      return true
+    }
+    case 'history-index': {
+      const session = getSession()
+      const requestId = Number(cmd.requestId ?? 0)
+      const want = String(cmd.session ?? '')
+      if (want && want !== session.id) return true
+      readModel?.syncSession(session)
+      send({
+        type: 'history-index',
+        requestId,
+        session: session.id,
+        historyCount: session.events.length,
+        turns: readModel?.turns(session.id) ?? [],
+        source: readModel ? 'sqlite' : 'none',
+      })
+      return true
+    }
+    case 'history-turn': {
+      const session = getSession()
+      const requestId = Number(cmd.requestId ?? 0)
+      const turn = Number(cmd.turn ?? 0)
+      const want = String(cmd.session ?? '')
+      if (want && want !== session.id) return true
+      let events = readModel?.eventsOfTurn(session.id, turn) ?? []
+      if (!events.length && readModel) {
+        readModel.syncSession(session)
+        events = readModel.eventsOfTurn(session.id, turn)
+      }
+      send({
+        type: 'history-turn',
+        requestId,
+        session: session.id,
+        turn,
+        events,
+        source: readModel ? 'sqlite' : 'none',
+      })
+      return true
+    }
+    case 'resync': {
+      send(state())
+      send({ type: 'resync', ok: true })
+      return true
+    }
+    case 'rebuild-readmodel': {
+      try {
+        const session = getSession()
+        const items = await Session.list(opts.dataDir)
+        let n = 0
+        for (const it of items) {
+          const s = it.id === session.id ? session : await Session.open(opts.dataDir, it.id)
+          readModel?.syncSession(s)
+          n++
+        }
+        readModel?.syncMeta(items)
+        send({ type: 'notice', text: `读模型已重建：${n} 个会话` })
+      } catch (e) {
+        send({ type: 'error', message: `重建读模型失败：${(e as Error).message}` })
+      }
+      return true
+    }
+    default:
+      return false
+  }
+}

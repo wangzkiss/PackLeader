@@ -1,17 +1,34 @@
-export type Mode = 'read-only' | 'guarded' | 'full'
+import type {
+  ApprovalPayload,
+  ClientCommand,
+  DiffPreview,
+  HostEventBase,
+  JobSummaryPayload,
+  McpServerStatusPayload,
+  McpToolBrief,
+  Mode,
+  ProviderApiStyle,
+  QuestionPayload,
+  ReasoningEffort,
+  UsageRange,
+} from '../../src/shared/protocol.ts'
 
-/**
- * 思考等级。`auto` 表示不发 `reasoning_effort` 字段，由服务端按自己默认走。
- * 之所以要有 auto 这一档：部分 OpenAI 兼容端点收到不认识的取值会直接 400。
- */
-export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high'
+export type {
+  ClientCommand,
+  DiffPreview,
+  McpToolBrief,
+  Mode,
+  ProviderApiStyle,
+  ReasoningEffort,
+  UsageRange,
+}
 
 export interface Provider {
   id: string
   name: string
   baseURL: string
   model: string
-  api?: '' | 'openai' | 'openai-responses' | 'anthropic' | 'codex-cli' | 'agy-cli'
+  api?: ProviderApiStyle
   models?: string[]
   apiKeyMasked?: string
   hasKey?: boolean
@@ -194,19 +211,7 @@ export interface LiveTurn {
 }
 
 /** 后台作业快照（host 的 jobs 事件 / ready.jobs）：界面用它画作业条 */
-export interface JobItem {
-  id: string
-  /** 发起这个作业的会话（界面只收当前会话的作业） */
-  sessionId?: string
-  command: string
-  description?: string
-  startedAt: number
-  endedAt?: number
-  exitCode?: number | null
-  status: 'running' | 'exited' | 'killed' | 'error'
-  bytes: number
-  last: string
-}
+export type JobItem = JobSummaryPayload
 
 /** 技能插件（设置面板「技能插件」区）：凭据只给掩码，明文永不回传 */
 export interface SkillField {
@@ -241,52 +246,11 @@ export interface SkillItem {
   kbDocs?: KbDoc[]
 }
 
-export interface McpToolBrief {
-  name: string
-  qualifiedName: string
-  description: string
-}
+export type McpServerStatus = McpServerStatusPayload
 
-export interface McpServerStatus {
-  name: string
-  enabled: boolean
-  transport: 'stdio' | 'http'
-  command?: string
-  args?: string[]
-  url?: string
-  status: 'disabled' | 'connecting' | 'connected' | 'error'
-  tools: McpToolBrief[]
-  error?: string
-  updatedAt: number
-}
+export type Approval = ApprovalPayload
 
-export interface Approval {
-  reqId: string
-  tool: string
-  reason: string
-  detail?: string
-  /** 改动预览：写类工具才有。host 已把它裁好，这里只负责画 */
-  diff?: DiffPreview | null
-}
-
-export interface DiffPreview {
-  /** 已排好的 unified diff 文本（含 ---/+++ 头） */
-  text: string
-  added: number
-  removed: number
-  truncated: boolean
-  note?: string
-  /** 相对 workspace 的路径 */
-  path: string
-  /** true = 目标文件原本不存在（新建） */
-  created: boolean
-}
-
-export interface Question {
-  reqId: string
-  question: string
-  options: string[]
-}
+export type Question = QuestionPayload
 
 /** session.jsonl 里的一条事件（只声明界面用得到的字段） */
 export interface RawEvent {
@@ -296,15 +260,7 @@ export interface RawEvent {
   [k: string]: unknown
 }
 
-export interface HostEvent {
-  type: string
-  seq?: number
-  at?: number
-  session?: string
-  [k: string]: unknown
-}
-
-export type UsageRange = 'today' | '24h' | '7d' | '30d' | 'month' | 'all'
+export type HostEvent = HostEventBase
 
 export interface UsageMonthOption {
   month: string

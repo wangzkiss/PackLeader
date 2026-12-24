@@ -11,9 +11,57 @@
  *           报冲突而不是静默覆盖。
  */
 
+import { execFile } from 'node:child_process'
 import { copyFile, mkdir, readFile, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
+
+async function runGit(cwd: string, args: string[], envExtra?: Record<string, string>): Promise<string> {
+  const { stdout } = await execFileAsync('git', args, {
+    cwd,
+    env: envExtra ? { ...process.env, ...envExtra } : process.env,
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true,
+  })
+  return stdout
+}
+
+async function runGitBuffer(cwd: string, args: string[]): Promise<Buffer> {
+  const { stdout } = await execFileAsync('git', args, {
+    cwd,
+    encoding: 'buffer',
+    maxBuffer: 32 * 1024 * 1024,
+    windowsHide: true,
+  })
+  return stdout as unknown as Buffer
+}
+
+/** 用独立临时索引计算当前工作区的 Git 树快照 SHA（不碰真实 .git/index，不污染 stash/commit） */
+async function captureGitTree(cwd: string, tmpIndexPath: string): Promise<string | null> {
+  try {
+    const inside = (await runGit(cwd, ['rev-parse', '--is-inside-work-tree'])).trim()
+    if (inside !== 'true') return null
+    await mkdir(dirname(tmpIndexPath), { recursive: true })
+    await unlink(tmpIndexPath).catch(() => undefined)
+    const env = { GIT_INDEX_FILE: tmpIndexPath }
+    await runGit(cwd, ['add', '-A'], env)
+    const tree = (await runGit(cwd, ['write-tree'], env)).trim()
+    return /^[0-9a-f]{40}$/i.test(tree) ? tree : null
+  } catch {
+    return null
+  } finally {
+    await unlink(tmpIndexPath).catch(() => undefined)
+  }
+}
+
+export interface GitTreeSnapshot {
+  beforeTree: string
+  afterTree?: string
+  changedFiles?: string[]
+}
 
 export interface CheckpointEntry {
   path: string
@@ -32,6 +80,8 @@ export interface Manifest {
   cwd: string
   at: number
   files: CheckpointEntry[]
+  /** Shadow Git 树级快照（用于外部 CLI 执行器或 shell 批改文件的可回滚恢复） */
+  gitTree?: GitTreeSnapshot
 }
 
 export async function sha256File(path: string): Promise<string> {
@@ -128,6 +178,54 @@ export class Checkpoints {
     }
   }
 
+  /** 为外部 CLI 执行器或 shell 改动建立 Shadow Git 树快照（非 Git 仓库静默返回 null） */
+  async snapshotGitWorkspace(
+    sessionId: string,
+    meta: { turn: number; step: number; callId: string; cwd: string },
+  ): Promise<Manifest | null> {
+    const dir = this.dirOf(sessionId, meta)
+    const tmpIdx = join(dir, 'shadow-before.idx')
+    const beforeTree = await captureGitTree(meta.cwd, tmpIdx)
+    if (!beforeTree) return null
+    await mkdir(dir, { recursive: true })
+    const manifest: Manifest = {
+      ...meta,
+      at: Date.now(),
+      files: [],
+      gitTree: { beforeTree },
+    }
+    await writeFile(join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+    await this.prune(sessionId, meta.turn).catch(() => undefined)
+    return manifest
+  }
+
+  /** 外部执行器结束后收口 Shadow Git 快照：无改动则自动清理，有改动则记录 afterTree 与文件列表 */
+  async finalizeGitWorkspace(
+    sessionId: string,
+    manifest: Manifest,
+  ): Promise<{ changedFiles: string[] }> {
+    if (!manifest.gitTree?.beforeTree) return { changedFiles: [] }
+    const dir = this.dirOf(sessionId, manifest)
+    const tmpIdx = join(dir, 'shadow-after.idx')
+    const afterTree = await captureGitTree(manifest.cwd, tmpIdx)
+    if (!afterTree || afterTree === manifest.gitTree.beforeTree) {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+      return { changedFiles: [] }
+    }
+    const diffRaw = await runGit(manifest.cwd, [
+      '-c', 'core.quotepath=false',
+      'diff', '--name-only', manifest.gitTree.beforeTree, afterTree,
+    ]).catch(() => '')
+    const changedFiles = diffRaw
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    manifest.gitTree.afterTree = afterTree
+    manifest.gitTree.changedFiles = changedFiles
+    await writeFile(join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+    return { changedFiles }
+  }
+
   /** 工具执行之后调用：记录写后 sha，供冲突检测 */
   async finalize(sessionId: string, manifest: Manifest): Promise<void> {
     for (const f of manifest.files) {
@@ -207,6 +305,67 @@ export class Checkpoints {
       } else {
         await unlink(path).catch(() => undefined)
         removed.push(path)
+      }
+    }
+
+    // Shadow Git 树级快照回滚（外部执行器 / shell 改动的统一撤销）
+    const gitManifests = inTurn.filter((m) => m.gitTree?.beforeTree)
+    if (gitManifests.length) {
+      const firstGit = gitManifests[0]!
+      const lastGit = gitManifests[gitManifests.length - 1]!
+      const cwd = firstGit.cwd
+      const beforeTree = firstGit.gitTree!.beforeTree
+      const expectAfterTree = lastGit.gitTree!.afterTree
+      const tmpIdx = join(this.root, sessionId, `undo-check-${Date.now()}.idx`)
+      const currentTree = await captureGitTree(cwd, tmpIdx)
+      const diffTarget = expectAfterTree || currentTree
+      if (diffTarget && diffTarget !== beforeTree) {
+        const nameStatusRaw = await runGit(cwd, [
+          '-c', 'core.quotepath=false',
+          'diff', '--name-status', beforeTree, diffTarget,
+        ]).catch(() => '')
+        const entries = nameStatusRaw
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .map((l) => {
+            const parts = l.split('\t')
+            const code = parts[0] ?? ''
+            const file = parts[parts.length - 1] ?? ''
+            return { code, file }
+          })
+          .filter((x) => x.file && !/(?:^|[\\/])node_modules(?:[\\/]|$)/.test(x.file))
+
+        // 冲突检测：当前工作区中每个受影响文件是否被外部再次修改
+        let curChangedVsAfter = new Set<string>()
+        if (!opts.force && expectAfterTree && currentTree && currentTree !== expectAfterTree) {
+          const extRaw = await runGit(cwd, [
+            '-c', 'core.quotepath=false',
+            'diff', '--name-only', expectAfterTree, currentTree,
+          ]).catch(() => '')
+          curChangedVsAfter = new Set(extRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))
+        }
+
+        for (const { code, file } of entries) {
+          const absPath = join(cwd, file)
+          if (curChangedVsAfter.has(file)) {
+            conflicts.push(absPath)
+            continue
+          }
+          if (code.startsWith('A')) {
+            await unlink(absPath).catch(() => undefined)
+            removed.push(absPath)
+          } else {
+            try {
+              const content = await runGitBuffer(cwd, ['show', `${beforeTree}:${file}`])
+              await mkdir(dirname(absPath), { recursive: true })
+              await writeFile(absPath, content)
+              restored.push(absPath)
+            } catch {
+              skipped.push(absPath)
+            }
+          }
+        }
       }
     }
 

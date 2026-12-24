@@ -1,0 +1,157 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { Checkpoints } from '../src/core/checkpoint.ts'
+import { Session } from '../src/core/session.ts'
+import { wrapExternalTurnRunner, type ExternalTurnRunner } from '../src/llm/runner.ts'
+
+const execFileAsync = promisify(execFile)
+
+async function git(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('git', args, { cwd, windowsHide: true })
+  return stdout
+}
+
+async function makeGitRepo(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'pl-fusion-'))
+  await git(dir, ['init'])
+  await git(dir, ['config', 'user.email', 'test@example.com'])
+  await git(dir, ['config', 'user.name', 'Test'])
+  await writeFile(join(dir, 'a.txt'), 'original-a\n', 'utf8')
+  await writeFile(join(dir, 'b.txt'), 'original-b\n', 'utf8')
+  await git(dir, ['add', '-A'])
+  await git(dir, ['commit', '-m', 'init'])
+  return dir
+}
+
+test('checkpoint: Shadow Git 树快照可无损撤销修改/新建/删除，且不污染真实 git index', async () => {
+  const repo = await makeGitRepo()
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-fusion-data-'))
+  try {
+    const ckpt = new Checkpoints(join(dataDir, 'ckpt'))
+    // 预先在真实暂存区放一个修改，验证 Shadow Git 不会动用户的真实 index
+    await writeFile(join(repo, 'staged.txt'), 'user-staged\n', 'utf8')
+    await git(repo, ['add', 'staged.txt'])
+
+    const manifest = await ckpt.snapshotGitWorkspace('s-1', { turn: 1, step: 1, callId: 'ext-1', cwd: repo })
+    assert.ok(manifest?.gitTree?.beforeTree)
+
+    // 模拟外部 CLI 执行器修改 a.txt、删除 b.txt、新建 c.txt
+    await writeFile(join(repo, 'a.txt'), 'modified-by-ext\n', 'utf8')
+    await unlink(join(repo, 'b.txt'))
+    await writeFile(join(repo, 'c.txt'), 'created-by-ext\n', 'utf8')
+
+    const fin = await ckpt.finalizeGitWorkspace('s-1', manifest!)
+    assert.deepEqual(fin.changedFiles.sort(), ['a.txt', 'b.txt', 'c.txt'])
+
+    // 验证用户真实暂存区 staged.txt 未受影响
+    const cached = (await git(repo, ['diff', '--cached', '--name-only'])).trim()
+    assert.equal(cached, 'staged.txt')
+
+    // 撤销第 1 轮：a.txt 与 b.txt 应恢复，c.txt 应被删除
+    const undone = await ckpt.undo('s-1', 1)
+    assert.equal(undone.conflicts.length, 0)
+    assert.equal(await readFile(join(repo, 'a.txt'), 'utf8'), 'original-a\n')
+    assert.equal(await readFile(join(repo, 'b.txt'), 'utf8'), 'original-b\n')
+    await assert.rejects(() => readFile(join(repo, 'c.txt'), 'utf8'))
+  } finally {
+    await rm(repo, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('checkpoint: Shadow Git 撤销时检测到外部再次改动报冲突，force=true 强制恢复', async () => {
+  const repo = await makeGitRepo()
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-fusion-conflict-'))
+  try {
+    const ckpt = new Checkpoints(join(dataDir, 'ckpt'))
+    const manifest = await ckpt.snapshotGitWorkspace('s-2', { turn: 1, step: 1, callId: 'ext-2', cwd: repo })
+    await writeFile(join(repo, 'a.txt'), 'ext-v1\n', 'utf8')
+    await ckpt.finalizeGitWorkspace('s-2', manifest!)
+
+    // 用户手工又改了一遍 a.txt
+    await writeFile(join(repo, 'a.txt'), 'manual-edit\n', 'utf8')
+
+    const r1 = await ckpt.undo('s-2', 1)
+    assert.equal(r1.conflicts.length, 1)
+    assert.equal(await readFile(join(repo, 'a.txt'), 'utf8'), 'manual-edit\n')
+
+    const r2 = await ckpt.undo('s-2', 1, { force: true })
+    assert.equal(r2.conflicts.length, 0)
+    assert.equal(await readFile(join(repo, 'a.txt'), 'utf8'), 'original-a\n')
+  } finally {
+    await rm(repo, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('runner: wrapExternalTurnRunner 桥接首轮记忆、Shadow Git 快照与统一验证闭环', async () => {
+  const repo = await makeGitRepo()
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-fusion-runner-'))
+  try {
+    const session = await Session.create(dataDir, { cwd: repo, model: 'mock', baseURL: 'agy://local', mode: 'guarded', version: '0.1.7' })
+    const ckpt = new Checkpoints(join(dataDir, 'ckpt'))
+    const promptsSeen: string[] = []
+    const verifyEvents: Array<{ phase: string; ok?: boolean; label?: string }> = []
+
+    const fakeRaw: ExternalTurnRunner = {
+      style: 'agy-cli',
+      async runTurn(ctx, userText) {
+        promptsSeen.push(userText)
+        const turn = ctx.session.nextTurn()
+        await ctx.session.append({ kind: 'turn/start', turn })
+        await ctx.session.append({ kind: 'user/message', text: userText })
+        if (turn === 1) {
+          await writeFile(join(ctx.cwd, 'a.txt'), 'updated-in-turn-1\n', 'utf8')
+        }
+        await ctx.session.append({ kind: 'assistant/message', text: 'done' })
+        await ctx.session.append({ kind: 'turn/end', turn, reason: 'done' })
+        return { text: 'done', steps: 1, toolCalls: 0, reason: 'done' }
+      },
+    }
+
+    const wrapped = wrapExternalTurnRunner(fakeRaw)
+    const baseCtx = {
+      dataDir,
+      cwd: repo,
+      session,
+      audit: {} as never,
+      checkpoints: ckpt,
+      mode: 'guarded' as const,
+      model: 'mock',
+      baseURL: 'agy://local',
+      apiKey: '',
+      memoryContext: '项目约定：所有模块用 ESM',
+      verify: { label: 'node -e "process.exit(0)"' },
+      renderer: {
+        onVerifyStart: (label: string) => verifyEvents.push({ phase: 'start', label }),
+        onVerifyEnd: (r: { ok: boolean; label: string }) => verifyEvents.push({ phase: 'end', ok: r.ok, label: r.label }),
+      },
+    }
+
+    // 第 1 轮：应注入记忆上下文 + 建 Shadow Git 快照 + 改动文件触发 verify
+    await wrapped.runTurn(baseCtx, '帮我改一下 a.txt')
+    assert.match(promptsSeen[0]!, /PackLeader 长期记忆与项目上下文/)
+    assert.match(promptsSeen[0]!, /项目约定：所有模块用 ESM/)
+    assert.equal(verifyEvents.length, 2)
+    assert.equal(verifyEvents[1]!.ok, true)
+    assert.ok(session.events.some((e) => e.kind === 'verify/end' && e.ok === true))
+
+    // 第 2 轮（续聊且未改文件）：不重复注入记忆、不重复跑 verify
+    await wrapped.runTurn(baseCtx, '谢谢')
+    assert.equal(promptsSeen[1], '谢谢')
+    assert.equal(verifyEvents.length, 2)
+
+    // 撤销第 1 轮：外部执行器改动的 a.txt 恢复原状
+    const undone = await ckpt.undo(session.id, 1)
+    assert.equal(undone.restored.length, 1)
+    assert.equal(await readFile(join(repo, 'a.txt'), 'utf8'), 'original-a\n')
+  } finally {
+    await rm(repo, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})

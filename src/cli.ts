@@ -45,11 +45,11 @@ import { CliRenderer, bold, cyan, dim, gray, green, red, yellow } from './tui/re
 import { APP_VERSION } from './core/version.ts'
 const VERSION = APP_VERSION
 const BOOL_FLAGS = new Set([
-  'yes', 'deny', 'json', 'continue', 'no-color', 'force', 'cost', 'help', 'version', 'show-reasoning', 'repl', 'tray', 'dev',
+  'yes', 'deny', 'json', 'continue', 'no-color', 'force', 'cost', 'help', 'version', 'show-reasoning', 'repl', 'tray', 'dev', 'no-auth',
 ])
 
 interface Parsed {
-  command: 'run' | 'audit' | 'undo' | 'sessions' | 'help' | 'version' | 'doctor' | 'gui' | 'perf'
+  command: 'run' | 'audit' | 'undo' | 'sessions' | 'help' | 'version' | 'doctor' | 'gui' | 'perf' | 'serve'
   flags: Record<string, string | boolean>
   positional: string[]
 }
@@ -76,7 +76,7 @@ function parse(argv: string[]): Parsed {
       }
     } else positional.push(a)
   }
-  const known = ['audit', 'undo', 'sessions', 'help', 'version', 'doctor', 'gui', 'perf']
+  const known = ['audit', 'undo', 'sessions', 'help', 'version', 'doctor', 'gui', 'perf', 'serve']
   const head = positional[0]
   const command = (head && known.includes(head) ? positional.shift()! : 'run') as Parsed['command']
   return { command, flags, positional }
@@ -184,6 +184,7 @@ ${bold('用法')}
   pl doctor                  自检（node / shell / 数据目录 / 端点 / 模型）
   pl gui                     打开桌面窗口（里面可以填端点/Key；关窗收进托盘，右键托盘退出）
   pl gui --tray              只进托盘，不弹窗口（开机自启用它）
+  pl serve [--port 4399]     启动跨平台独立 Web 服务（浏览器访问完整界面，内置 Token 鉴权）
   pl perf [--runs N]         启动 / 卡顿 / 慢工具的性能报告（默认看最近 3 次启动）
 
 ${bold('选项')}
@@ -454,6 +455,36 @@ async function cmdUndo(cfg: Config, flags: Record<string, string | boolean>): Pr
   for (const p of r.skipped) process.stdout.write(`${gray('跳过')} ${p}（过大或二进制）\n`)
 }
 
+async function cmdServe(cfg: Config, flags: Record<string, string | boolean>): Promise<void> {
+  const { startWebServer } = await import('./serve.ts')
+  const host = str(flags, 'host') ?? '127.0.0.1'
+  const port = num(flags, 'port') ?? 4399
+  const token = str(flags, 'token')
+  const noAuth = flags['no-auth'] === true
+  const handle = await startWebServer({
+    host,
+    port,
+    token,
+    noAuth,
+    cwd: cfg.root,
+    dataDir: cfg.dataDir,
+    session: str(flags, 'resume'),
+    mode: cfg.mode,
+  })
+  process.stdout.write(`${bold('PackLeader Web 服务已启动')}  v${VERSION}\n`)
+  process.stdout.write(`  访问地址：${cyan(handle.url)}\n`)
+  process.stdout.write(`  工作目录：${dim(cfg.root)}\n`)
+  if (handle.token) process.stdout.write(`  鉴权 Token：${dim(handle.token)}\n`)
+  process.stdout.write(dim('按 Ctrl+C 停止服务。\n'))
+  await new Promise<void>((resolveExit) => {
+    const shutdown = () => {
+      void handle.close().finally(() => resolveExit())
+    }
+    process.once('SIGINT', shutdown)
+    process.once('SIGTERM', shutdown)
+  })
+}
+
 async function main(): Promise<void> {
   const { command, flags, positional } = parse(process.argv.slice(2))
   if (flags.help || command === 'help') return help()
@@ -466,6 +497,7 @@ async function main(): Promise<void> {
   if (command === 'doctor') return cmdDoctor(cfg, flags)
   if (command === 'gui') return cmdGui(cfg, flags)
   if (command === 'perf') return cmdPerf(cfg, flags)
+  if (command === 'serve') return cmdServe(cfg, flags)
 
   if (!cfg.apiKey) {
     // 没 Key 本身不算错：本地推理服务、免鉴权网关的 Key 就是空的。

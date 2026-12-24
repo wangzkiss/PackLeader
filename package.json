@@ -14,6 +14,7 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/cli.ts",
     "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.ts\"",
+    "eval": "node --disable-warning=ExperimentalWarning evals/runner.ts",
     "demo": "node --disable-warning=ExperimentalWarning scripts/demo.ts",
     "typecheck": "tsc --noEmit",
     "dist": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1",

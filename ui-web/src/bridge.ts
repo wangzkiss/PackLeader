@@ -21,6 +21,25 @@ let ready: Promise<void> = Promise.resolve()
 let wsRef: WebSocket | null = null
 
 const wv = (window as unknown as { chrome?: { webview?: WebViewHost } }).chrome?.webview
+
+/** 解析浏览器模式下的 WebSocket 桥地址：优先 ?bridge=，其次 ?token= 自动连同源 /ws（pl serve 独立服务模式） */
+function resolveBrowserWsUrl(): string | null {
+  const qs = new URLSearchParams(location.search)
+  const explicit = qs.get('bridge')
+  if (explicit) return explicit
+  const token = qs.get('token')
+  if (token !== null || (location.protocol === 'http:' || location.protocol === 'https:')) {
+    // 仅在存在 token 参数或非 vite dev 端口（或显式托管）时启用同源 /ws；vite 本地开发无 bridge 参数时仍提示连接开发桥
+    if (token !== null) {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
+      return `${proto}//${location.host}/ws?token=${encodeURIComponent(token)}`
+    }
+  }
+  return null
+}
+
+const browserWsUrl = wv ? null : resolveBrowserWsUrl()
+
 if (wv) {
   wv.addEventListener('message', (e) => {
     const d = e.data as { t?: string; line?: string } | string
@@ -33,36 +52,31 @@ if (wv) {
     }
   })
   sender = (line) => wv.postMessage(line)
-} else {
-  const url = new URLSearchParams(location.search).get('bridge')
-  if (url) {
-    ready = new Promise((resolve, reject) => {
-      const ws = new WebSocket(url)
-      wsRef = ws
-      ws.onopen = () => {
-        sender = (line) => ws.send(line)
-        resolve()
-      }
-      ws.onerror = () => reject(new Error(`连不上开发桥 ${url}`))
-      ws.onmessage = (ev) => {
-        const text = typeof ev.data === 'string' ? ev.data : String(ev.data)
-        // 开发桥除了转发 host 的输出行，也会以壳消息（带 t 字段、无 cmd 字段）回传
-        // 本地文件读取结果（read-file → file-data），按壳消息派发给 shellHandlers
-        if (text.startsWith('{')) {
-          try {
-            const obj = JSON.parse(text) as Record<string, unknown>
-            if (obj && typeof obj.t === 'string' && obj.cmd === undefined) {
-              for (const h of shellHandlers) h(obj)
-              return
-            }
-          } catch {
-            /* 不是 JSON，按 host 行处理 */
+} else if (browserWsUrl) {
+  ready = new Promise((resolve, reject) => {
+    const ws = new WebSocket(browserWsUrl)
+    wsRef = ws
+    ws.onopen = () => {
+      sender = (line) => ws.send(line)
+      resolve()
+    }
+    ws.onerror = () => reject(new Error(`连不上服务桥 ${browserWsUrl}`))
+    ws.onmessage = (ev) => {
+      const text = typeof ev.data === 'string' ? ev.data : String(ev.data)
+      if (text.startsWith('{')) {
+        try {
+          const obj = JSON.parse(text) as Record<string, unknown>
+          if (obj && typeof obj.t === 'string' && obj.cmd === undefined) {
+            for (const h of shellHandlers) h(obj)
+            return
           }
+        } catch {
+          /* 不是 JSON，按 host 行处理 */
         }
-        for (const h of handlers) h(text)
       }
-    })
-  }
+      for (const h of handlers) h(text)
+    }
+  })
 }
 
 /** 浏览器开发模式下把壳消息发给开发桥（桥会自己处理或回传结果） */
@@ -78,7 +92,7 @@ function postShellMessage(msg: Record<string, unknown>): boolean {
   return false
 }
 
-export const hasBridge = (): boolean => Boolean(wv) || Boolean(new URLSearchParams(location.search).get('bridge'))
+export const hasBridge = (): boolean => Boolean(wv) || Boolean(browserWsUrl)
 export const hasWebView = (): boolean => Boolean(wv)
 
 export function onHostLine(cb: LineHandler): () => void {

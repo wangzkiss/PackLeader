@@ -1,0 +1,118 @@
+/**
+ * Host 第三方 CLI Agent 命令处理器（Antigravity CLI: agy-status / agy-usage / agy-models / agy-login / agy-conversations）。
+ */
+
+import {
+  controlAgyServer,
+  detectAgyCli,
+  fetchAgyAccount,
+  fetchAgyModels,
+  fetchAgyUsage,
+  launchAgyLogin,
+  listAgyConversations,
+} from '../llm/agy-cli.ts'
+import type { SendEvent } from './protocol.ts'
+
+export async function handleAgyCommand(
+  cmd: Record<string, unknown>,
+  send: SendEvent,
+  extra?: { addDirs?: string[] },
+): Promise<boolean> {
+  const customPath = typeof cmd.path === 'string' ? cmd.path.trim() : undefined
+  switch (cmd.cmd) {
+    case 'agy-status': {
+      try {
+        const st = await detectAgyCli(customPath)
+        if (!st.installed) {
+          send({
+            type: 'agy-status',
+            installed: false,
+            path: '',
+            serverRunning: false,
+            serverStatus: 'not-installed',
+            models: [],
+            usage: [],
+          })
+          return true
+        }
+        const [accountRes, modelsRes, usageRes] = await Promise.allSettled([
+          fetchAgyAccount(st.path),
+          fetchAgyModels(st.path),
+          fetchAgyUsage(st.path),
+        ])
+        const acc = accountRes.status === 'fulfilled'
+          ? accountRes.value
+          : { signedIn: false, account: '', authMethod: '' }
+        send({
+          type: 'agy-status',
+          installed: true,
+          path: st.path,
+          serverRunning: st.serverRunning,
+          serverStatus: st.serverStatus,
+          signedIn: acc.signedIn,
+          account: acc.account,
+          authMethod: acc.authMethod,
+          models: modelsRes.status === 'fulfilled' ? modelsRes.value : [],
+          usage: usageRes.status === 'fulfilled' ? usageRes.value : [],
+          addDirs: extra?.addDirs ?? [],
+          updatedAt: Date.now(),
+          ...(usageRes.status === 'rejected'
+            ? { usageError: (usageRes.reason as Error)?.message || '读取额度失败' }
+            : {}),
+        })
+      } catch (e) {
+        send({
+          type: 'agy-status',
+          installed: false,
+          path: '',
+          serverRunning: false,
+          serverStatus: 'error',
+          models: [],
+          usage: [],
+          error: (e as Error).message,
+        })
+      }
+      return true
+    }
+    case 'agy-usage': {
+      try {
+        const usage = await fetchAgyUsage(customPath)
+        send({ type: 'agy-usage', ok: true, usage, updatedAt: Date.now() })
+      } catch (e) {
+        send({ type: 'agy-usage', ok: false, usage: [], error: (e as Error).message })
+      }
+      return true
+    }
+    case 'agy-models': {
+      try {
+        const models = await fetchAgyModels(customPath)
+        send({ type: 'agy-models', ok: true, models })
+      } catch (e) {
+        send({ type: 'agy-models', ok: false, models: [], error: (e as Error).message })
+      }
+      return true
+    }
+    case 'agy-login': {
+      const res = await launchAgyLogin(customPath)
+      send({ type: 'agy-login', ...res })
+      return true
+    }
+    case 'agy-conversations': {
+      try {
+        const conversations = await listAgyConversations(customPath)
+        send({ type: 'agy-conversations', ok: true, conversations })
+      } catch (e) {
+        send({ type: 'agy-conversations', ok: false, conversations: [], error: (e as Error).message })
+      }
+      return true
+    }
+    case 'agy-server': {
+      const act = cmd.action === 'stop' || cmd.action === 'restart' ? cmd.action : 'start'
+      const res = await controlAgyServer(act, customPath)
+      send({ type: 'agy-server', action: act, ...res })
+      return true
+    }
+    default:
+      return false
+  }
+}

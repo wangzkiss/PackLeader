@@ -236,6 +236,27 @@ export function summarizeCall(name: string, args: Record<string, unknown>): stri
     case 'write':
     case 'edit':
       return one(pick('path') ?? '')
+    case 'read_file':
+    case 'view_file':
+    case 'write_to_file':
+    case 'edit_file':
+    case 'replace_file_content':
+    case 'multi_replace_file_content': {
+      const p = pick('Path') ?? pick('TargetFile') ?? pick('AbsolutePath') ?? pick('path') ?? ''
+      const s = typeof args.StartLine === 'number' ? args.StartLine : undefined
+      const e = typeof args.EndLine === 'number' ? args.EndLine : undefined
+      const range = s !== undefined ? (e !== undefined ? ` (L${s}-${e})` : ` (L${s}+)`) : ''
+      return one(`${p}${range}`)
+    }
+    case 'run_command':
+      return one(pick('toolSummary') ?? pick('CommandLine') ?? pick('command') ?? '')
+    case 'grep_search':
+      return one([pick('Query') ?? pick('Pattern') ?? pick('pattern'), pick('SearchPath') ? `in ${pick('SearchPath')}` : ''].filter(Boolean).join(' '))
+    case 'find_by_name':
+    case 'list_dir':
+      return one(pick('Pattern') ?? pick('SearchDirectory') ?? pick('DirectoryPath') ?? pick('Path') ?? '')
+    case 'search_web':
+      return one(pick('query') ?? pick('Query') ?? '')
     case 'glob':
       return one(pick('pattern') ?? '')
     case 'grep':

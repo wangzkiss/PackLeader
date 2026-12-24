@@ -4,6 +4,7 @@
  */
 
 import { modelsOf, saveSettings, type Provider } from '../core/settings.ts'
+import { fetchAgyModels } from '../llm/agy-cli.ts'
 import { readLocalCodexModels } from '../llm/codex-cli.ts'
 import { resolveApiStyle, type ApiStyle } from '../llm/openai.ts'
 import type { SendEvent } from './protocol.ts'
@@ -19,7 +20,7 @@ export interface ListModelsDeps {
 }
 
 const parseApi = (v: unknown): ApiStyle | undefined =>
-  v === 'openai' || v === 'openai-responses' || v === 'anthropic' || v === 'codex-cli' ? v : undefined
+  v === 'openai' || v === 'openai-responses' || v === 'anthropic' || v === 'codex-cli' || v === 'agy-cli' ? v : undefined
 
 const clampTimeout = (v: unknown, fallback: number): number => {
   const n = Number(v)
@@ -37,6 +38,14 @@ async function fetchModelsFrom(
   const style = resolveApiStyle(clean, api)
   if (style === 'codex-cli' && /^codex:\/\//i.test(clean)) {
     return { items: await readLocalCodexModels() }
+  }
+  if (style === 'agy-cli' && /^agy:\/\//i.test(clean)) {
+    try {
+      const list = await fetchAgyModels()
+      return { items: list.map((m) => m.id) }
+    } catch (e) {
+      return { items: [], error: (e as Error).message || '读取 Antigravity 模型列表失败' }
+    }
   }
   try {
     const parsed = new URL(clean)

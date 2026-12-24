@@ -59,8 +59,8 @@ export interface Provider {
   baseURL: string
   apiKey: string
   model: string
-  /** 接口协议：留空 = 按 baseURL 自动识别（openai / openai-responses / anthropic / codex-cli） */
-  api?: 'openai' | 'openai-responses' | 'anthropic' | 'codex-cli'
+  /** 接口协议：留空 = 按 baseURL 自动识别（openai / openai-responses / anthropic / codex-cli / agy-cli） */
+  api?: 'openai' | 'openai-responses' | 'anthropic' | 'codex-cli' | 'agy-cli'
   /** 这家默认的上下文窗口上限（token）；用户按模型规格填，兼容 API 的标准响应里没有这一项 */
   contextWindow?: number
   /**
@@ -127,6 +127,8 @@ export interface Settings {
   skills?: Record<string, SkillState>
   /** 外部 MCP 服务配置（兼容标准 mcpServers JSON 结构） */
   mcpServers?: McpServersMap
+  /** Antigravity CLI 额外工作目录（每次对话自动作为 --add-dir 传入） */
+  agyAddDirs?: string[]
 }
 
 /** 超时类字段的取值范围（秒）：手改坏了也不会把客户端设成 0 秒或者 100 小时 */
@@ -249,7 +251,7 @@ function coerceProvider(raw: unknown): Provider | undefined {
   const id = str('id') || `p-${Math.random().toString(36).slice(2, 10)}`
   const p: Provider = { id, name: str('name'), baseURL, apiKey: str('apiKey'), model: str('model') }
   const api = str('api')
-  if (api === 'openai' || api === 'openai-responses' || api === 'anthropic' || api === 'codex-cli') p.api = api
+  if (api === 'openai' || api === 'openai-responses' || api === 'anthropic' || api === 'codex-cli' || api === 'agy-cli') p.api = api
   // 上下文窗口上限：只有正整数才算数，写坏了当没写（算不出百分比也比算错好）
   if (typeof obj.contextWindow === 'number' && Number.isSafeInteger(obj.contextWindow) && obj.contextWindow > 0) {
     p.contextWindow = obj.contextWindow
@@ -406,7 +408,7 @@ export function normalizeProviders(list: Provider[]): Provider[] {
       apiKey: raw.apiKey?.trim() ?? '',
       model: raw.model?.trim() ?? '',
     }
-    if (raw.api === 'openai' || raw.api === 'openai-responses' || raw.api === 'anthropic' || raw.api === 'codex-cli') {
+    if (raw.api === 'openai' || raw.api === 'openai-responses' || raw.api === 'anthropic' || raw.api === 'codex-cli' || raw.api === 'agy-cli') {
       p.api = raw.api
     }
     if (typeof raw.contextWindow === 'number' && Number.isSafeInteger(raw.contextWindow) && raw.contextWindow > 0) {

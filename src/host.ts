@@ -97,6 +97,7 @@ import { handleListModels } from './host/models.ts'
 import { handleListDirs } from './host/dirs.ts'
 import { handleFsRead, handleFsTree, handleFsWrite } from './host/files.ts'
 import { handleMemoryCommand } from './host/memory.ts'
+import { handleAgyCommand } from './host/cli-agents.ts'
 
 export { summarizeCall }
 
@@ -586,6 +587,9 @@ async function main(): Promise<void> {
 
   /** 每个正在运行的会话一份独立上下文：多个会话可以同时跑，互不串台、互不阻塞 */
   const activeRuns = new Map<string, ActiveRun>()
+  let agyAddDirs: string[] = Array.isArray(saved.agyAddDirs)
+    ? saved.agyAddDirs.map((d) => String(d ?? '').trim()).filter(Boolean)
+    : []
   /** 防止并发重复触发「一键安装 Codex CLI」 */
   let codexInstallPromise: Promise<void> | null = null
 
@@ -1316,6 +1320,7 @@ async function main(): Promise<void> {
                 apiKey: eff.apiKey,
                 reasoning: eff.reasoning,
                 vision: opts.vision,
+                addDirs: agyAddDirs,
                 renderer: turnRenderer,
                 signal: runController.signal,
               },
@@ -1430,6 +1435,7 @@ async function main(): Promise<void> {
     'abort', 'approve', 'answer', 'job-kill', 'job-clear', 'ping',
     'fs-tree', 'fs-read', 'tts-speak', 'tts-status', 'tts-install',
     'book-list', 'book-import', 'book-chapter', 'book-delete',
+    'agy-status', 'agy-usage', 'agy-models', 'agy-login', 'agy-conversations', 'agy-server', 'agy-add-dirs',
   ])
   const handleCommand = async (cmd: Record<string, unknown>): Promise<void> => {
     switch (cmd.cmd) {
@@ -1739,6 +1745,62 @@ async function main(): Promise<void> {
         })()
         break
       }
+      case 'agy-status':
+      case 'agy-usage':
+      case 'agy-models':
+      case 'agy-login':
+      case 'agy-conversations':
+      case 'agy-server': {
+        await handleAgyCommand(cmd, send, { addDirs: agyAddDirs })
+        break
+      }
+      case 'agy-add-dirs': {
+        const rawDirs = Array.isArray(cmd.dirs) ? (cmd.dirs as unknown[]) : []
+        const seen = new Set<string>()
+        const next: string[] = []
+        for (const item of rawDirs) {
+          const s = String(item ?? '').trim()
+          if (!s) continue
+          const k = process.platform === 'win32' ? s.toLowerCase() : s
+          if (seen.has(k)) continue
+          seen.add(k)
+          next.push(s)
+        }
+        agyAddDirs = next.slice(0, 12)
+        try {
+          const cur = await loadSettings(opts.dataDir)
+          await saveSettings(opts.dataDir, { ...cur, agyAddDirs })
+          send({ type: 'agy-add-dirs', ok: true, addDirs: agyAddDirs })
+        } catch (e) {
+          send({ type: 'agy-add-dirs', ok: false, addDirs: agyAddDirs, error: (e as Error).message })
+        }
+        break
+      }
+      case 'agy-resume-conv': {
+        const convId = String(cmd.conversationId ?? '').trim()
+        const title = String(cmd.title ?? '').trim()
+        const providerId = String(cmd.providerId ?? '').trim()
+        const model = String(cmd.model ?? '').trim()
+        if (!convId) break
+        session = await Session.create(opts.dataDir, meta())
+        const patch = {
+          cwd: opts.root,
+          agyConversationId: convId,
+          ...(title ? { title: `[AGY] ${title}` } : {}),
+          ...(providerId ? { providerId } : {}),
+          ...(model ? { model } : {}),
+        }
+        await Session.setMeta(opts.dataDir, session.id, patch)
+        Object.assign(session.meta, patch)
+        attachReadModel(session)
+        agent = await buildAgent()
+        send(state())
+        const items = await Session.list(opts.dataDir)
+        readModel?.syncMeta(items)
+        send({ type: 'sessions', items })
+        send({ type: 'notice', text: `已关联 Antigravity 会话 ${convId.slice(0, 8)}…，直接发送消息即可继续对话` })
+        break
+      }
       case 'provider-add': {
         const requestId = typeof cmd.requestId === 'number' ? cmd.requestId : undefined
         const silent = cmd.silent === true
@@ -1754,7 +1816,7 @@ async function main(): Promise<void> {
           baseURL: url,
           apiKey: String(cmd.apiKey ?? '').trim(),
           model: String(cmd.model ?? '').trim() || dedupModels[0] || 'deepseek-chat',
-          ...(cmd.api === 'openai' || cmd.api === 'openai-responses' || cmd.api === 'anthropic' || cmd.api === 'codex-cli'
+          ...(cmd.api === 'openai' || cmd.api === 'openai-responses' || cmd.api === 'anthropic' || cmd.api === 'codex-cli' || cmd.api === 'agy-cli'
             ? { api: cmd.api }
             : {}),
         }
@@ -2031,7 +2093,7 @@ async function main(): Promise<void> {
             baseURL: url,
             apiKey: key,
             model: model || 'deepseek-chat',
-            ...(cmd.api === 'openai' || cmd.api === 'openai-responses' || cmd.api === 'anthropic' || cmd.api === 'codex-cli'
+            ...(cmd.api === 'openai' || cmd.api === 'openai-responses' || cmd.api === 'anthropic' || cmd.api === 'codex-cli' || cmd.api === 'agy-cli'
             ? { api: cmd.api }
             : {}),
           }
@@ -2043,7 +2105,7 @@ async function main(): Promise<void> {
           if (model) p.model = model
           if (typeof cmd.name === 'string') p.name = cmd.name.trim()
           if (Object.prototype.hasOwnProperty.call(cmd, 'api')) {
-            if (cmd.api === 'openai' || cmd.api === 'openai-responses' || cmd.api === 'anthropic' || cmd.api === 'codex-cli') {
+            if (cmd.api === 'openai' || cmd.api === 'openai-responses' || cmd.api === 'anthropic' || cmd.api === 'codex-cli' || cmd.api === 'agy-cli') {
               p.api = cmd.api
             } else delete p.api
           }

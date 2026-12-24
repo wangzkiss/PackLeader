@@ -1502,6 +1502,27 @@ export default function App() {
           onInstallCodex={() => void sendCmd({ cmd: 'codex-install' })}
           onSelect={(id) => void sendCmd({ cmd: 'provider-use', id })}
           onRemove={(id) => void sendCmd({ cmd: 'provider-remove', id })}
+          onEnableAgy={(ms, defModel) => {
+            void sendCmd({
+              cmd: 'provider-add',
+              name: 'Antigravity CLI',
+              baseURL: 'agy://local',
+              api: 'agy-cli',
+              apiKey: '',
+              model: defModel,
+              models: ms,
+            })
+          }}
+          onNewAgyChat={(pid, m) => {
+            setSettingsOpen(false)
+            void sendCmd({ cmd: 'provider-use', id: pid })
+            if (m) void sendCmd({ cmd: 'model', model: m })
+            void sendCmd({ cmd: 'new-session' })
+          }}
+          onResumeAgyConv={(cid, t, pid, m) => {
+            setSettingsOpen(false)
+            void sendCmd({ cmd: 'agy-resume-conv', conversationId: cid, title: t, providerId: pid, model: m })
+          }}
           onNeedModels={(req) =>
             void sendCmd({
               cmd: 'list-models',

@@ -17,14 +17,23 @@ import {
 
 export { anthropicMessagesUrl, openaiResponsesUrl }
 
-export type ApiStyle = 'openai' | 'openai-responses' | 'anthropic' | 'codex-cli'
+export type ApiStyle = 'openai' | 'openai-responses' | 'anthropic' | 'codex-cli' | 'agy-cli'
 
-/** 根据显式配置或端点地址推断接口协议（支持 OpenAI、OpenAI Responses、Anthropic 及本机 Codex CLI） */
+/** 根据显式配置或端点地址推断接口协议（支持 OpenAI、OpenAI Responses、Anthropic、本机 Codex CLI 及 Antigravity CLI） */
 export function resolveApiStyle(baseURL: string, explicit?: ApiStyle): ApiStyle {
-  if (explicit === 'anthropic' || explicit === 'openai' || explicit === 'openai-responses' || explicit === 'codex-cli') {
+  if (
+    explicit === 'anthropic' ||
+    explicit === 'openai' ||
+    explicit === 'openai-responses' ||
+    explicit === 'codex-cli' ||
+    explicit === 'agy-cli'
+  ) {
     return explicit
   }
   const u = (baseURL ?? '').trim().replace(/\/+$/, '')
+  if (/^agy:\/\//i.test(u)) {
+    return 'agy-cli'
+  }
   if (/^codex:\/\//i.test(u) || /\/codex(?:\/v\d+)?$/i.test(u)) {
     return 'codex-cli'
   }
@@ -229,7 +238,12 @@ export class OpenAiClient {
   ): Promise<ChatResult> {
     const resolved = resolveApiStyle(this.cfg.baseURL, this.cfg.api)
     const apiStyle: HttpApiStyle =
-      override?.style ?? (resolved === 'openai' && this.preferResponses ? 'openai-responses' : resolved === 'codex-cli' ? 'openai' : resolved)
+      override?.style ??
+      (resolved === 'openai' && this.preferResponses
+        ? 'openai-responses'
+        : resolved === 'codex-cli' || resolved === 'agy-cli'
+          ? 'openai'
+          : resolved)
     const shouldDropReasoning = Boolean(override?.dropReasoning || this.dropReasoningEffort)
     const adapter = HTTP_ADAPTERS[apiStyle]
     const { url, headers, body } = adapter.buildRequest({

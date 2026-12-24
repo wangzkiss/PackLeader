@@ -66,6 +66,8 @@ export interface SessionMeta {
   reasoning?: 'auto' | 'low' | 'medium' | 'high'
   /** 若使用本机 Codex CLI，记录对应的 Codex thread_id 供多轮 resume */
   codexThreadId?: string
+  /** 若使用本机 Antigravity CLI (agy)，记录对应的 conversation_id 供多轮 resume */
+  agyConversationId?: string
   /** 分叉来源会话 id（从历史轮次 fork 时记录） */
   parentSession?: string
   /** 从来源会话的第几轮分叉 */

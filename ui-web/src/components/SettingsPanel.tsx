@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ModelsFetchResult } from '../store'
 import type { CodexCliStatus, Provider } from '../types'
+import { CliManagerPanel } from './CliManagerPanel'
 import { Select } from './Select'
 
-export type ProviderApi = '' | 'openai' | 'openai-responses' | 'anthropic' | 'codex-cli'
+export type ProviderApi = '' | 'openai' | 'openai-responses' | 'anthropic' | 'codex-cli' | 'agy-cli'
 
 export interface SettingsSave {
   mode: 'edit' | 'add'
@@ -56,6 +57,9 @@ interface Props {
   onSelect: (id: string) => void
   onRemove: (id: string) => void
   onNeedModels: (req: PullRequest) => void
+  onEnableAgy?: (models: string[], defaultModel: string) => void
+  onNewAgyChat?: (providerId: string, model?: string) => void
+  onResumeAgyConv?: (convId: string, title: string, providerId: string, model?: string) => void
   onClose: () => void
 }
 
@@ -126,8 +130,12 @@ export function SettingsPanel({
   onSelect,
   onRemove,
   onNeedModels,
+  onEnableAgy,
+  onNewAgyChat,
+  onResumeAgyConv,
   onClose,
 }: Props) {
+  const [section, setSection] = useState<'providers' | 'cli'>('providers')
   const uidRef = useRef(1)
   const makeRow = (m = '', k = ''): ModelDraftRow => ({ uid: uidRef.current++, model: m, k })
 
@@ -664,9 +672,48 @@ export function SettingsPanel({
   return (
     <div className="settings-mask" onClick={handleClose}>
       <div className="settings" onClick={(e) => e.stopPropagation()}>
-        <div className="settings-title">模型设置</div>
+        <div className="settings-title settings-title-bar">
+          <span>模型设置</span>
+          <div className="settings-seg" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'providers'}
+              className={`settings-seg-btn${section === 'providers' ? ' active' : ''}`}
+              onClick={() => setSection('providers')}
+            >
+              模型供应商
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'cli'}
+              className={`settings-seg-btn${section === 'cli' ? ' active' : ''}`}
+              onClick={() => setSection('cli')}
+            >
+              CLI 管理
+            </button>
+          </div>
+        </div>
+        {section === 'cli' ? (
+          <div className="settings-scroll">
+            <CliManagerPanel
+              providers={providers}
+              activeProvider={activeProvider}
+              codexStatus={codexStatus}
+              onCheckCodex={onCheckCodex}
+              onInstallCodex={onInstallCodex}
+              onEnableAgy={(ms, defModel) => onEnableAgy?.(ms, defModel)}
+              onDisableAgy={(pid) => onRemove(pid)}
+              onSelectProvider={onSelect}
+              onNewAgyChat={(pid, m) => onNewAgyChat?.(pid, m)}
+              onResumeAgyConv={(cid, t, pid, m) => onResumeAgyConv?.(cid, t, pid, m)}
+            />
+          </div>
+        ) : (
+        <>
         <div className="settings-sub">
-          支持 OpenAI、Anthropic 及本机 Codex CLI（端点不校验鉴权时 Key 可留空）。已有供应商修改后自动保存并立即生效；新增供应商请点击「保存此供应商」。
+          支持 OpenAI、Anthropic、Antigravity CLI 及本机 Codex CLI（本地 CLI 无需填写 API Key）。已有供应商修改后自动保存并立即生效；新增供应商请点击「保存此供应商」。
         </div>
 
         <div className="settings-scroll">
@@ -747,10 +794,11 @@ export function SettingsPanel({
               ariaLabel="接口协议"
               value={api}
               options={[
-                { value: '', label: '自动识别（/anthropic 走 Anthropic，/responses 走 Responses，/codex 走 Codex CLI）' },
+                { value: '', label: '自动识别（/anthropic 走 Anthropic，/responses 走 Responses，codex:// 或 agy:// 走本地 CLI）' },
                 { value: 'openai', label: 'OpenAI 兼容（/chat/completions，不兼容时自动回退 /responses）' },
                 { value: 'openai-responses', label: 'OpenAI Responses（/responses，支持 GPT 思考+工具）' },
                 { value: 'anthropic', label: 'Anthropic 兼容（/v1/messages）' },
+                { value: 'agy-cli', label: 'Antigravity CLI（调用本机 agy）' },
                 { value: 'codex-cli', label: 'Codex CLI（调用本机 codex）' },
               ]}
               onChange={(val) => {
@@ -1176,6 +1224,8 @@ export function SettingsPanel({
           </label>
 
         </div>
+        </>
+        )}
 
         <div className="settings-foot">
           {version && (

@@ -44,11 +44,13 @@ interface Props {
 
 const MODE_LABEL: Record<Mode, string> = {
   'read-only': '只读',
+  plan: '计划模式',
   guarded: '工作区内修改',
   full: '完全权限',
 }
 const MODE_ICON: Record<Mode, string> = {
   'read-only': '◐',
+  plan: '◧',
   guarded: '✎',
   full: '⚠',
 }
@@ -345,7 +347,7 @@ export function ComposerView({
             <span className="cwd-icon">▣</span>
             {cwdLabel(cwd)}
           </button>
-          <BranchPicker key={cwd} cwd={cwd} running={running} readOnly={mode === 'read-only'} />
+          <BranchPicker key={cwd} cwd={cwd} running={running} readOnly={mode === 'read-only' || mode === 'plan'} />
           <span className="grow" />
           <button className="pill ctx-pill" title="上下文窗口用量" onClick={(e) => onContext(e.currentTarget.getBoundingClientRect())}>
             <CtxRing pct={contextPct} />
@@ -461,6 +463,15 @@ function ModeSvg({ mode }: { mode: Mode }) {
       <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
         <rect x="3.2" y="7.2" width="9.6" height="6.6" rx="1.6" stroke="currentColor" strokeWidth="1.35" />
         <path d="M5.4 7.2V5.3a2.6 2.6 0 0 1 5.2 0v1.9" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+      </svg>
+    )
+  }
+  if (mode === 'plan') {
+    // 蓝图清单：计划模式
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+        <rect x="2.8" y="2.4" width="10.4" height="11.2" rx="1.6" stroke="currentColor" strokeWidth="1.35" />
+        <path d="M5.4 6h5.2M5.4 8.6h5.2M5.4 11.2h3.2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
       </svg>
     )
   }

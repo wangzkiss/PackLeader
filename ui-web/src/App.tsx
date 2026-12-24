@@ -837,7 +837,7 @@ export default function App() {
           return
         }
         if (head === '/mode') {
-          if (arg === 'read-only' || arg === 'guarded' || arg === 'full') {
+          if (arg === 'read-only' || arg === 'plan' || arg === 'guarded' || arg === 'full') {
             void sendCmd({ cmd: 'mode', mode: arg })
           } else {
             dispatch({ type: 'event', e: { type: 'notice', text: '用法：/mode read-only | guarded | full' } })

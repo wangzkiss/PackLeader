@@ -16,7 +16,25 @@ import { dirname, join, resolve } from 'node:path'
 
 export type MemoryScope = 'project' | 'global'
 
+export type MemoryCategory = 'preference' | 'architecture' | 'gotcha' | 'workflow' | 'fact'
+
+export const MEMORY_CATEGORIES: readonly MemoryCategory[] = [
+  'preference',
+  'architecture',
+  'gotcha',
+  'workflow',
+  'fact',
+] as const
+
 export const GLOBAL_MEMORY_KEY = 'global'
+
+export interface MemoryMetaInput {
+  category?: MemoryCategory
+  tags?: string[]
+  relatedPaths?: string[]
+  confidence?: number
+  expiresAt?: number
+}
 
 export interface MemoryItem {
   id: string
@@ -24,6 +42,13 @@ export interface MemoryItem {
   at: number
   cwd: string
   scope?: MemoryScope
+  category?: MemoryCategory
+  tags?: string[]
+  relatedPaths?: string[]
+  confidence?: number
+  hitCount?: number
+  lastUsedAt?: number
+  expiresAt?: number
 }
 
 export interface MemoryBucket {
@@ -132,19 +157,38 @@ export class MemoryStore {
   }
 
   /** 写入一条记忆；若与已有条目实质重复则自动合并（保留信息更全的一条并刷新时间） */
-  async add(text: string): Promise<MemoryItem> {
+  async add(text: string, meta?: MemoryMetaInput): Promise<MemoryItem> {
     return this.withLock(async () => {
       const clean = text.trim()
+      const cleanTags = meta?.tags?.map((t) => t.trim()).filter(Boolean).slice(0, 10)
+      const cleanPaths = meta?.relatedPaths?.map((p) => p.trim().replace(/\\/g, '/')).filter(Boolean).slice(0, 10)
+      const category = meta?.category && MEMORY_CATEGORIES.includes(meta.category) ? meta.category : undefined
+      const confidence =
+        typeof meta?.confidence === 'number' && Number.isFinite(meta.confidence)
+          ? Math.max(0, Math.min(1, meta.confidence))
+          : undefined
+      const expiresAt =
+        typeof meta?.expiresAt === 'number' && Number.isFinite(meta.expiresAt) && meta.expiresAt > 0
+          ? meta.expiresAt
+          : undefined
+
       const existing = await this.readUnlocked()
       const dupIdx = existing.findIndex((it) => isDuplicateMemory(it.text, clean))
       if (dupIdx >= 0) {
         const prev = existing[dupIdx]!
+        const mergedTags = [...new Set([...(prev.tags ?? []), ...(cleanTags ?? [])])].slice(0, 10)
+        const mergedPaths = [...new Set([...(prev.relatedPaths ?? []), ...(cleanPaths ?? [])])].slice(0, 10)
         const merged: MemoryItem = {
           ...prev,
           text: clean.length >= prev.text.length ? clean : prev.text,
           at: Date.now(),
           cwd: this.scope === 'global' ? '' : prev.cwd || this.cwd,
           scope: this.scope,
+          ...(category || prev.category ? { category: category ?? prev.category } : {}),
+          ...(mergedTags.length ? { tags: mergedTags } : {}),
+          ...(mergedPaths.length ? { relatedPaths: mergedPaths } : {}),
+          ...(confidence !== undefined ? { confidence } : {}),
+          ...(expiresAt !== undefined ? { expiresAt } : {}),
         }
         existing.splice(dupIdx, 1)
         existing.push(merged)
@@ -157,6 +201,11 @@ export class MemoryStore {
         at: Date.now(),
         cwd: this.cwd,
         scope: this.scope,
+        ...(category ? { category } : {}),
+        ...(cleanTags?.length ? { tags: cleanTags } : {}),
+        ...(cleanPaths?.length ? { relatedPaths: cleanPaths } : {}),
+        ...(confidence !== undefined ? { confidence } : {}),
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
       }
       await mkdir(dirname(this.file), { recursive: true })
       await appendFile(this.file, `${JSON.stringify(item)}\n`, 'utf8')
@@ -274,4 +323,144 @@ export async function listAllMemoryBuckets(dataDir: string, currentCwd?: string)
     return latestAt(b) - latestAt(a)
   })
   return buckets
+}
+
+// ---------- 结构化混合检索（Node 22 原生 SQLite FTS5 + 中文 bi-gram + 路径加权 + 生命周期过滤） ----------
+
+export interface MemorySearchOptions {
+  path?: string
+  category?: MemoryCategory
+  limit?: number
+  now?: number
+}
+
+export interface MemorySearchHit {
+  item: MemoryItem
+  score: number
+}
+
+/** 将中英文混合文本切分为适配 FTS5 的词元（中文拆 bi-gram，英文/数字保留词干） */
+function tokenizeForFts(text: string): string {
+  const clean = text.toLowerCase().trim()
+  if (!clean) return ''
+  const out: string[] = []
+  const ascii = clean.match(/[a-z0-9_./-]+/g)
+  if (ascii) out.push(...ascii)
+  const cjkRuns = clean.match(/[\u4e00-\u9fff]+/g)
+  if (cjkRuns) {
+    for (const run of cjkRuns) {
+      if (run.length === 1) {
+        out.push(run)
+      } else {
+        for (let i = 0; i < run.length - 1; i++) {
+          out.push(run.slice(i, i + 2))
+        }
+      }
+    }
+  }
+  return out.join(' ')
+}
+
+const CATEGORY_BOOST: Record<MemoryCategory, number> = {
+  gotcha: 1.35,
+  architecture: 1.25,
+  preference: 1.2,
+  workflow: 1.15,
+  fact: 1.0,
+}
+
+/**
+ * 混合检索长期记忆：
+ *   1. 自动过滤已过期（expiresAt < now）与不符 category 的条目；
+ *   2. 优先使用 Node 22 原生 `node:sqlite` FTS5（中文 bi-gram + BM25）计算文本相关性，不可用时无缝回落词元重合评分；
+ *   3. 叠加 tags 命中、relatedPaths 路径前缀命中、category 权重与时间新鲜度。
+ */
+export async function searchMemories(
+  items: readonly MemoryItem[],
+  query: string,
+  opts: MemorySearchOptions = {},
+): Promise<MemorySearchHit[]> {
+  const now = opts.now ?? Date.now()
+  const limit = Math.max(1, Math.min(50, opts.limit ?? 10))
+  const pathHint = (opts.path ?? '').trim().replace(/\\/g, '/').toLowerCase()
+  const q = query.trim()
+
+  const alive = items.filter((it) => {
+    if (it.expiresAt && it.expiresAt < now) return false
+    if (opts.category && it.category !== opts.category) return false
+    return true
+  })
+  if (!alive.length) return []
+
+  const textScores = new Map<string, number>()
+  if (q) {
+    const qTokens = tokenizeForFts(q).split(/\s+/).filter(Boolean)
+    let usedSqlite = false
+    if (qTokens.length) {
+      try {
+        const { DatabaseSync } = await import('node:sqlite')
+        const db = new DatabaseSync(':memory:')
+        try {
+          db.exec('CREATE VIRTUAL TABLE mem_fts USING fts5(id UNINDEXED, body)')
+          const ins = db.prepare('INSERT INTO mem_fts(id, body) VALUES (?, ?)')
+          for (const it of alive) {
+            const corpus = [it.text, ...(it.tags ?? []), ...(it.relatedPaths ?? [])].join(' ')
+            ins.run(it.id, tokenizeForFts(corpus))
+          }
+          const matchExpr = qTokens
+            .slice(0, 16)
+            .map((t) => `"${t.replace(/"/g, '""')}"`)
+            .join(' OR ')
+          const rows = db
+            .prepare('SELECT id, -bm25(mem_fts) AS rank FROM mem_fts WHERE mem_fts MATCH ? ORDER BY rank DESC LIMIT 100')
+            .all(matchExpr) as Array<{ id: string; rank: number }>
+          for (const r of rows) {
+            textScores.set(r.id, Math.max(0.5, Number(r.rank) + 1))
+          }
+          usedSqlite = true
+        } finally {
+          db.close()
+        }
+      } catch {
+        usedSqlite = false
+      }
+    }
+
+    if (!usedSqlite) {
+      const qLower = q.toLowerCase()
+      for (const it of alive) {
+        const hay = [it.text, ...(it.tags ?? []), ...(it.relatedPaths ?? [])].join(' ').toLowerCase()
+        let s = hay.includes(qLower) ? 4 : 0
+        for (const tok of qTokens) {
+          if (hay.includes(tok)) s += 1
+        }
+        if (s > 0) textScores.set(it.id, s)
+      }
+    }
+  }
+
+  const hits: MemorySearchHit[] = []
+  for (const it of alive) {
+    const baseText = q ? (textScores.get(it.id) ?? 0) : 1
+    let pathBoost = 0
+    if (pathHint && it.relatedPaths?.length) {
+      for (const rp of it.relatedPaths) {
+        const normRp = rp.replace(/\\/g, '/').toLowerCase()
+        if (normRp && (pathHint.includes(normRp) || normRp.includes(pathHint))) {
+          pathBoost = Math.max(pathBoost, 3.0)
+        }
+      }
+    }
+    if (q && baseText <= 0 && pathBoost <= 0) continue
+
+    const catBoost = CATEGORY_BOOST[it.category ?? 'fact'] ?? 1.0
+    const ageDays = Math.max(0, (now - (it.lastUsedAt ?? it.at ?? now)) / 86_400_000)
+    const recency = 1 / (1 + ageDays / 60)
+    const conf = it.confidence ?? 1.0
+    const score = (baseText + pathBoost) * catBoost * conf * (0.7 + 0.3 * recency)
+    hits.push({ item: it, score })
+  }
+
+  hits.sort((a, b) => b.score - a.score || (b.item.at ?? 0) - (a.item.at ?? 0))
+  return hits.slice(0, limit)
 }

@@ -130,7 +130,7 @@ function resolveConfig(flags: Record<string, string | boolean>): Config {
   const providerModel = cur?.model || saved.model
   // 权限档：命令行 > 环境变量 > config.json（界面上切过的档）> guarded
   const mode = (str(flags, 'mode') ?? process.env.PL_MODE ?? saved.mode ?? 'guarded') as Mode
-  if (!['read-only', 'guarded', 'full'].includes(mode)) throw new Error(`--mode 只能是 read-only / guarded / full，收到 ${mode}`)
+  if (!['read-only', 'plan', 'guarded', 'full'].includes(mode)) throw new Error(`--mode 只能是 read-only / plan / guarded / full，收到 ${mode}`)
   const approval = flags.deny ? 'deny' : flags.yes ? 'allow' : ((process.env.PL_APPROVAL as Config['approval']) ?? 'ask')
   return {
     dataDir,
@@ -804,11 +804,11 @@ async function main(): Promise<void> {
       }
       if (line.startsWith('/mode ')) {
         const m = line.slice(6).trim() as Mode
-        if (['read-only', 'guarded', 'full'].includes(m)) {
+        if (['read-only', 'plan', 'guarded', 'full'].includes(m)) {
           policy.setMode(m)
           process.stdout.write(`${green('模式已切换')} ${m}\n`)
         } else {
-          process.stdout.write(`${yellow('可选模式')} read-only | guarded | full\n`)
+          process.stdout.write(`${yellow('可选模式')} read-only | plan | guarded | full\n`)
         }
         continue
       }

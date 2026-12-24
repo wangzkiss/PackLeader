@@ -85,5 +85,5 @@ export interface ToolResult {
 /** 审批结果词汇：一次性 / 本会话内对同类操作不再问 / 拒绝 / 无通道 / 取消 */
 export type Decision = 'allowed-once' | 'allowed-session' | 'denied' | 'unavailable' | 'cancelled'
 
-/** 运行模式：三档，与 DESIGN.md §6.3 一致 */
-export type Mode = 'read-only' | 'guarded' | 'full'
+/** 运行模式：read-only（只读）/ plan（只读规划 + plan_write）/ guarded（写操作审批）/ full（完全放行，危险命令仍问） */
+export type Mode = 'read-only' | 'plan' | 'guarded' | 'full'

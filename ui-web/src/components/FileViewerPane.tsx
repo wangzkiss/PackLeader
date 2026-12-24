@@ -515,6 +515,75 @@ export function FileViewerPane({
   return (
     <aside className="fv-pane" aria-label="代码与文档查看器">
       <div className="fv-head">
+        {showTree ? (
+          <div className="fv-nav-path fv-head-path" title={browseDir || cwd}>
+            {editingPath ? (
+              <input
+                ref={pathInputRef}
+                className="fv-nav-path-input"
+                type="text"
+                value={pathDraft}
+                placeholder="输入目录路径后按 Enter…"
+                onChange={(e) => setPathDraft(e.target.value)}
+                onBlur={() => setEditingPath(false)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    if (pathDraft.trim()) navigateTo(pathDraft.trim(), true)
+                    else setEditingPath(false)
+                  } else if (e.key === 'Escape') {
+                    setEditingPath(false)
+                  }
+                }}
+              />
+            ) : (
+              <>
+                <div
+                  className="fv-nav-crumbs"
+                  onDoubleClick={() => {
+                    setPathDraft(browseDir === DRIVES_ROOT ? '' : browseDir)
+                    setEditingPath(true)
+                  }}
+                >
+                  {dirCrumbs.map((c, idx) => {
+                    const last = idx === dirCrumbs.length - 1
+                    return (
+                      <span className="fv-nav-crumb-wrap" key={`${c.path}-${idx}`}>
+                        {idx > 0 && <span className="fv-nav-crumb-sep">›</span>}
+                        <button
+                          type="button"
+                          className={`fv-nav-crumb${last ? ' current' : ''}`}
+                          title={c.path}
+                          onClick={() => navigateTo(c.path, true)}
+                        >
+                          {c.label}
+                        </button>
+                      </span>
+                    )
+                  })}
+                </div>
+                <button
+                  type="button"
+                  className="fv-nav-edit-btn"
+                  title="手动输入路径"
+                  onClick={() => {
+                    setPathDraft(browseDir === DRIVES_ROOT ? '' : browseDir)
+                    setEditingPath(true)
+                  }}
+                >
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+                    <path
+                      d="M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L5.8 12.4 2.5 13.5l1.1-3.3 7.7-7.5Z"
+                      stroke="currentColor"
+                      strokeWidth="1.35"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              </>
+            )}
+          </div>
+        ) : (
         <div className="fv-crumbs" title={file?.path || browseDir || cwd}>
           {file ? (
             breadcrumbs.map((seg, i) => {
@@ -552,6 +621,117 @@ export function FileViewerPane({
             </span>
           )}
         </div>
+        )}
+
+        {showTree && (
+          <div className="fv-head-nav" aria-label="目录导航">
+            <button
+              type="button"
+              className="fv-nav-btn"
+              title="后退"
+              disabled={!canBack}
+              onClick={() => {
+                if (!canBack) return
+                const idx = navIdx - 1
+                setNavIdx(idx)
+                navigateTo(navHist[idx]!, false)
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <path d="M10.5 3.5 6 8l4.5 4.5M6 8h7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="fv-nav-btn"
+              title="前进"
+              disabled={!canForward}
+              onClick={() => {
+                if (!canForward) return
+                const idx = navIdx + 1
+                setNavIdx(idx)
+                navigateTo(navHist[idx]!, false)
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <path d="M5.5 3.5 10 8l-4.5 4.5M10 8H3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="fv-nav-btn"
+              title="上一级目录"
+              disabled={!canUp}
+              onClick={() => navigateTo(parentDirOf(browseDir), true)}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <path d="M3.5 7.5 8 3l4.5 4.5M8 3v10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className={`fv-nav-btn fv-nav-bm${bookmarksOpen ? ' active' : ''}`}
+              title="盘符与快捷目录"
+              onClick={() => setBookmarksOpen((v) => !v)}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <path
+                  d="M4 2.5h8a.8.8 0 0 1 .8.8v10.2L8 10.6l-4.8 2.9V3.3a.8.8 0 0 1 .8-.8Z"
+                  stroke="currentColor"
+                  strokeWidth="1.35"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className={`fv-nav-btn${isBookmarked ? ' starred' : ''}`}
+              title={isBookmarked ? '取消收藏此目录' : '收藏此目录'}
+              disabled={browseDir === DRIVES_ROOT}
+              onClick={toggleBookmark}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill={isBookmarked ? 'currentColor' : 'none'}>
+                <path
+                  d="m8 2.2 1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.14 4.5 12.98l.67-3.9L2.33 6.32l3.92-.57L8 2.2Z"
+                  stroke="currentColor"
+                  strokeWidth="1.3"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+            {onSetCwd && (
+              <button
+                type="button"
+                className={`fv-nav-btn${cwd && browseDir === cwd ? ' cwd-now' : ''}`}
+                title={browseDir === cwd ? '已是当前会话工作目录' : '将此目录设为当前会话工作目录'}
+                disabled={browseDir === DRIVES_ROOT || browseDir === cwd}
+                onClick={() => {
+                  if (browseDir && browseDir !== DRIVES_ROOT) onSetCwd(browseDir)
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                  <path d="m3.5 4.5 3.5 3.5-3.5 3.5M8.5 11.5h4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+            )}
+            <button
+              type="button"
+              className="fv-nav-btn"
+              title="刷新当前目录"
+              onClick={() => onRequestDir(browseDir)}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <path
+                  d="M13 8a5 5 0 1 1-1.35-3.4M13 2.8v2.5h-2.5"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+          </div>
+        )}
 
         <div className="fv-acts">
           {hasFileView && (isMd || canEdit) && (
@@ -744,26 +924,58 @@ export function FileViewerPane({
         </div>
       </div>
 
-      {hasDiff && file?.diff && (
-        <div className="fv-diff-bar" role="tablist" aria-label="文件与改动切换">
-          <button
-            type="button"
-            className={`fv-diff-tab${effectiveMode !== 'diff' ? ' active' : ''}`}
-            onClick={() => setViewMode(isMd ? 'preview' : 'source')}
-          >
-            当前文件
-          </button>
-          <button
-            type="button"
-            className={`fv-diff-tab${effectiveMode === 'diff' ? ' active' : ''}`}
-            onClick={() => setViewMode('diff')}
-          >
-            <span>{file.diff.label}</span>
-            <span className="fv-diff-add">+{file.diff.added}</span>
-            <span className="fv-diff-del">-{file.diff.removed}</span>
-          </button>
-        </div>
-      )}
+      {file && (hasDiff || showTree) && (() => {
+        const lastSep = Math.max(file.path.lastIndexOf('\\'), file.path.lastIndexOf('/'))
+        const dirPart = lastSep >= 0 ? file.path.slice(0, lastSep + 1) : ''
+        const namePart = lastSep >= 0 ? file.path.slice(lastSep + 1) : file.path
+        return (
+          <div className="fv-diff-bar" role="tablist" aria-label="文件路径与改动切换">
+            <div
+              role="tab"
+              tabIndex={0}
+              aria-selected={effectiveMode !== 'diff'}
+              className={`fv-path-strip${effectiveMode !== 'diff' ? ' active' : ''}${hasDiff ? ' clickable' : ''}`}
+              title={file.path}
+              onClick={() => {
+                if (effectiveMode === 'diff') setViewMode(isMd ? 'preview' : 'source')
+              }}
+              onKeyDown={(e) => {
+                if ((e.key === 'Enter' || e.key === ' ') && effectiveMode === 'diff') {
+                  e.preventDefault()
+                  setViewMode(isMd ? 'preview' : 'source')
+                }
+              }}
+            >
+              {badge ? (
+                <span className="fv-crumb-ico" style={{ color: badge.color }}>
+                  {badge.label}
+                </span>
+              ) : (
+                <span className="fv-crumb-ico fv-generic-ico">
+                  <GenericFileIcon />
+                </span>
+              )}
+              <span className="fv-diff-path-text">
+                {dirPart && <span className="fv-path-dir">{dirPart}</span>}
+                <span className="fv-path-name">{namePart}</span>
+              </span>
+              {dirty && <span className="fv-dirty-dot" title="有未保存的修改" />}
+            </div>
+            {hasDiff && file.diff && (
+              <button
+                type="button"
+                className={`fv-diff-tab fv-diff-pill${effectiveMode === 'diff' ? ' active' : ''}`}
+                onClick={() => setViewMode(effectiveMode === 'diff' ? (isMd ? 'preview' : 'source') : 'diff')}
+                title={effectiveMode === 'diff' ? '返回查看当前文件' : '查看 Git 改动对比'}
+              >
+                <span>{file.diff.label}</span>
+                <span className="fv-diff-add">+{file.diff.added}</span>
+                <span className="fv-diff-del">-{file.diff.removed}</span>
+              </button>
+            )}
+          </div>
+        )
+      })()}
 
       {canEdit && (effectiveMode === 'edit' || dirty || saveError || justSaved) && (
         <div className="fv-edit-bar">
@@ -805,118 +1017,6 @@ export function FileViewerPane({
         {showTree && (
           <div className={`fv-tree${fullTree ? ' full' : ''}`}>
             <div className="fv-nav">
-              <div className="fv-nav-top">
-                <div className="fv-nav-left">
-                  <button
-                    type="button"
-                    className="fv-nav-btn"
-                    title="后退"
-                    disabled={!canBack}
-                    onClick={() => {
-                      if (!canBack) return
-                      const idx = navIdx - 1
-                      setNavIdx(idx)
-                      navigateTo(navHist[idx]!, false)
-                    }}
-                  >
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                      <path d="M10.5 3.5 6 8l4.5 4.5M6 8h7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    className="fv-nav-btn"
-                    title="前进"
-                    disabled={!canForward}
-                    onClick={() => {
-                      if (!canForward) return
-                      const idx = navIdx + 1
-                      setNavIdx(idx)
-                      navigateTo(navHist[idx]!, false)
-                    }}
-                  >
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                      <path d="M5.5 3.5 10 8l-4.5 4.5M10 8H3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    className="fv-nav-btn"
-                    title="上一级目录"
-                    disabled={!canUp}
-                    onClick={() => navigateTo(parentDirOf(browseDir), true)}
-                  >
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                      <path d="M3.5 7.5 8 3l4.5 4.5M8 3v10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    className={`fv-nav-btn fv-nav-bm${bookmarksOpen ? ' active' : ''}`}
-                    title="盘符与快捷目录"
-                    onClick={() => setBookmarksOpen((v) => !v)}
-                  >
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                      <path
-                        d="M4 2.5h8a.8.8 0 0 1 .8.8v10.2L8 10.6l-4.8 2.9V3.3a.8.8 0 0 1 .8-.8Z"
-                        stroke="currentColor"
-                        strokeWidth="1.35"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </button>
-                </div>
-                <div className="fv-nav-right">
-                  <button
-                    type="button"
-                    className={`fv-nav-btn${isBookmarked ? ' starred' : ''}`}
-                    title={isBookmarked ? '取消收藏此目录' : '收藏此目录'}
-                    disabled={browseDir === DRIVES_ROOT}
-                    onClick={toggleBookmark}
-                  >
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill={isBookmarked ? 'currentColor' : 'none'}>
-                      <path
-                        d="m8 2.2 1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.14 4.5 12.98l.67-3.9L2.33 6.32l3.92-.57L8 2.2Z"
-                        stroke="currentColor"
-                        strokeWidth="1.3"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </button>
-                  {onSetCwd && (
-                    <button
-                      type="button"
-                      className={`fv-nav-btn${cwd && browseDir === cwd ? ' cwd-now' : ''}`}
-                      title={browseDir === cwd ? '已是当前会话工作目录' : '将此目录设为当前会话工作目录'}
-                      disabled={browseDir === DRIVES_ROOT || browseDir === cwd}
-                      onClick={() => {
-                        if (browseDir && browseDir !== DRIVES_ROOT) onSetCwd(browseDir)
-                      }}
-                    >
-                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                        <path d="m3.5 4.5 3.5 3.5-3.5 3.5M8.5 11.5h4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="fv-nav-btn"
-                    title="刷新当前目录"
-                    onClick={() => onRequestDir(browseDir)}
-                  >
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                      <path
-                        d="M13 8a5 5 0 1 1-1.35-3.4M13 2.8v2.5h-2.5"
-                        stroke="currentColor"
-                        strokeWidth="1.4"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </button>
-                </div>
-              </div>
-
               {bookmarksOpen && (
                 <div className="fv-nav-bm-menu">
                   {cwd && (
@@ -948,74 +1048,6 @@ export function FileViewerPane({
                   )}
                 </div>
               )}
-
-              <div className="fv-nav-path">
-                {editingPath ? (
-                  <input
-                    ref={pathInputRef}
-                    className="fv-nav-path-input"
-                    type="text"
-                    value={pathDraft}
-                    placeholder="输入目录路径后按 Enter…"
-                    onChange={(e) => setPathDraft(e.target.value)}
-                    onBlur={() => setEditingPath(false)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault()
-                        if (pathDraft.trim()) navigateTo(pathDraft.trim(), true)
-                        else setEditingPath(false)
-                      } else if (e.key === 'Escape') {
-                        setEditingPath(false)
-                      }
-                    }}
-                  />
-                ) : (
-                  <>
-                    <div
-                      className="fv-nav-crumbs"
-                      onDoubleClick={() => {
-                        setPathDraft(browseDir === DRIVES_ROOT ? '' : browseDir)
-                        setEditingPath(true)
-                      }}
-                    >
-                      {dirCrumbs.map((c, idx) => {
-                        const last = idx === dirCrumbs.length - 1
-                        return (
-                          <span className="fv-nav-crumb-wrap" key={`${c.path}-${idx}`}>
-                            {idx > 0 && <span className="fv-nav-crumb-sep">›</span>}
-                            <button
-                              type="button"
-                              className={`fv-nav-crumb${last ? ' current' : ''}`}
-                              title={c.path}
-                              onClick={() => navigateTo(c.path, true)}
-                            >
-                              {c.label}
-                            </button>
-                          </span>
-                        )
-                      })}
-                    </div>
-                    <button
-                      type="button"
-                      className="fv-nav-edit-btn"
-                      title="手动输入路径"
-                      onClick={() => {
-                        setPathDraft(browseDir === DRIVES_ROOT ? '' : browseDir)
-                        setEditingPath(true)
-                      }}
-                    >
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-                        <path
-                          d="M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L5.8 12.4 2.5 13.5l1.1-3.3 7.7-7.5Z"
-                          stroke="currentColor"
-                          strokeWidth="1.35"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    </button>
-                  </>
-                )}
-              </div>
 
               <div className="fv-nav-filter">
                 <div className="fv-nav-search-box">
@@ -1089,8 +1121,8 @@ export function FileViewerPane({
                         if (entry.isDir) {
                           navigateTo(entry.path, true)
                         } else {
+                          if (showTree) setTreeOpen(true)
                           onOpenFile(entry.path)
-                          if (!detached) setTreeOpen(false)
                         }
                       }}
                     >

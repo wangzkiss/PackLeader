@@ -101,7 +101,7 @@ export function parseHostArgs(argv: string[]): HostOpts {
   }
   const s = (k: string): string | undefined => (typeof flags[k] === 'string' ? (flags[k] as string) : undefined)
   const mode = (s('mode') ?? process.env.PL_MODE ?? 'guarded') as Mode
-  if (!['read-only', 'guarded', 'full'].includes(mode)) throw new Error('--mode 只能是 read-only / guarded / full')
+  if (!['read-only', 'plan', 'guarded', 'full'].includes(mode)) throw new Error('--mode 只能是 read-only / plan / guarded / full')
   return {
     dataDir: resolve(s('data-dir') ?? process.env.PACKLEADER_HOME ?? join(homedir(), '.packleader')),
     dataDirSet: s('data-dir') !== undefined || Boolean(process.env.PACKLEADER_HOME?.trim()),

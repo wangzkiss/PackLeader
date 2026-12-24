@@ -256,7 +256,7 @@ export class Policy {
     const ruleHit = toolName ? this.ruleDecision(toolName, absPath, detail) : null
     if (ruleHit === 'deny') return 'deny'
     if (permission === 'read') return ruleHit === 'ask' ? 'ask' : 'allow'
-    if (this.mode === 'read-only') return 'deny'
+    if (this.mode === 'read-only' || this.mode === 'plan') return 'deny'
     if (this.mode !== 'full' && this.outsideOf(absPath)) return 'deny'
     if (detail && dangerOf(detail)) return 'ask'
     if (ruleHit === 'ask') return 'ask'

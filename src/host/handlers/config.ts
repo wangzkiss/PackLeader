@@ -4,6 +4,7 @@
  */
 
 import type { Audit } from '../../core/audit.ts'
+import { loadPlan, savePlan } from '../../core/plan.ts'
 import { resolveLogsDir } from '../../core/perf.ts'
 import { registerSecret } from '../../core/redact.ts'
 import type { ReadModel } from '../../core/readmodel.ts'
@@ -119,13 +120,29 @@ export function createConfigCommandHandler(ctx: ConfigCommandCtx): (cmd: Record<
       }
       case 'mode': {
         const m = String(cmd.mode ?? '') as Mode
-        if (['read-only', 'guarded', 'full'].includes(m)) {
+        if (['read-only', 'plan', 'guarded', 'full'].includes(m)) {
           setModeAll(m)
           void saveSettings(opts.dataDir, { mode: m }).catch(() => {})
           send({ type: 'mode', mode: m })
         } else {
           send({ type: 'error', message: `未知权限档：${m}` })
         }
+        return true
+      }
+      case 'plan-approve': {
+        const session = getSession()
+        const plan = await loadPlan(opts.dataDir, session.id)
+        if (!plan) {
+          send({ type: 'error', message: '当前会话尚未生成可批准的计划' })
+          return true
+        }
+        const saved = await savePlan(opts.dataDir, { ...plan, status: 'approved' })
+        const targetMode: Mode = cmd.targetMode === 'full' ? 'full' : 'guarded'
+        setModeAll(targetMode)
+        void saveSettings(opts.dataDir, { mode: targetMode }).catch(() => {})
+        send({ type: 'mode', mode: targetMode })
+        send({ type: 'plan-approved', session: session.id, plan: saved.plan, targetMode })
+        send({ type: 'notice', text: `已批准计划《${saved.plan.title}》并切换至 ${targetMode} 模式` })
         return true
       }
       case 'model': {

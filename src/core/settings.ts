@@ -27,6 +27,15 @@ export interface BudgetSettings {
   action?: 'warn' | 'pause'
 }
 
+export interface ModelRoutesSettings {
+  /** 轻量快模型（用于上下文压缩摘要、轻量辅助任务） */
+  fastModel?: string
+  /** 快模型所属供应商 id（留空沿用当前供应商） */
+  fastProviderId?: string
+  /** 主供应商连续故障（429/5xx/超时）时按顺序切换的备用供应商 id 列表 */
+  fallbackProviderIds?: string[]
+}
+
 export const UPDATE_MODES = ['auto', 'notify', 'manual'] as const
 export interface UpdateSettings {
   /** 更新源清单地址（指向 latest.json） */
@@ -35,8 +44,8 @@ export interface UpdateSettings {
   mode?: UpdateMode
 }
 
-/** 三档权限；config.json 里写坏了就当没写 */
-export const MODES = ['read-only', 'guarded', 'full'] as const
+/** 四档权限；config.json 里写坏了就当没写 */
+export const MODES = ['read-only', 'plan', 'guarded', 'full'] as const
 
 /**
  * 推断不出来的模型按这个窗口算（200k）。兼容 API 的响应里没有窗口这一项，
@@ -148,6 +157,8 @@ export interface Settings {
   budget?: BudgetSettings
   /** 自定义模型单价表（人民币 / 1M tokens，覆盖内置单价） */
   customPrices?: CustomModelPrice[]
+  /** 模型分级路由与备用供应商自动 Fallback */
+  routes?: ModelRoutesSettings
 }
 
 /** 超时类字段的取值范围（秒）：手改坏了也不会把客户端设成 0 秒或者 100 小时 */
@@ -284,6 +295,20 @@ function coerce(raw: unknown): Settings {
       prices.push(rec)
     }
     if (prices.length) out.customPrices = prices.slice(0, 50)
+  }
+  if (obj.routes && typeof obj.routes === 'object' && !Array.isArray(obj.routes)) {
+    const r = obj.routes as Record<string, unknown>
+    const routes: ModelRoutesSettings = {}
+    if (typeof r.fastModel === 'string' && r.fastModel.trim()) routes.fastModel = r.fastModel.trim()
+    if (typeof r.fastProviderId === 'string' && r.fastProviderId.trim()) routes.fastProviderId = r.fastProviderId.trim()
+    if (Array.isArray(r.fallbackProviderIds)) {
+      const ids = (r.fallbackProviderIds as unknown[])
+        .map((x) => (typeof x === 'string' ? x.trim() : ''))
+        .filter(Boolean)
+        .slice(0, 8)
+      if (ids.length) routes.fallbackProviderIds = ids
+    }
+    if (Object.keys(routes).length) out.routes = routes
   }
   if (obj.update && typeof obj.update === 'object' && !Array.isArray(obj.update)) {
     const u = obj.update as Record<string, unknown>
@@ -596,6 +621,21 @@ export async function saveSettings(
       .slice(0, 50)
     if (list.length) merged.customPrices = list
     else delete merged.customPrices
+  }
+  if (patch.routes !== undefined) {
+    const nextRoutes: ModelRoutesSettings = {}
+    if (typeof patch.routes.fastModel === 'string' && patch.routes.fastModel.trim()) {
+      nextRoutes.fastModel = patch.routes.fastModel.trim()
+    }
+    if (typeof patch.routes.fastProviderId === 'string' && patch.routes.fastProviderId.trim()) {
+      nextRoutes.fastProviderId = patch.routes.fastProviderId.trim()
+    }
+    if (Array.isArray(patch.routes.fallbackProviderIds)) {
+      const ids = patch.routes.fallbackProviderIds.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 8)
+      if (ids.length) nextRoutes.fallbackProviderIds = ids
+    }
+    if (Object.keys(nextRoutes).length) merged.routes = nextRoutes
+    else delete merged.routes
   }
   // 自动更新配置：增量合并 feedUrl / mode
   if (patch.update !== undefined) {

@@ -14,6 +14,9 @@ import { createJobTools } from './jobtools.ts'
 import { createWebTools } from './web.ts'
 import { createSubagentTool, type SubagentRunner } from './subagent.ts'
 import { createTodoTools } from './todo.ts'
+import { createPlanTools } from './plan.ts'
+import { createGitTools } from './git.ts'
+import { createLspTools } from './lsp.ts'
 import { createAskTools } from './ask.ts'
 import { createSkillTools } from './skills.ts'
 import { createNovelTools } from './novel.ts'
@@ -65,6 +68,9 @@ export function createDefaultTools(opts: {
   for (const t of createWebTools()) registry.register(t)
   for (const t of createScreenshotTools({ dataDir: opts.dataDir })) registry.register(t)
   for (const t of createTodoTools()) registry.register(t)
+  for (const t of createPlanTools(opts.dataDir)) registry.register(t)
+  for (const t of createGitTools(opts.root)) registry.register(t)
+  for (const t of createLspTools(opts.root)) registry.register(t)
   for (const t of createAskTools()) registry.register(t)
   const memory = opts.memory ?? (opts.dataDir ? new MemoryStore(opts.dataDir, opts.root) : null)
   const globalMemory = opts.globalMemory ?? (opts.dataDir ? MemoryStore.forGlobal(opts.dataDir) : undefined)

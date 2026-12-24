@@ -40,6 +40,7 @@ import { formatProjectRulesContext } from './core/project-rules.ts'
 import { ReadModel } from './core/readmodel.ts'
 import type { Mode } from './core/types.ts'
 import { OpenAiClient } from './llm/openai.ts'
+import { buildRoutedClients } from './llm/router.ts'
 import { createDefaultTools } from './tools/index.ts'
 import { JobManager } from './tools/jobs.ts'
 import type { Audit } from './core/audit.ts'
@@ -150,6 +151,7 @@ async function main(): Promise<void> {
   setCustomModelPrices(saved.customPrices)
   const globalPermRules = saved.permissionRules
   const budgetCfg = saved.budget
+  const routesCfg = saved.routes
   registerSecret(opts.apiKey)
   let skillStates: Record<string, SkillState> | undefined = saved.skills
   registerSkillSecrets(skillStates)
@@ -435,9 +437,19 @@ async function main(): Promise<void> {
     const curTools = overrides?.tools ?? createToolsForRoot(sessRoot, curMemory)
     const sessBroker = overrides?.noApproval ? new ApprovalBroker('allow') : new ApprovalBroker('ask', approver.forSession(sid))
     const sessLlm = createSessionLlm(forSession)
+    const effCfg = sessionLlmConfig(forSession)
+    const routed = buildRoutedClients({
+      providers: providerList,
+      primaryProviderId: effCfg.providerId,
+      routes: routesCfg,
+      reasoning: effCfg.reasoning,
+      timeouts: opts.llmTimeouts,
+    })
     return new Agent({
       session: forSession,
       llm: sessLlm,
+      fastLlm: routed.fastLlm,
+      fallbackLlms: routed.fallbackLlms,
       tools: curTools,
       policy: overrides?.policy ?? policyOf(forSession),
       broker: sessBroker,

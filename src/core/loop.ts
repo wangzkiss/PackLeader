@@ -106,6 +106,10 @@ export interface AgentOptions {
     /** 查询今日已花费用（不含本轮）的回调 */
     dailySpentRmb?: () => number
   }
+  /** 轻量快模型客户端（可选：压缩降级摘要等后台任务优先使用） */
+  fastLlm?: OpenAiClient
+  /** 主供应商连续故障时的自动 Fallback 备用供应商列表 */
+  fallbackLlms?: Array<{ label: string; client: OpenAiClient }>
 }
 
 export interface CompactionOutcome {
@@ -329,8 +333,11 @@ export class Agent {
     const parts = [
       '[系统上下文，非用户提问]',
       `工作目录：${policy.root}`,
-      `当前模式：${policy.mode}（read-only 只能读；guarded 写/执行需逐条确认；full 不询问）`,
+      `当前模式：${policy.mode}（read-only 只能读；plan 只能只读调研并用 plan_write 输出结构化计划待审阅；guarded 写/执行需逐条确认；full 不询问）`,
     ]
+    if (policy.mode === 'plan') {
+      parts.push('【当前处于 Plan Mode】严禁尝试写入源码或执行修改类命令；请充分只读探查后调用 plan_write 输出清晰方案并等待用户批准。')
+    }
     if (extra) parts.push('', extra)
     const text = parts.join('\n')
     const hash = createHash('sha256').update(text).digest('hex').slice(0, 16)
@@ -557,7 +564,8 @@ export class Agent {
       sumUsage = undefined
       try {
         const transcript = renderTranscriptForSummary(sel.slice)
-        const res = await llm.chat({
+        const summaryLlm = this.opts.fastLlm ?? llm
+        const res = await summaryLlm.chat({
           messages: [
             { role: 'system', content: COMPACTION_INSTRUCTION },
             { role: 'user', content: transcript },
@@ -572,7 +580,7 @@ export class Agent {
           cacheRead: res.usage.cacheRead,
           cacheWrite: res.usage.cacheWrite,
           ms: res.ms,
-          model: llm.cfg.model,
+          model: summaryLlm.cfg.model,
         }
       } catch {
         summary = ''
@@ -731,7 +739,9 @@ export class Agent {
           ? `权限规则禁止访问 ${tool.name}（${targets[0] ?? ''}）`
           : policy.mode === 'read-only'
             ? `read-only 模式下不允许 ${tool.name}`
-            : outside
+            : policy.mode === 'plan'
+              ? `plan 模式下禁止直接执行写操作 ${tool.name}，请先调用 plan_write 输出结构化计划待用户批准`
+              : outside
               ? `路径越界（${policy.mode}）：${outside}`
               : `权限规则拒绝执行 ${tool.name}`
       const result: ToolResult = { ok: false, content: `已拒绝：${reason}`, ms: 0 }
@@ -834,12 +844,23 @@ export class Agent {
       }
     }
 
-    // 3) 写前快照
+    // 3) 写前快照：声明了 targets 的写工具做文件级快照；未声明 targets 的前台 shell 命令在 Git 仓库内做 Shadow Git 树快照
     let manifest: Awaited<ReturnType<Checkpoints['snapshot']>> | undefined
+    let gitManifest: Awaited<ReturnType<Checkpoints['snapshotGitWorkspace']>> = null
     if (targets.length && tool.permission === 'write') {
       manifest = await checkpoints
         .snapshot(session.id, { turn, step, callId: call.id, cwd: policy.root }, targets)
         .catch(() => undefined)
+    } else if (
+      tool.permission === 'write' &&
+      tool.name === 'shell' &&
+      call.args.background !== true &&
+      policy.mode !== 'read-only' &&
+      policy.mode !== 'plan'
+    ) {
+      gitManifest = await checkpoints
+        .snapshotGitWorkspace(session.id, { turn, step, callId: call.id, cwd: policy.root })
+        .catch(() => null)
     }
 
     // 4) 执行
@@ -877,6 +898,7 @@ export class Agent {
     }
 
     if (manifest) await checkpoints.finalize(session.id, manifest).catch(() => undefined)
+    if (gitManifest) await checkpoints.finalizeGitWorkspace(session.id, gitManifest).catch(() => undefined)
 
     // 技能门禁主动拦截（exitCode=3 或 [拒绝执行] 前缀）单独归入 denied，不与真实工具失败混淆
     const gateDenied = !result.ok && (result.exitCode === 3 || /^\s*\[拒绝执行\]/.test(result.content))
@@ -1004,7 +1026,7 @@ export class Agent {
           const onSlowFirstByte = (elapsedMs: number) => {
             renderer?.onNotice?.(`模型首包响应较慢（已等待 ${Math.round(elapsedMs / 1000)} 秒），仍在等待响应…`)
           }
-          res = await llm.chat({
+          res = await this.chatWithFallback({
             messages,
             tools: tools.schemas(this.activatedTools),
             signal: this.signal,
@@ -1416,6 +1438,37 @@ export class Agent {
    * 跑一次验证，并把结论决定成"继续修"还是"收尾"。
    * 只在真改过文件、且认得出测试入口时才动手。
    */
+  /** 主供应商连续遇到可重试故障（429/5xx/超时）时，按序自动降级到备用供应商 */
+  private async chatWithFallback(opts: Parameters<OpenAiClient['chat']>[0]): ReturnType<OpenAiClient['chat']> {
+    const { llm, fallbackLlms, renderer } = this.opts
+    try {
+      return await llm.chat(opts)
+    } catch (primaryErr) {
+      if (
+        !(primaryErr instanceof LlmError) ||
+        !primaryErr.retryable ||
+        !fallbackLlms?.length ||
+        this.signal?.aborted
+      ) {
+        throw primaryErr
+      }
+      let lastErr: unknown = primaryErr
+      for (const fb of fallbackLlms) {
+        if (this.signal?.aborted) break
+        renderer?.onNotice?.(
+          `主模型请求失败（${primaryErr.message.slice(0, 80)}），正在自动切换至备用供应商 ${fb.label} 重试…`,
+        )
+        try {
+          return await fb.client.chat(opts)
+        } catch (err) {
+          lastErr = err
+          if (!(err instanceof LlmError) || !err.retryable) throw err
+        }
+      }
+      throw lastErr
+    }
+  }
+
   /**
    * 改动预览：写类工具实现 previewOf 时给出一段 diff 文本。
    * 任何异常都吞掉返回 null —— 生成预览失败不能把一次审批变成一次崩溃。

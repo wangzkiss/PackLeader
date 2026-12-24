@@ -92,9 +92,10 @@ export function ModelMenu({
   )
 }
 
-const MODE_ORDER: Mode[] = ['read-only', 'guarded', 'full']
+const MODE_ORDER: Mode[] = ['read-only', 'plan', 'guarded', 'full']
 const MODE_SPEC: Record<Mode, { label: string; icon: string; tip: string; color: string }> = {
   'read-only': { label: '只读', icon: '◐', tip: '只读：写文件和执行命令一律拒绝', color: '#9AA1AC' },
+  plan: { label: '计划', icon: '◧', tip: '计划模式：只读调研并输出结构化方案，批准后再执行', color: '#818CF8' },
   guarded: { label: '工作区内修改', icon: '✎', tip: '写文件 / 跑命令逐条询问；越界写直接拒绝', color: '#8FA6FF' },
   full: { label: '完全权限', icon: '⚠', tip: '写文件和执行命令都不再询问（危险命令仍会问一次）', color: '#F0B860' },
 }

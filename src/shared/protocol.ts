@@ -5,7 +5,7 @@
  * 供 `src/host/*`、`src/serve.ts` 与 `ui-web/src/types.ts` 共同引用，在编译期防止协议漂移。
  */
 
-export type Mode = 'read-only' | 'guarded' | 'full'
+export type Mode = 'read-only' | 'plan' | 'guarded' | 'full'
 
 export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high'
 
@@ -88,6 +88,7 @@ export const KNOWN_CLIENT_COMMANDS = [
   'answer',
   'set-reasoning',
   'mode',
+  'plan-approve',
   'model',
   'use-model',
   'provider-use',
@@ -214,6 +215,7 @@ export type ClientCommand =
   | { cmd: 'job-clear'; ids?: string[] }
   | { cmd: 'set-reasoning'; reasoning: ReasoningEffort }
   | { cmd: 'mode'; mode: Mode }
+  | { cmd: 'plan-approve'; targetMode?: 'guarded' | 'full'; execute?: boolean }
   | { cmd: 'model'; model: string }
   | { cmd: 'use-model'; providerId?: string; model: string }
   | { cmd: 'provider-use'; id: string }

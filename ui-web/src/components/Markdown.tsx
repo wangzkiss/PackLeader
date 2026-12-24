@@ -1,6 +1,6 @@
 import { isValidElement, memo, useDeferredValue, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import ReactMarkdown from 'react-markdown'
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { hasWebView, onShellMessage, requestFile } from '../bridge'
@@ -170,6 +170,19 @@ function openInViewer(detail: { path: string; line?: number; endLine?: number })
   window.dispatchEvent(new CustomEvent('pl:open-file', { detail }))
 }
 
+/**
+ * react-markdown 默认 urlTransform 会把 `file:///` 清空为 `""`，
+ * 导致 `[turn.ts](file:///D:/...)` 退化成 `<a href="" target="_blank">` 而在外部浏览器打开虚拟域名。
+ * 这里显式放行 `file://` 与 Windows 盘符本地路径，其余仍交给 defaultUrlTransform 过滤 javascript:/vbscript: 等危险协议。
+ */
+export function safeMarkdownUrlTransform(url: string): string {
+  const trimmed = url.trim()
+  if (!trimmed) return ''
+  if (/^file:\/\//i.test(trimmed)) return trimmed
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) return trimmed
+  return defaultUrlTransform(url)
+}
+
 /** 提到模块顶层常量，避免每次父组件重渲染时重建数组/对象引用导致整棵 Markdown AST 重解析 */
 const REMARK_PLUGINS = [remarkGfm]
 const MD_COMPONENTS: Components = {
@@ -183,6 +196,7 @@ const MD_COMPONENTS: Components = {
           title="点击在右侧查看器中打开"
           onClick={(e) => {
             e.preventDefault()
+            e.stopPropagation()
             openInViewer(parsed)
           }}
         >
@@ -190,6 +204,9 @@ const MD_COMPONENTS: Components = {
           <span>{children}</span>
         </a>
       )
+    }
+    if (!href || !href.trim()) {
+      return <span>{children}</span>
     }
     return (
       <a href={href} target="_blank" rel="noreferrer">
@@ -257,7 +274,7 @@ function MarkdownView({ text, streaming = false, baseDir }: { text: string; stre
   )
   return (
     <div className="md">
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components} urlTransform={safeMarkdownUrlTransform}>
         {rendered}
       </ReactMarkdown>
     </div>

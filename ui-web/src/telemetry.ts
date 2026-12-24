@@ -104,13 +104,24 @@ export function initUiTelemetry(): void {
     }
   }
 
-  // 4) rAF 帧间隔卡顿检测（可见状态下 >250ms 视为明显卡顿；>15s 视为系统休眠/切屏忽略）
+  // 4) rAF 帧间隔卡顿检测（可见状态下 >250ms 视为明显卡顿；切后台/托盘/失焦恢复首帧跳过，避免假阳性）
   let prevFrame = performance.now()
   let lastJankAt = 0
+  let skipNextFrame = false
+  const resetFrameClock = () => {
+    prevFrame = performance.now()
+    skipNextFrame = true
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) resetFrameClock()
+  })
+  window.addEventListener('focus', resetFrameClock)
   const tick = (now: number) => {
     const gap = now - prevFrame
     prevFrame = now
-    if (!document.hidden && gap >= 250 && gap < 15_000) {
+    if (skipNextFrame) {
+      skipNextFrame = false
+    } else if (!document.hidden && gap >= 250 && gap < 15_000) {
       const wall = Date.now()
       if (gap >= 800 || wall - lastJankAt >= 2000) {
         lastJankAt = wall

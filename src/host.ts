@@ -96,6 +96,7 @@ import { handleGitCommand } from './host/git.ts'
 import { handleListModels } from './host/models.ts'
 import { handleListDirs } from './host/dirs.ts'
 import { handleFsRead, handleFsTree, handleFsWrite } from './host/files.ts'
+import { handleMemoryCommand } from './host/memory.ts'
 
 export { summarizeCall }
 
@@ -778,6 +779,15 @@ async function main(): Promise<void> {
       onToolEnd: (call: ToolCall, result) => {
         run.timeline.toolEnd(call.id, { ok: result.ok, ms: result.ms, content: result.content })
         if (result.ms >= 5000) perf.span('slow-tool', result.ms, { tool: call.name, ok: result.ok })
+        if (result.ok && (call.name === 'write' || call.name === 'edit' || call.name === 'novel_write')) {
+          const rawP = (call.args as Record<string, unknown> | undefined)?.path
+          const metaP = (result.meta as Record<string, unknown> | undefined)?.path
+          const p = typeof rawP === 'string' && rawP.trim() ? rawP.trim() : typeof metaP === 'string' && metaP.trim() ? metaP.trim() : ''
+          if (p) {
+            const absP = isAbsolute(p) ? resolve(p) : resolve(opts.root, p)
+            send({ type: 'file-changed', path: absP })
+          }
+        }
         const preview = result.content.slice(0, PREVIEW_CHARS)
         const images = result.images ?? []
         if (run.liveTurn) {
@@ -2721,105 +2731,18 @@ async function main(): Promise<void> {
         }
         break
       }
-      case 'memory-list': {
-        const reqId = cmd.requestId ?? null
-        try {
-          const buckets = await listAllMemoryBuckets(opts.dataDir, opts.root)
-          send({
-            type: 'memory-list',
-            requestId: reqId,
-            currentCwd: opts.root,
-            currentKey: memoryKey(opts.root),
-            buckets,
-          })
-        } catch (e) {
-          send({ type: 'memory-list', requestId: reqId, buckets: [], error: (e as Error).message })
-        }
-        break
-      }
-      case 'memory-add': {
-        const reqId = cmd.requestId ?? null
-        const text = String(cmd.text ?? '').trim()
-        const key = String(cmd.key ?? '').trim()
-        const scope = String(cmd.scope ?? '').trim()
-        const cwd = String(cmd.cwd ?? '').trim()
-        try {
-          if (!text) throw new Error('记忆内容不能为空')
-          const store =
-            scope === 'global' || key === GLOBAL_MEMORY_KEY
-              ? globalMemory
-              : key
-                ? key === memory.key
-                  ? memory
-                  : MemoryStore.forKey(opts.dataDir, key, cwd || opts.root)
-                : memory
-          const item = await store.add(text)
-          const buckets = await listAllMemoryBuckets(opts.dataDir, opts.root)
-          send({ type: 'memory-mutated', requestId: reqId, ok: true, action: 'add', item, buckets })
-        } catch (e) {
-          send({ type: 'memory-mutated', requestId: reqId, ok: false, action: 'add', error: (e as Error).message })
-        }
-        break
-      }
-      case 'memory-update': {
-        const reqId = cmd.requestId ?? null
-        const key = String(cmd.key ?? '').trim()
-        const id = String(cmd.id ?? '').trim()
-        const text = String(cmd.text ?? '').trim()
-        try {
-          if (!key || !id || !text) throw new Error('缺少必要参数')
-          const store =
-            key === GLOBAL_MEMORY_KEY
-              ? globalMemory
-              : key === memory.key
-                ? memory
-                : MemoryStore.forKey(opts.dataDir, key)
-          const item = await store.update(id, text)
-          if (!item) throw new Error('未找到该记忆条目')
-          const buckets = await listAllMemoryBuckets(opts.dataDir, opts.root)
-          send({ type: 'memory-mutated', requestId: reqId, ok: true, action: 'update', item, buckets })
-        } catch (e) {
-          send({ type: 'memory-mutated', requestId: reqId, ok: false, action: 'update', error: (e as Error).message })
-        }
-        break
-      }
-      case 'memory-delete': {
-        const reqId = cmd.requestId ?? null
-        const key = String(cmd.key ?? '').trim()
-        const ids = Array.isArray(cmd.ids) ? (cmd.ids as unknown[]).filter((x): x is string => typeof x === 'string') : []
-        try {
-          if (!key || !ids.length) throw new Error('缺少要删除的记忆 ID')
-          const store =
-            key === GLOBAL_MEMORY_KEY
-              ? globalMemory
-              : key === memory.key
-                ? memory
-                : MemoryStore.forKey(opts.dataDir, key)
-          const removed = await store.remove(ids)
-          const buckets = await listAllMemoryBuckets(opts.dataDir, opts.root)
-          send({ type: 'memory-mutated', requestId: reqId, ok: true, action: 'delete', removed, buckets })
-        } catch (e) {
-          send({ type: 'memory-mutated', requestId: reqId, ok: false, action: 'delete', error: (e as Error).message })
-        }
-        break
-      }
+      case 'memory-list':
+      case 'memory-add':
+      case 'memory-update':
+      case 'memory-delete':
       case 'memory-dedupe': {
-        const reqId = cmd.requestId ?? null
-        const key = String(cmd.key ?? '').trim()
-        try {
-          if (!key) throw new Error('缺少记忆分区 key')
-          const store =
-            key === GLOBAL_MEMORY_KEY
-              ? globalMemory
-              : key === memory.key
-                ? memory
-                : MemoryStore.forKey(opts.dataDir, key)
-          const res = await store.dedupe()
-          const buckets = await listAllMemoryBuckets(opts.dataDir, opts.root)
-          send({ type: 'memory-mutated', requestId: reqId, ok: true, action: 'dedupe', ...res, buckets })
-        } catch (e) {
-          send({ type: 'memory-mutated', requestId: reqId, ok: false, action: 'dedupe', error: (e as Error).message })
-        }
+        await handleMemoryCommand(cmd, {
+          dataDir: opts.dataDir,
+          root: opts.root,
+          memory,
+          globalMemory,
+          send,
+        })
         break
       }
       case 'list-sessions': {

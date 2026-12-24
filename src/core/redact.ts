@@ -9,17 +9,18 @@
  */
 
 const PATTERNS: Array<[RegExp, string]> = [
-  // OpenAI / DeepSeek 风格的 key
-  [/\bsk-[A-Za-z0-9_-]{8,}/g, 'sk-***'],
+  // OpenAI / DeepSeek / 阿里云百炼 Coding Plan（含点号，如 sk-ws-H.XRPHEMH.o8LO...）风格的 key
+  [/\bsk-[A-Za-z0-9._-]{8,}/g, 'sk-***'],
   // Authorization: Bearer xxx
   [/\b(Bearer)\s+[A-Za-z0-9._\-+/=]{8,}/gi, '$1 ***'],
-  // key=value 形态（排除 shell 命令替换 $(...) 或变量引用 $VAR，避免误伤 TOKEN=$(curl ...)）
+  // key=value / JSON "key": "value" 形态（兼容 tenant_access_token / app_secret / client_secret 等复合字段名，
+  // 排除 shell 命令替换 $(...) 或变量引用 $VAR，避免误伤 TOKEN=$(curl ...)）
   [
-    /\b((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)["']?\s*[=:]\s*["']?)(?!\$\(|\$[A-Za-z_])[^\s"',;&}\]]{4,}/gi,
+    /((?:[A-Za-z0-9_-]*?(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|token|secret|password|passwd|pwd))["']?\s*[=:]\s*["']?)(?!\$\(|\$[A-Za-z_])[^\s"',;&}\]]{4,}/gi,
     '$1***',
   ],
-  // 命令行开关形态：--password xxx / --token=xxx
-  [/(--?(?:password|passwd|token|api-key|apikey)[ =])\S{4,}/gi, '$1***'],
+  // 命令行开关形态：--password xxx / --token=xxx / --secret xxx / PowerShell -AppSecret xxx / -Password xxx
+  [/((?:--?)(?:[A-Za-z0-9_-]*?(?:password|passwd|token|secret|api[-_]?key|apikey))[ =])["']?[^\s"']{4,}["']?/gi, '$1***'],
   // 环境变量形态
   [/\b((?:PL_API_KEY|DEEPSEEK_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|PACKLEADER_CODEX_API_KEY)=)\S+/g, '$1***'],
 ]

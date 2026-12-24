@@ -1,8 +1,85 @@
-import { isValidElement, memo, useDeferredValue, useState } from 'react'
+import { isValidElement, memo, useDeferredValue, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { hasWebView, onShellMessage, requestFile } from '../bridge'
+
+/** 本地图片 data URL 缓存（避免切换/重渲染时反复读盘） */
+const localImgCache = new Map<string, string>()
+
+function resolveLocalImagePath(baseDir: string, rawSrc: string): string | null {
+  const s = rawSrc.trim()
+  if (!s || /^(?:https?:|data:|blob:)/i.test(s)) return null
+  if (/^file:\/\//i.test(s)) {
+    try {
+      return decodeURIComponent(s.replace(/^file:\/\/\/?/i, '')).replace(/\//g, '\\')
+    } catch {
+      return null
+    }
+  }
+  if (/^[a-zA-Z]:[\\/]/.test(s)) return s.replace(/\//g, '\\')
+  if (!baseDir) return null
+  const cleanSrc = decodeURIComponent(s.split(/[?#]/)[0] ?? s)
+  const sep = baseDir.includes('\\') ? '\\' : '/'
+  const baseParts = baseDir.replace(/[\\/]+$/, '').split(/[\\/]/)
+  const relParts = cleanSrc.split(/[\\/]/)
+  for (const part of relParts) {
+    if (!part || part === '.') continue
+    if (part === '..') {
+      if (baseParts.length > 1) baseParts.pop()
+    } else {
+      baseParts.push(part)
+    }
+  }
+  return baseParts.join(sep)
+}
+
+function LocalMdImage({ src, alt, baseDir }: { src?: string; alt?: string; baseDir?: string }) {
+  const absPath = useMemo(() => (src ? resolveLocalImagePath(baseDir ?? '', src) : null), [baseDir, src])
+  const [dataUrl, setDataUrl] = useState<string | null>(() => (absPath ? (localImgCache.get(absPath) ?? null) : null))
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    if (!absPath) return
+    const cached = localImgCache.get(absPath)
+    if (cached) {
+      setDataUrl(cached)
+      return
+    }
+    if (!hasWebView()) return
+    let active = true
+    const off = onShellMessage((m) => {
+      if (m.t === 'file-data' && typeof m.path === 'string' && typeof m.data === 'string') {
+        if (m.path.toLowerCase() === absPath.toLowerCase()) {
+          const url = `data:${String(m.mime || 'image/png')};base64,${m.data}`
+          localImgCache.set(absPath, url)
+          if (active) setDataUrl(url)
+        }
+      }
+    })
+    requestFile(absPath, absPath)
+    return () => {
+      active = false
+      off()
+    }
+  }, [absPath])
+
+  if (!absPath) {
+    return <img src={src} alt={alt ?? ''} loading="lazy" />
+  }
+  if (dataUrl) {
+    return <img src={dataUrl} alt={alt ?? ''} loading="lazy" />
+  }
+  if (failed) {
+    return <span className="md-img-miss">[图片未找到: {alt || src}]</span>
+  }
+  // 在 WebView2 环境下等待壳读盘，不让浏览器发 https://packleader.example/... 404 请求
+  if (hasWebView()) {
+    return <span className="md-img-loading">{alt || src}</span>
+  }
+  return <img src={src} alt={alt ?? ''} loading="lazy" onError={() => setFailed(true)} />
+}
 
 function CodeBlock({ children }: { children?: ReactNode }) {
   const [copied, setCopied] = useState(false)
@@ -164,13 +241,23 @@ const MD_COMPONENTS: Components = {
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
 }
 
-function MarkdownView({ text, streaming = false }: { text: string; streaming?: boolean }) {
+function MarkdownView({ text, streaming = false, baseDir }: { text: string; streaming?: boolean; baseDir?: string }) {
   // 流式输出时用 React 19 useDeferredValue 让出高优先级交互（滚动/输入/点击），完成后立即渲染最终文本
   const deferred = useDeferredValue(text)
   const rendered = streaming ? deferred : text
+  const components = useMemo<Components>(
+    () =>
+      baseDir
+        ? {
+            ...MD_COMPONENTS,
+            img: ({ src, alt }) => <LocalMdImage src={src} alt={alt} baseDir={baseDir} />,
+          }
+        : MD_COMPONENTS,
+    [baseDir],
+  )
   return (
     <div className="md">
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MD_COMPONENTS}>
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
         {rendered}
       </ReactMarkdown>
     </div>

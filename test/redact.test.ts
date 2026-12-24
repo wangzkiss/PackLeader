@@ -37,3 +37,15 @@ test('shell 命令替换和变量引用不被误脱敏', () => {
   const cmd = 'TOKEN=$(curl -s http://nacos:8848/login) && echo password=$REDIS_PASSWORD'
   assert.equal(redact(cmd), cmd)
 })
+
+test('含点号的 sk- Key、复合字段名与 PowerShell 开关均被脱敏', () => {
+  assert.equal(redact('use sk-ws-H.XRPHEMH.o8LO.MEUCIDkm123456 now'), 'use sk-*** now')
+  assert.equal(
+    redact('{"tenant_access_token":"t-g104abcde12345","app_secret":"sec_987654321"}'),
+    '{"tenant_access_token":"***","app_secret":"***"}',
+  )
+  assert.equal(
+    redact('powershell -File probe.ps1 -AppSecret MyRealSecret99 -Password "TopSecret123"'),
+    'powershell -File probe.ps1 -AppSecret *** -Password ***',
+  )
+})

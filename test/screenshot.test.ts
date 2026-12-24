@@ -253,14 +253,14 @@ test('loop: 模型返回 400 unsupported image 时自动剥离图片并重试一
     },
   }
 
-  const audit = new Audit(join(dataDir, 'audit.db'))
+  const audit = await Audit.open(join(dataDir, 'audit.db'))
   try {
     const agent = new Agent({
       llm: fakeLlm as never,
       session,
       tools: createDefaultTools({ dataDir, root: dataDir }),
       policy: new Policy(dataDir, 'full'),
-      approvals: new ApprovalBroker({ mode: 'full', ask: async () => 'allowed-once' }),
+      broker: new ApprovalBroker('allow'),
       checkpoints: new Checkpoints(dataDir),
       audit,
       dataDir,

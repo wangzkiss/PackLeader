@@ -16,6 +16,36 @@ export interface ManagedMemoryBucket {
   items: ManagedMemoryItem[]
 }
 
+const GlobeIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+    <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.3" />
+    <ellipse cx="8" cy="8" rx="2.7" ry="6" stroke="currentColor" strokeWidth="1.2" />
+    <path d="M2.4 6h11.2M2.4 10h11.2" stroke="currentColor" strokeWidth="1.15" />
+  </svg>
+)
+
+const FolderIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+    <path
+      d="M2 4.3A1.3 1.3 0 0 1 3.3 3h2.9l1.2 1.2h5.3A1.3 1.3 0 0 1 14 5.5v6.2A1.3 1.3 0 0 1 12.7 13H3.3A1.3 1.3 0 0 1 2 11.7V4.3Z"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinejoin="round"
+    />
+  </svg>
+)
+
+const SparkleIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
+    <path
+      d="M8 2.2 9.4 6.1 13.3 7.5 9.4 8.9 8 12.8 6.6 8.9 2.7 7.5 6.6 6.1 8 2.2Z"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinejoin="round"
+    />
+  </svg>
+)
+
 const folderName = (cwd: string): string => {
   const clean = cwd.trim().replace(/[\\/]+$/, '')
   if (!clean) return '未知目录'
@@ -192,36 +222,70 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
 
         <div className="mem-layout">
           <aside className="mem-side">
-            {buckets.map((b) => {
-              const isGlobal = b.scope === 'global'
-              const isCur = !isGlobal && b.key === currentKey
-              const active = activeBucket?.key === b.key
-              return (
-                <button
-                  key={b.key}
-                  type="button"
-                  className={`mem-bucket-btn${active ? ' active' : ''}`}
-                  title={isGlobal ? '全局个人偏好（所有目录生效）' : b.cwd || b.key}
-                  onClick={() => {
-                    setSelectedKey(b.key)
-                    setEditingId(null)
-                    setQuery('')
-                  }}
-                >
-                  <span className="mem-bucket-ico" aria-hidden>
-                    {isGlobal ? '🌐' : '📁'}
-                  </span>
-                  <span className="mem-bucket-main">
-                    <span className="mem-bucket-name">
-                      {isGlobal ? '全局个人偏好' : folderName(b.cwd)}
-                      {isCur && <span className="mem-cur-tag">当前</span>}
+            {buckets
+              .filter((b) => b.scope === 'global')
+              .map((b) => {
+                const active = activeBucket?.key === b.key
+                return (
+                  <button
+                    key={b.key}
+                    type="button"
+                    className={`mem-bucket-btn is-global${active ? ' active' : ''}`}
+                    title="全局个人偏好（所有目录生效）"
+                    onClick={() => {
+                      setSelectedKey(b.key)
+                      setEditingId(null)
+                      setQuery('')
+                    }}
+                  >
+                    <span className="mem-bucket-ico global" aria-hidden>
+                      <GlobeIcon />
                     </span>
-                    {!isGlobal && b.cwd && <span className="mem-bucket-path">{b.cwd}</span>}
-                  </span>
-                  <span className="mem-bucket-count">{b.items.length}</span>
-                </button>
-              )
-            })}
+                    <span className="mem-bucket-main">
+                      <span className="mem-bucket-name">全局个人偏好</span>
+                    </span>
+                    <span className="mem-bucket-count">{b.items.length}</span>
+                  </button>
+                )
+              })}
+            {buckets.some((b) => b.scope === 'project') && (
+              <div className="mem-side-section">
+                项目记忆 · {buckets.filter((b) => b.scope === 'project').length}
+              </div>
+            )}
+            <div className="mem-side-list">
+              {buckets
+                .filter((b) => b.scope === 'project')
+                .map((b) => {
+                  const isCur = b.key === currentKey
+                  const active = activeBucket?.key === b.key
+                  return (
+                    <button
+                      key={b.key}
+                      type="button"
+                      className={`mem-bucket-btn${active ? ' active' : ''}`}
+                      title={b.cwd || b.key}
+                      onClick={() => {
+                        setSelectedKey(b.key)
+                        setEditingId(null)
+                        setQuery('')
+                      }}
+                    >
+                      <span className="mem-bucket-ico" aria-hidden>
+                        <FolderIcon />
+                      </span>
+                      <span className="mem-bucket-main">
+                        <span className="mem-bucket-name">
+                          <span className="mem-bucket-title">{folderName(b.cwd)}</span>
+                          {isCur && <span className="mem-cur-tag">当前</span>}
+                        </span>
+                        {b.cwd && <span className="mem-bucket-path mono">{b.cwd}</span>}
+                      </span>
+                      <span className="mem-bucket-count">{b.items.length}</span>
+                    </button>
+                  )
+                })}
+            </div>
           </aside>
 
           <section className="mem-main">
@@ -248,12 +312,13 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
                     />
                     <button
                       type="button"
-                      className="tr-btn"
+                      className="tr-btn mem-dedupe-btn"
                       disabled={activeBucket.items.length < 2}
                       title="合并清理本分区内的重复/高度相似记忆"
                       onClick={runDedupe}
                     >
-                      ✨ 一键去重
+                      <SparkleIcon />
+                      <span>一键去重</span>
                     </button>
                   </div>
                 </div>

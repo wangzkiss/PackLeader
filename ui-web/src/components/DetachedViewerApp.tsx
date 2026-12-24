@@ -2,9 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { onHostLine, onShellMessage, postViewerShellMsg, sendCmd } from '../bridge'
 import { FileViewerPane, type FsTreeEntry, type ViewedFile } from './FileViewerPane'
 
+const sameFilePath = (a?: string, b?: string): boolean => {
+  if (!a || !b) return false
+  return a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase()
+}
+
 export function DetachedViewerApp() {
   const [cwd, setCwd] = useState('')
-  const [file, setFile] = useState<ViewedFile | null>(null)
+  const [tabs, setTabs] = useState<ViewedFile[]>([])
+  const [activePath, setActivePath] = useState('')
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
@@ -15,6 +21,24 @@ export function DetachedViewerApp() {
   const [shortcuts, setShortcuts] = useState<Array<{ label: string; path: string }>>([])
   const [pinned, setPinned] = useState(false)
   const reqRef = useRef(0)
+  const activePathRef = useRef('')
+  activePathRef.current = activePath
+
+  const file = tabs.find((t) => sameFilePath(t.path, activePath)) ?? tabs[tabs.length - 1] ?? null
+
+  const upsertTab = useCallback((next: ViewedFile) => {
+    if (!next.path) return
+    setTabs((prev) => {
+      const idx = prev.findIndex((t) => sameFilePath(t.path, next.path))
+      if (idx >= 0) {
+        const copy = [...prev]
+        copy[idx] = next
+        return copy
+      }
+      return [...prev, next].slice(-12)
+    })
+    setActivePath(next.path)
+  }, [])
 
   useEffect(() => {
     const offShell = onShellMessage((m) => {
@@ -22,7 +46,7 @@ export function DetachedViewerApp() {
         if (typeof m.cwd === 'string') setCwd(m.cwd)
         if (m.file && typeof m.file === 'object') {
           const next = m.file as ViewedFile
-          setFile(next)
+          upsertTab(next)
           setLoading(false)
           setSaving(false)
           setSaveError('')
@@ -44,6 +68,12 @@ export function DetachedViewerApp() {
       if (e.type === 'cwd' && typeof e.cwd === 'string') {
         setCwd(e.cwd)
         setTreeCache({})
+        return
+      }
+      if (e.type === 'file-changed' && typeof e.path === 'string') {
+        if (sameFilePath(e.path, activePathRef.current)) {
+          void sendCmd({ cmd: 'fs-read', path: e.path, requestId: ++reqRef.current })
+        }
         return
       }
       if (e.type === 'fs-tree') {
@@ -71,7 +101,7 @@ export function DetachedViewerApp() {
                 note: typeof rawDiff.note === 'string' ? rawDiff.note : undefined,
               }
             : undefined
-        setFile({
+        upsertTab({
           path: String(e.path ?? ''),
           relPath: String(e.relPath ?? e.path ?? ''),
           name: String(e.name ?? ''),
@@ -92,15 +122,17 @@ export function DetachedViewerApp() {
           const savedContent = typeof e.content === 'string' ? e.content : undefined
           setSaveError('')
           setSavedAt(Date.now())
-          setFile((prev) =>
-            prev && prev.path === savedPath
-              ? {
-                  ...prev,
-                  content: savedContent ?? prev.content,
-                  size: typeof e.size === 'number' ? e.size : prev.size,
-                  mtimeMs: typeof e.mtimeMs === 'number' ? e.mtimeMs : prev.mtimeMs,
-                }
-              : prev,
+          setTabs((prev) =>
+            prev.map((t) =>
+              sameFilePath(t.path, savedPath)
+                ? {
+                    ...t,
+                    content: savedContent ?? t.content,
+                    size: typeof e.size === 'number' ? e.size : t.size,
+                    mtimeMs: typeof e.mtimeMs === 'number' ? e.mtimeMs : t.mtimeMs,
+                  }
+                : t,
+            ),
           )
         } else {
           setSaveError(String(e.error ?? '保存失败'))
@@ -112,7 +144,7 @@ export function DetachedViewerApp() {
       offShell()
       offHost()
     }
-  }, [])
+  }, [upsertTab])
 
   useEffect(() => {
     const title = file?.name || '文件查看器'
@@ -144,8 +176,48 @@ export function DetachedViewerApp() {
     postViewerShellMsg({ t: 'viewer-pin', pinned: next })
   }
 
+  const closeTab = (path: string) => {
+    setTabs((prev) => {
+      const next = prev.filter((t) => !sameFilePath(t.path, path))
+      if (sameFilePath(activePath, path)) {
+        setActivePath(next[next.length - 1]?.path ?? '')
+      }
+      return next
+    })
+  }
+
   return (
     <div className="fv-detached-root">
+      {tabs.length > 1 && (
+        <div className="fv-tabs-bar" role="tablist" aria-label="已打开的文件标签">
+          {tabs.map((t) => {
+            const active = sameFilePath(t.path, file?.path)
+            return (
+              <div
+                key={t.path}
+                role="tab"
+                aria-selected={active}
+                className={`fv-tab-item${active ? ' active' : ''}`}
+                title={t.path}
+                onClick={() => setActivePath(t.path)}
+              >
+                <span className="fv-tab-name">{t.name}</span>
+                <button
+                  type="button"
+                  className="fv-tab-close"
+                  aria-label={`关闭 ${t.name}`}
+                  onClick={(ev) => {
+                    ev.stopPropagation()
+                    closeTab(t.path)
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
       <FileViewerPane
         cwd={cwd}
         file={file}

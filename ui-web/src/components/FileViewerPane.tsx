@@ -179,6 +179,31 @@ function loadFvFontSize(): number {
   return FV_FONT_DEFAULT
 }
 
+interface MdHeading {
+  level: 1 | 2 | 3
+  text: string
+  index: number
+}
+
+function extractMdHeadings(md: string): MdHeading[] {
+  const out: MdHeading[] = []
+  let inFence = false
+  for (const raw of md.split(/\r?\n/)) {
+    const t = raw.trim()
+    if (/^(?:```|~~~)/.test(t)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) continue
+    const m = /^(#{1,3})\s+(.+?)\s*#*$/.exec(t)
+    if (!m) continue
+    const level = m[1]!.length as 1 | 2 | 3
+    const text = m[2]!.replace(/[`*_~]/g, '').trim()
+    if (text) out.push({ level, text, index: out.length })
+  }
+  return out
+}
+
 function isEditableExt(ext: string): boolean {
   const e = ext.toLowerCase()
   return e === '.md' || e === '.txt'
@@ -246,6 +271,7 @@ export function FileViewerPane({
   const [fontSize, setFontSize] = useState<number>(loadFvFontSize)
   const [copied, setCopied] = useState(false)
   const [justSaved, setJustSaved] = useState(false)
+  const [tocOpen, setTocOpen] = useState(false)
   const codeBodyRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<HTMLTextAreaElement>(null)
   const prevCwdRef = useRef(cwd)
@@ -413,6 +439,25 @@ export function FileViewerPane({
     if (!hasDiff || effectiveMode !== 'diff' || !file?.diff?.text) return []
     return parseUnifiedDiff(file.diff.text)
   }, [hasDiff, effectiveMode, file?.diff?.text])
+
+  const tocItems = useMemo(() => {
+    if (!isMd || effectiveMode !== 'preview' || !displayContent) return []
+    return extractMdHeadings(displayContent)
+  }, [isMd, effectiveMode, displayContent])
+
+  const fileBaseDir = useMemo(() => {
+    if (!file?.path) return undefined
+    const d = parentDirOf(file.path)
+    return d && d !== DRIVES_ROOT ? d : undefined
+  }, [file?.path])
+
+  const scrollToHeading = (idx: number) => {
+    const root = codeBodyRef.current
+    if (!root) return
+    const nodes = root.querySelectorAll('.fv-md-body h1, .fv-md-body h2, .fv-md-body h3')
+    const el = nodes[idx] as HTMLElement | undefined
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
 
   const breadcrumbs = useMemo(() => {
     if (!file) return []
@@ -619,6 +664,20 @@ export function FileViewerPane({
                   <path d="M2.5 4h11M2.5 8h7.5M2.5 12h9.5" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
                 </svg>
               </button>
+              {isMd && effectiveMode === 'preview' && tocItems.length >= 2 && (
+                <button
+                  type="button"
+                  className={`fv-icon-btn${tocOpen ? ' active' : ''}`}
+                  title={tocOpen ? '收起章节大纲' : '展开章节大纲（TOC）'}
+                  onClick={() => setTocOpen((v) => !v)}
+                >
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                    <path d="M3 4h10M5.5 8h7.5M5.5 12h6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                    <circle cx="3" cy="8" r="0.9" fill="currentColor" />
+                    <circle cx="3" cy="12" r="0.9" fill="currentColor" />
+                  </svg>
+                </button>
+              )}
             </>
           )}
           {!detached && onDetach && (
@@ -1152,7 +1211,7 @@ export function FileViewerPane({
             />
           ) : isMd && effectiveMode === 'preview' ? (
             <div className="fv-md-body">
-              <Markdown text={displayContent} />
+              <Markdown text={displayContent} baseDir={fileBaseDir} />
             </div>
           ) : (
             <div className="fv-code mono">
@@ -1184,6 +1243,25 @@ export function FileViewerPane({
             </div>
           )}
         </div>
+        )}
+
+        {hasFileView && isMd && effectiveMode === 'preview' && tocOpen && tocItems.length >= 2 && (
+          <aside className="fv-toc" aria-label="章节大纲">
+            <div className="fv-toc-head">章节大纲</div>
+            <div className="fv-toc-list">
+              {tocItems.map((h) => (
+                <button
+                  key={`${h.index}-${h.text}`}
+                  type="button"
+                  className={`fv-toc-item lv-${h.level}`}
+                  title={h.text}
+                  onClick={() => scrollToHeading(h.index)}
+                >
+                  {h.text}
+                </button>
+              ))}
+            </div>
+          </aside>
         )}
       </div>
     </aside>

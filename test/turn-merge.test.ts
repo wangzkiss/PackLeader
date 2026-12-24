@@ -63,7 +63,7 @@ describe('中断轮次与续跑轮次合并', () => {
     assert.equal(merged[0]!.finalText, '已全部入库完成')
     assert.deepEqual(merged[0]!.mergedTurns, [1, 2])
     // 只有最后一段保留 isFinal
-    const finals = (merged[0]!.segments ?? []).filter((s) => s.kind === 'text' && s.isFinal)
+    const finals = (merged[0]!.segments ?? []).filter((s: { kind: string; isFinal?: boolean }) => s.kind === 'text' && s.isFinal)
     assert.equal(finals.length, 1)
     assert.equal(finals[0]!.kind === 'text' && finals[0]!.text, '已全部入库完成')
   })

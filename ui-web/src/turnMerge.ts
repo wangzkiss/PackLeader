@@ -1,4 +1,4 @@
-import type { RawEvent, SessionTurn, TurnSegment } from './types'
+import type { RawEvent, SessionTurn, TurnSegment } from './types.ts'
 
 export type MergedSessionTurn = SessionTurn & {
   /** 合并了哪些原始轮次号（仅合并时存在，如 [5, 6]） */
@@ -63,7 +63,7 @@ export function mergeContinuedTurns(turns: SessionTurn[]): MergedSessionTurn[] {
     }
 
     const prevSegs = prev.mergedTurns
-      ? (prev.segments ?? []).map((seg) => (seg.kind === 'text' && seg.isFinal ? { ...seg, isFinal: false } : seg))
+      ? (prev.segments ?? []).map((seg: TurnSegment) => (seg.kind === 'text' && seg.isFinal ? { ...seg, isFinal: false } : seg))
       : prefixSegments(prev.segments, prev.turn, true)
     const curSegs = prefixSegments(cur.segments, cur.turn, false)
     const mergedSegs = prevSegs.length || curSegs.length ? [...prevSegs, ...curSegs] : undefined

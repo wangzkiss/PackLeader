@@ -492,7 +492,7 @@ test('Agent.compactIfNeeded：剪枝仅小幅泄压（未低于迟滞目标线 6
 
   // 窗口 12k → 触发线 9.6k，迟滞目标线 8.16k，retainTokens = 1.92k；当前真实 usage.prompt = 10.2k
   // 剪枝 12KB 仅省 ~1.7k token，剩余 ~8.5k 仍在 8.16k 迟滞线以上，必须当次直接进入阶段 2 摘要
-  await s.append({ kind: 'llm/usage', prompt: 10_200, completion: 200, cacheRead: 0, model: 'test-model' })
+  await s.append({ kind: 'llm/usage', turn: 3, step: 1, prompt: 10_200, completion: 200, cacheRead: 0, ms: 10, model: 'test-model' })
 
   const notices: string[] = []
   let llmCalls = 0

@@ -140,7 +140,11 @@ export default function App() {
   const [webPlugins, setWebPlugins] = useState<WebPluginItem[]>(() => loadWebPlugins())
   const [webPluginOpenIds, setWebPluginOpenIds] = useState<string[]>([])
   const [viewerOpen, setViewerOpen] = useState(false)
+  const viewerOpenRef = useRef(false)
+  viewerOpenRef.current = viewerOpen
   const [viewerFile, setViewerFile] = useState<ViewedFile | null>(null)
+  const viewerFileRef = useRef<ViewedFile | null>(null)
+  viewerFileRef.current = viewerFile
   const [viewerLoading, setViewerLoading] = useState(false)
   const [viewerSaving, setViewerSaving] = useState(false)
   const [viewerSaveError, setViewerSaveError] = useState('')
@@ -186,6 +190,17 @@ export default function App() {
       try {
         e = JSON.parse(line) as HostEvent
       } catch {
+        return
+      }
+      if (e.type === 'file-changed' && typeof e.path === 'string') {
+        const cur = viewerFileRef.current?.path
+        if (
+          viewerOpenRef.current &&
+          cur &&
+          cur.replace(/\\/g, '/').toLowerCase() === e.path.replace(/\\/g, '/').toLowerCase()
+        ) {
+          void sendCmd({ cmd: 'fs-read', path: e.path, requestId: ++reqRef.current })
+        }
         return
       }
       if (e.type === 'fs-tree') {

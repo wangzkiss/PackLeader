@@ -846,7 +846,7 @@ export function createSkillTools(opts: {
         },
         required: ['action'],
       },
-      permission: 'exec',
+      permission: 'write',
       trusted: true,
       run: async (ctx, args) => {
         if (process.platform !== 'win32') {

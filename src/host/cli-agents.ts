@@ -16,9 +16,12 @@ import type { SendEvent } from './protocol.ts'
 export async function handleAgyCommand(
   cmd: Record<string, unknown>,
   send: SendEvent,
-  extra?: { addDirs?: string[] },
+  extra?: { addDirs?: string[]; agyPath?: string },
 ): Promise<boolean> {
-  const customPath = typeof cmd.path === 'string' ? cmd.path.trim() : undefined
+  const customPath =
+    typeof cmd.path === 'string' && cmd.path.trim()
+      ? cmd.path.trim()
+      : extra?.agyPath?.trim() || undefined
   switch (cmd.cmd) {
     case 'agy-status': {
       try {
@@ -28,6 +31,8 @@ export async function handleAgyCommand(
             type: 'agy-status',
             installed: false,
             path: '',
+            agyPath: extra?.agyPath ?? '',
+            addDirs: extra?.addDirs ?? [],
             serverRunning: false,
             serverStatus: 'not-installed',
             models: [],
@@ -47,8 +52,14 @@ export async function handleAgyCommand(
           type: 'agy-status',
           installed: true,
           path: st.path,
+          agyPath: extra?.agyPath ?? '',
           serverRunning: st.serverRunning,
           serverStatus: st.serverStatus,
+          ...(st.serverVersion ? { serverVersion: st.serverVersion } : {}),
+          ...(st.serverAuth ? { serverAuth: st.serverAuth } : {}),
+          ...(st.activeTurns !== undefined ? { activeTurns: st.activeTurns } : {}),
+          serverUpdateAvailable: Boolean(st.serverUpdateAvailable),
+          ...(st.serverUpdateHint ? { serverUpdateHint: st.serverUpdateHint } : {}),
           signedIn: acc.signedIn,
           account: acc.account,
           authMethod: acc.authMethod,
@@ -65,6 +76,8 @@ export async function handleAgyCommand(
           type: 'agy-status',
           installed: false,
           path: '',
+          agyPath: extra?.agyPath ?? '',
+          addDirs: extra?.addDirs ?? [],
           serverRunning: false,
           serverStatus: 'error',
           models: [],

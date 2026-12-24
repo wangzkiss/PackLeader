@@ -11798,6 +11798,35 @@ pre,
   overflow-y: auto;
 }
 
+.cli-conv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 2px;
+}
+
+.cli-path-btn {
+  cursor: pointer;
+}
+
+.cli-path-btn:hover {
+  border-color: rgba(99, 102, 241, 0.45);
+  color: var(--text);
+}
+
+.cli-path-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cli-tag.warn {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
 .cli-conv-row {
   display: flex;
   align-items: center;

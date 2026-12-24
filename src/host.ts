@@ -58,6 +58,7 @@ import { ReadModel } from './core/readmodel.ts'
 import type { Attachment, Decision, Mode, ToolCall } from './core/types.ts'
 import { LLM_DEFAULT_TIMEOUTS, OpenAiClient, resolveApiStyle } from './llm/openai.ts'
 import { detectCodexCli, installCodexCli } from './llm/codex-cli.ts'
+import { replayAgyConversation } from './llm/agy-cli.ts'
 import { findTurnRunner } from './llm/runner.ts'
 import { createDefaultTools } from './tools/index.ts'
 import { JobManager } from './tools/jobs.ts'
@@ -587,6 +588,7 @@ async function main(): Promise<void> {
 
   /** 每个正在运行的会话一份独立上下文：多个会话可以同时跑，互不串台、互不阻塞 */
   const activeRuns = new Map<string, ActiveRun>()
+  let agyPath: string = typeof saved.agyPath === 'string' ? saved.agyPath.trim() : ''
   let agyAddDirs: string[] = Array.isArray(saved.agyAddDirs)
     ? saved.agyAddDirs.map((d) => String(d ?? '').trim()).filter(Boolean)
     : []
@@ -1320,8 +1322,13 @@ async function main(): Promise<void> {
                 apiKey: eff.apiKey,
                 reasoning: eff.reasoning,
                 vision: opts.vision,
+                customPath: agyPath || undefined,
                 addDirs: agyAddDirs,
+                requestSecs: Math.round((llm.cfg.timeoutMs ?? LLM_DEFAULT_TIMEOUTS.timeoutMs) / 1000),
+                idleSecs: Math.round((llm.cfg.idleMs ?? LLM_DEFAULT_TIMEOUTS.idleMs) / 1000),
                 renderer: turnRenderer,
+                approver: approver.forSession(sid),
+                insertQueue: run.insertQueue,
                 signal: runController.signal,
               },
               prepared.text,
@@ -1435,7 +1442,7 @@ async function main(): Promise<void> {
     'abort', 'approve', 'answer', 'job-kill', 'job-clear', 'ping',
     'fs-tree', 'fs-read', 'tts-speak', 'tts-status', 'tts-install',
     'book-list', 'book-import', 'book-chapter', 'book-delete',
-    'agy-status', 'agy-usage', 'agy-models', 'agy-login', 'agy-conversations', 'agy-server', 'agy-add-dirs',
+    'agy-status', 'agy-usage', 'agy-models', 'agy-login', 'agy-conversations', 'agy-server', 'agy-add-dirs', 'agy-path',
   ])
   const handleCommand = async (cmd: Record<string, unknown>): Promise<void> => {
     switch (cmd.cmd) {
@@ -1751,7 +1758,18 @@ async function main(): Promise<void> {
       case 'agy-login':
       case 'agy-conversations':
       case 'agy-server': {
-        await handleAgyCommand(cmd, send, { addDirs: agyAddDirs })
+        await handleAgyCommand(cmd, send, { addDirs: agyAddDirs, agyPath })
+        break
+      }
+      case 'agy-path': {
+        const nextPath = typeof cmd.path === 'string' ? cmd.path.trim() : ''
+        agyPath = nextPath
+        try {
+          await saveSettings(opts.dataDir, { agyPath: nextPath })
+          send({ type: 'agy-path', ok: true, agyPath })
+        } catch (e) {
+          send({ type: 'agy-path', ok: false, agyPath, error: (e as Error).message })
+        }
         break
       }
       case 'agy-add-dirs': {
@@ -1793,12 +1811,40 @@ async function main(): Promise<void> {
         await Session.setMeta(opts.dataDir, session.id, patch)
         Object.assign(session.meta, patch)
         attachReadModel(session)
+        let replayedTurns = 0
+        let replayErr = ''
+        try {
+          const rep = await replayAgyConversation({
+            conversationId: convId,
+            cwd: opts.root,
+            session,
+            customPath: agyPath || undefined,
+            timeoutMs: 20_000,
+          })
+          replayedTurns = rep.turns
+          if (!title && rep.title) {
+            const nextTitle = `[AGY] ${rep.title}`
+            await Session.setMeta(opts.dataDir, session.id, { title: nextTitle })
+            session.meta.title = nextTitle
+          }
+          await session.flushIndex().catch(() => {})
+        } catch (e) {
+          replayErr = (e as Error).message
+        }
         agent = await buildAgent()
         send(state())
         const items = await Session.list(opts.dataDir)
         readModel?.syncMeta(items)
         send({ type: 'sessions', items })
-        send({ type: 'notice', text: `已关联 Antigravity 会话 ${convId.slice(0, 8)}…，直接发送消息即可继续对话` })
+        send({
+          type: 'notice',
+          text:
+            replayedTurns > 0
+              ? `已续接 Antigravity 会话 ${convId.slice(0, 8)}…，已回放 ${replayedTurns} 轮历史消息`
+              : replayErr
+                ? `已关联 Antigravity 会话 ${convId.slice(0, 8)}…（历史回放失败：${replayErr}），可直接继续对话`
+                : `已关联 Antigravity 会话 ${convId.slice(0, 8)}…，直接发送消息即可继续对话`,
+        })
         break
       }
       case 'provider-add': {

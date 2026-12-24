@@ -8,24 +8,41 @@
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
+import type { Approver } from '../core/approval.ts'
 import type { Audit } from '../core/audit.ts'
-import type { Renderer, TurnResult } from '../core/loop.ts'
+import type { PendingInsert, Renderer, TurnResult } from '../core/loop.ts'
 import { killProcessTree } from '../core/proc.ts'
 import type { ReasoningEffort } from '../core/settings.ts'
 import { Session } from '../core/session.ts'
 import type { Attachment, Mode, ToolCall, ToolResult } from '../core/types.ts'
+import { importAgyReplayIntoSession, loadAgyConversationHistory, runAgyAcpTurn } from './agy-acp.ts'
 
 const execFileAsync = promisify(execFile)
 
 export const AGY_LOCAL_URL = 'agy://local'
+
+export interface AgyServerInfo {
+  running: boolean
+  status: string
+  version?: string
+  auth?: string
+  activeTurns?: number
+  updateAvailable?: boolean
+  updateHint?: string
+}
 
 export interface AgyCliStatus {
   installed: boolean
   path: string
   serverRunning: boolean
   serverStatus: string
+  serverVersion?: string
+  serverAuth?: string
+  activeTurns?: number
+  serverUpdateAvailable?: boolean
+  serverUpdateHint?: string
   error?: string
 }
 
@@ -65,6 +82,7 @@ export interface AgyArgsOptions {
   reasoning?: ReasoningEffort
   conversationId?: string
   addDirs?: string[]
+  printTimeoutSecs?: number
   prompt?: string
   useStdinStream?: boolean
 }
@@ -79,8 +97,14 @@ export interface AgyRunOptions {
   reasoning?: ReasoningEffort
   customPath?: string
   addDirs?: string[]
+  requestSecs?: number
+  idleSecs?: number
   renderer?: Renderer
+  approver?: Approver
+  insertQueue?: PendingInsert[]
   signal?: AbortSignal
+  /** 通信协议：默认使用 `acp`（支持双向审批与实时插话），可显式回退 `stream-json` */
+  transport?: 'acp' | 'stream-json'
   /** 仅测试注入用：跳过真实 detectAgyCli，直接运行指定命令 */
   commandOverride?: { command: string; prefixArgs?: string[] }
 }
@@ -110,30 +134,83 @@ export function resolveAgyBinary(customPath?: string): string | null {
   return null
 }
 
+/** 解析 `agy server status` 的多行输出（含 Version / Auth / Active turns / Update 漂移提示） */
+export function parseAgyServerStatus(stdout: string): AgyServerInfo {
+  const lines = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  let status = 'unknown'
+  let version: string | undefined
+  let auth: string | undefined
+  let activeTurns: number | undefined
+  let updateAvailable = false
+  let updateHint: string | undefined
+
+  for (const line of lines) {
+    const m = /^([^:]+):\s*(.*)$/.exec(line)
+    if (!m) continue
+    const key = m[1]!.trim().toLowerCase()
+    const val = m[2]!.trim()
+    if (key === 'status' && val) {
+      status = val
+    } else if (key === 'version' && val) {
+      version = val
+    } else if (key === 'auth' && val) {
+      auth = val
+    } else if (key === 'active turns') {
+      const n = Number.parseInt(val, 10)
+      if (Number.isFinite(n) && n >= 0) activeTurns = n
+    } else if (key === 'update' && val) {
+      if (/^available\b/i.test(val)) {
+        updateAvailable = true
+        updateHint = val
+      }
+    }
+  }
+  if (status === 'unknown' && lines.length > 0 && !lines[0]!.includes(':')) {
+    status = lines[0]!
+  }
+  const running = /\b(active|running|listening|online)\b/i.test(status)
+  return {
+    running,
+    status,
+    ...(version ? { version } : {}),
+    ...(auth ? { auth } : {}),
+    ...(activeTurns !== undefined ? { activeTurns } : {}),
+    ...(updateAvailable ? { updateAvailable, updateHint } : {}),
+  }
+}
+
 /** 检测本机 Antigravity CLI 状态及共享服务运行情况 */
 export async function detectAgyCli(customPath?: string): Promise<AgyCliStatus> {
   const bin = resolveAgyBinary(customPath)
   if (!bin) {
     return { installed: false, path: '', serverRunning: false, serverStatus: 'not-installed' }
   }
-  let serverStatus = 'unknown'
-  let serverRunning = false
+  let info: AgyServerInfo = { running: false, status: 'unknown' }
   try {
     const { stdout } = await execFileAsync(bin, ['server', 'status'], {
       timeout: 5000,
       windowsHide: true,
     })
-    const line = stdout.trim().split(/\r?\n/)[0] ?? ''
-    serverStatus = line.replace(/^Status:\s*/i, '').trim() || 'unknown'
-    serverRunning = /\b(active|running|listening|online)\b/i.test(serverStatus)
+    info = parseAgyServerStatus(stdout)
   } catch (e) {
-    serverStatus = 'inactive'
+    info = { running: false, status: 'inactive' }
     const msg = (e as Error).message || ''
     if (/ENOENT/i.test(msg)) {
       return { installed: false, path: '', serverRunning: false, serverStatus: 'not-installed' }
     }
   }
-  return { installed: true, path: bin, serverRunning, serverStatus }
+  return {
+    installed: true,
+    path: bin,
+    serverRunning: info.running,
+    serverStatus: info.status,
+    ...(info.version ? { serverVersion: info.version } : {}),
+    ...(info.auth ? { serverAuth: info.auth } : {}),
+    ...(info.activeTurns !== undefined ? { activeTurns: info.activeTurns } : {}),
+    ...(info.updateAvailable
+      ? { serverUpdateAvailable: true, serverUpdateHint: info.updateHint }
+      : {}),
+  }
 }
 
 /** 解析 `agy models` 的 TAB 分隔输出 */
@@ -270,7 +347,17 @@ export async function launchAgyLogin(customPath?: string): Promise<{ ok: boolean
 export async function controlAgyServer(
   action: 'start' | 'stop' | 'restart',
   customPath?: string,
-): Promise<{ ok: boolean; serverRunning: boolean; serverStatus: string; message?: string }> {
+): Promise<{
+  ok: boolean
+  serverRunning: boolean
+  serverStatus: string
+  serverVersion?: string
+  serverAuth?: string
+  activeTurns?: number
+  serverUpdateAvailable?: boolean
+  serverUpdateHint?: string
+  message?: string
+}> {
   const bin = resolveAgyBinary(customPath)
   if (!bin) {
     return { ok: false, serverRunning: false, serverStatus: 'not-installed', message: '本机未检测到 Antigravity CLI (agy)' }
@@ -282,6 +369,11 @@ export async function controlAgyServer(
       ok: true,
       serverRunning: st.serverRunning,
       serverStatus: st.serverStatus,
+      serverVersion: st.serverVersion,
+      serverAuth: st.serverAuth,
+      activeTurns: st.activeTurns,
+      serverUpdateAvailable: Boolean(st.serverUpdateAvailable),
+      serverUpdateHint: st.serverUpdateHint,
       message:
         action === 'start'
           ? 'Antigravity 共享服务已启动'
@@ -290,22 +382,37 @@ export async function controlAgyServer(
             : 'Antigravity 共享服务已停止',
     }
   } catch (e) {
-    const st = await detectAgyCli(bin).catch(() => ({ serverRunning: false, serverStatus: 'error' }))
+    const st = await detectAgyCli(bin).catch(() => ({
+      serverRunning: false,
+      serverStatus: 'error',
+      serverVersion: undefined,
+      serverAuth: undefined,
+      activeTurns: undefined,
+      serverUpdateAvailable: false,
+      serverUpdateHint: undefined,
+    }))
     return {
       ok: false,
       serverRunning: st.serverRunning,
       serverStatus: st.serverStatus,
+      serverVersion: st.serverVersion,
+      serverAuth: st.serverAuth,
+      activeTurns: st.activeTurns,
+      serverUpdateAvailable: Boolean(st.serverUpdateAvailable),
+      serverUpdateHint: st.serverUpdateHint,
       message: `执行 agy server ${action} 失败：${(e as Error).message}`,
     }
   }
 }
 
-let agyServerEnsureAttempted = false
+const AGY_SERVER_ENSURE_COOLDOWN_MS = 60_000
+let agyServerLastEnsureAt = 0
 
-/** 尝试静默拉起共享服务加速后续调用（仅首次尝试，失败不影响正常对话回退） */
+/** 尝试静默拉起共享服务加速后续调用（带 60s 冷却时间，服务中途退出后可自动自愈） */
 async function ensureAgyServerQuietly(bin: string): Promise<void> {
-  if (agyServerEnsureAttempted) return
-  agyServerEnsureAttempted = true
+  const now = Date.now()
+  if (now - agyServerLastEnsureAt < AGY_SERVER_ENSURE_COOLDOWN_MS) return
+  agyServerLastEnsureAt = now
   try {
     const st = await detectAgyCli(bin)
     if (!st.serverRunning) {
@@ -314,6 +421,13 @@ async function ensureAgyServerQuietly(bin: string): Promise<void> {
   } catch {
     /* 静默回退默认模式 */
   }
+}
+
+/** 判断 agy 模型 ID 是否已自带思考等级后缀（如 gemini-4-neon-medium / claude-opus-5-5-high） */
+export function modelHasEffortSuffix(model?: string): boolean {
+  const m = (model ?? '').trim()
+  if (!m) return false
+  return /-(none|low|medium|high|xhigh|max)$/i.test(m)
 }
 
 /** 将 PackLeader 的权限档映射为 agy CLI 模式参数 */
@@ -333,8 +447,12 @@ export function buildAgyArgs(opts: AgyArgsOptions): string[] {
     args.push('--model', opts.model.trim())
   }
   args.push(...agyModeFlags(opts.mode))
-  if (opts.reasoning && opts.reasoning !== 'auto') {
+  // 模型 ID 已自带思考等级后缀（如 -low/-medium/-high/-xhigh）时不再重复传 --effort，避免冲突覆盖
+  if (opts.reasoning && opts.reasoning !== 'auto' && !modelHasEffortSuffix(opts.model)) {
     args.push('--effort', opts.reasoning)
+  }
+  if (opts.printTimeoutSecs && Number.isFinite(opts.printTimeoutSecs) && opts.printTimeoutSecs > 0) {
+    args.push('--print-timeout', `${Math.round(opts.printTimeoutSecs)}s`)
   }
   if (opts.conversationId && opts.conversationId.trim()) {
     args.push('--resume', opts.conversationId.trim())
@@ -367,13 +485,129 @@ function buildPromptWithFiles(userText: string, files?: Attachment[]): string {
   return `${userText}\n\n[附带本地文件]\n${refs}`
 }
 
+/** 将用户配置的 addDirs 与附件所在目录合并去重（确保 --sandbox 模式下附件可读） */
+function mergeAddDirsWithFiles(cwd: string, addDirs?: string[], files?: Attachment[]): string[] {
+  const normKey = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p).replace(/[\\/]+$/, '')
+  const cwdKey = normKey(cwd)
+  const seen = new Set<string>(cwdKey ? [cwdKey] : [])
+  const out: string[] = []
+  const push = (dir: string) => {
+    const clean = dir.trim()
+    if (!clean) return
+    const k = normKey(clean)
+    if (!k || seen.has(k)) return
+    seen.add(k)
+    out.push(clean)
+  }
+  for (const d of addDirs ?? []) push(d)
+  for (const f of files ?? []) {
+    if (f.path) push(dirname(f.path))
+  }
+  return out
+}
+
+/** 通过 ACP `session/load` 拉取指定 Antigravity 历史会话并回放写入 PackLeader Session */
+export async function replayAgyConversation(opts: {
+  conversationId: string
+  cwd: string
+  session: Session
+  customPath?: string
+  timeoutMs?: number
+  commandOverride?: { command: string; prefixArgs?: string[] }
+}): Promise<{ turns: number; title?: string }> {
+  let command: string
+  let prefixArgs: string[] = []
+  if (opts.commandOverride) {
+    command = opts.commandOverride.command
+    prefixArgs = opts.commandOverride.prefixArgs ?? []
+  } else {
+    const bin = resolveAgyBinary(opts.customPath)
+    if (!bin) throw new Error('本机未检测到 Antigravity CLI (agy)')
+    command = bin
+    await ensureAgyServerQuietly(bin)
+  }
+  const { turns, title } = await loadAgyConversationHistory({
+    command,
+    prefixArgs,
+    cwd: opts.cwd,
+    conversationId: opts.conversationId,
+    timeoutMs: opts.timeoutMs,
+  })
+  const imported = await importAgyReplayIntoSession(opts.session, turns)
+  return { turns: imported, ...(title ? { title } : {}) }
+}
+
 /** 用本机 Antigravity CLI (`agy`) 执行一整轮对话，并将所有事件实时落入 PackLeader 会话与审计 */
 export async function runAgyTurn(
   opts: AgyRunOptions,
   userText: string,
   files?: Attachment[],
 ): Promise<TurnResult> {
-  const { dataDir, cwd, session, audit, mode, model, reasoning, customPath, addDirs, renderer, signal } = opts
+  // 默认走 ACP (`agy acp --stdio`)，支持实时双向审批与运行中插话；
+  // 显式指定 stream-json 或旧测试直接注入 stream-json mock 脚本时保留兼容路径。
+  const useAcp =
+    opts.transport === 'acp' ||
+    (opts.transport !== 'stream-json' && !opts.commandOverride)
+
+  if (useAcp) {
+    let command: string
+    let prefixArgs: string[] = []
+    if (opts.commandOverride) {
+      command = opts.commandOverride.command
+      prefixArgs = opts.commandOverride.prefixArgs ?? []
+    } else {
+      const bin = resolveAgyBinary(opts.customPath)
+      if (!bin) {
+        const msg = '本机未检测到 Antigravity CLI (agy)：请先安装并登录 agy，或在「CLI 管理」中指定 agy.exe 路径'
+        const turn = opts.session.nextTurn()
+        await opts.session.append({ kind: 'turn/start', turn })
+        await opts.session.append({ kind: 'user/message', text: userText, ...(files?.length ? { files } : {}) })
+        await opts.session.append({ kind: 'turn/end', turn, reason: 'error', error: msg })
+        throw new Error(msg)
+      }
+      command = bin
+      await ensureAgyServerQuietly(bin)
+    }
+    const effectiveAddDirs = mergeAddDirsWithFiles(opts.cwd, opts.addDirs, files)
+    return runAgyAcpTurn(
+      {
+        dataDir: opts.dataDir,
+        cwd: opts.cwd,
+        session: opts.session,
+        audit: opts.audit,
+        mode: opts.mode,
+        model: opts.model,
+        reasoning: opts.reasoning,
+        command,
+        prefixArgs,
+        addDirs: effectiveAddDirs,
+        requestSecs: opts.requestSecs,
+        idleSecs: opts.idleSecs,
+        renderer: opts.renderer,
+        approver: opts.approver,
+        insertQueue: opts.insertQueue,
+        signal: opts.signal,
+      },
+      userText,
+      files,
+    )
+  }
+
+  const {
+    dataDir,
+    cwd,
+    session,
+    audit,
+    mode,
+    model,
+    reasoning,
+    customPath,
+    addDirs,
+    requestSecs,
+    idleSecs,
+    renderer,
+    signal,
+  } = opts
   const turn = session.nextTurn()
   const startedAt = Date.now()
 
@@ -400,12 +634,14 @@ export async function runAgyTurn(
   const prompt = buildPromptWithFiles(userText, files)
   // 超长 prompt 走 stdin stream-json，避开 Windows CreateProcess 32KB 命令行上限
   const useStdinStream = prompt.length > 16_000
+  const effectiveAddDirs = mergeAddDirsWithFiles(cwd, addDirs, files)
   const agyArgs = buildAgyArgs({
     model,
     mode,
     reasoning,
     conversationId: session.meta.agyConversationId,
-    addDirs,
+    addDirs: effectiveAddDirs,
+    printTimeoutSecs: requestSecs,
     prompt: useStdinStream ? undefined : prompt,
     useStdinStream,
   })
@@ -419,11 +655,51 @@ export async function runAgyTurn(
   let reasoningText = ''
   let conversationId = session.meta.agyConversationId ?? ''
   let usage = { prompt: 0, completion: 0, cacheRead: 0, cacheWrite: 0 }
+  const stepUsage = new Map<number, { prompt: number; completion: number; cacheRead: number; cacheWrite: number }>()
   let totalCalls = 0
   let resultError = ''
   let aborted = false
+  let idleTimedOut = false
   const activeTools = new Map<string, { call: ToolCall; startedAt: number; step: number }>()
   const stderrLines: string[] = []
+
+  const recomputeUsage = () => {
+    let prompt = 0
+    let completion = 0
+    let cacheRead = 0
+    let cacheWrite = 0
+    for (const entry of stepUsage.values()) {
+      if (entry.prompt > 0) prompt = entry.prompt
+      if (entry.cacheRead > 0) cacheRead = entry.cacheRead
+      if (entry.cacheWrite > 0) cacheWrite = entry.cacheWrite
+      completion += entry.completion
+    }
+    usage = {
+      prompt: prompt || usage.prompt,
+      completion: completion || usage.completion,
+      cacheRead: cacheRead || usage.cacheRead,
+      cacheWrite: cacheWrite || usage.cacheWrite,
+    }
+  }
+
+  const flushActiveTools = async (reasonText: string) => {
+    if (activeTools.size === 0) return
+    const dangling = [...activeTools.values()]
+    activeTools.clear()
+    for (const entry of dangling) {
+      const toolMs = Math.max(0, Date.now() - entry.startedAt)
+      const toolRes: ToolResult = { ok: false, content: reasonText, ms: toolMs }
+      await session.append({
+        kind: 'tool/result',
+        callId: entry.call.id,
+        name: entry.call.name,
+        ok: false,
+        content: reasonText,
+        ms: toolMs,
+      })
+      renderer?.onToolEnd?.(entry.call, toolRes)
+    }
+  }
 
   const processEvent = async (ev: Record<string, unknown>): Promise<void> => {
     const evType = String(ev.event ?? '')
@@ -559,14 +835,18 @@ export async function runAgyTurn(
         const promptTok = Number(u.input_tokens ?? 0) || 0
         const compTok = Number(u.output_tokens ?? 0) || 0
         const cacheTok = Number(u.cache_read_tokens ?? 0) || 0
+        const cacheWriteTok = Number(u.cache_write_tokens ?? 0) || 0
         const thinkTok = Number(u.thinking_tokens ?? 0) || 0
         if (promptTok > 0 || compTok > 0) {
-          usage = {
-            prompt: promptTok || usage.prompt,
-            completion: compTok || usage.completion,
-            cacheRead: cacheTok || usage.cacheRead,
-            cacheWrite: Number(u.cache_write_tokens ?? usage.cacheWrite) || usage.cacheWrite,
-          }
+          const key = stepIdx >= 0 ? stepIdx : currentStep
+          const prev = stepUsage.get(key)
+          stepUsage.set(key, {
+            prompt: promptTok || prev?.prompt || 0,
+            completion: compTok || prev?.completion || 0,
+            cacheRead: cacheTok || prev?.cacheRead || 0,
+            cacheWrite: cacheWriteTok || prev?.cacheWrite || 0,
+          })
+          recomputeUsage()
           const stepMs =
             typeof su.duration_seconds === 'number' && Number.isFinite(su.duration_seconds)
               ? Math.round(su.duration_seconds * 1000)
@@ -606,17 +886,22 @@ export async function runAgyTurn(
       }
       const u = res.usage as Record<string, unknown> | undefined
       if (u && typeof u === 'object') {
+        const resPrompt = Number(u.input_tokens ?? 0) || 0
+        const resComp = Number(u.output_tokens ?? 0) || 0
+        const resCacheRead = Number(u.cache_read_tokens ?? 0) || 0
+        const resCacheWrite = Number(u.cache_write_tokens ?? 0) || 0
         usage = {
-          prompt: Number(u.input_tokens ?? usage.prompt) || usage.prompt,
-          completion: Number(u.output_tokens ?? usage.completion) || usage.completion,
-          cacheRead: Number(u.cache_read_tokens ?? usage.cacheRead) || usage.cacheRead,
-          cacheWrite: Number(u.cache_write_tokens ?? usage.cacheWrite) || usage.cacheWrite,
+          prompt: resPrompt || usage.prompt,
+          completion: Math.max(usage.completion, resComp),
+          cacheRead: resCacheRead || usage.cacheRead,
+          cacheWrite: resCacheWrite || usage.cacheWrite,
         }
       }
     }
   }
 
   let exitCode: number | null = null
+  const idleMs = idleSecs && Number.isFinite(idleSecs) && idleSecs > 0 ? Math.round(idleSecs * 1000) : 0
   try {
     exitCode = await new Promise<number | null>((resolveExit, rejectExit) => {
       const child: ChildProcess = spawn(command, [...prefixArgs, ...agyArgs], {
@@ -627,9 +912,27 @@ export async function runAgyTurn(
 
       let buf = ''
       let chain = Promise.resolve()
+      let idleTimer: ReturnType<typeof setTimeout> | null = null
+
+      const clearIdleTimer = () => {
+        if (idleTimer) {
+          clearTimeout(idleTimer)
+          idleTimer = null
+        }
+      }
+      const bumpIdleTimer = () => {
+        if (idleMs <= 0) return
+        clearIdleTimer()
+        idleTimer = setTimeout(() => {
+          idleTimedOut = true
+          killProcessTree(child)
+        }, idleMs)
+      }
+      bumpIdleTimer()
 
       const onAbort = () => {
         aborted = true
+        clearIdleTimer()
         killProcessTree(child)
       }
       if (signal?.aborted) onAbort()
@@ -637,6 +940,7 @@ export async function runAgyTurn(
 
       child.stdout?.setEncoding('utf8')
       child.stdout?.on('data', (chunk: string) => {
+        bumpIdleTimer()
         buf += chunk
         for (;;) {
           const nl = buf.indexOf('\n')
@@ -652,6 +956,7 @@ export async function runAgyTurn(
 
       child.stderr?.setEncoding('utf8')
       child.stderr?.on('data', (chunk: string) => {
+        bumpIdleTimer()
         for (const l of chunk.split(/\r?\n/)) {
           const t = l.trim()
           if (t) {
@@ -669,10 +974,12 @@ export async function runAgyTurn(
       }
 
       child.on('error', (err) => {
+        clearIdleTimer()
         signal?.removeEventListener('abort', onAbort)
         rejectExit(err)
       })
       child.on('close', (code) => {
+        clearIdleTimer()
         signal?.removeEventListener('abort', onAbort)
         if (buf.trim()) {
           const parsed = parseAgyLine(buf)
@@ -683,24 +990,44 @@ export async function runAgyTurn(
     })
   } catch (e) {
     const msg = `启动 Antigravity CLI 失败：${(e as Error).message}`
+    await flushActiveTools(`(${msg})`)
     await session.append({ kind: 'turn/end', turn, reason: 'error', error: msg })
     throw new Error(msg)
   }
 
+  if (idleTimedOut && !aborted) {
+    resultError = `Antigravity CLI 响应空闲超时（超过 ${Math.round(idleMs / 1000)} 秒无输出）`
+  }
+
+  // 异常中止、超时或进程意外退出时，收尾残留的运行中工具卡片，避免界面永久卡在「运行中」
+  if (activeTools.size > 0) {
+    const toolReason = aborted
+      ? '(已取消)'
+      : idleTimedOut
+        ? '(响应空闲超时，工具未完成)'
+        : resultError || '(进程异常退出，工具未完成)'
+    await flushActiveTools(toolReason)
+  }
+
   const ms = Math.max(1, Date.now() - startedAt)
+  const finishStatus: 'cancelled' | 'error' | 'stop' = aborted
+    ? 'cancelled'
+    : resultError || (exitCode !== null && exitCode !== 0)
+      ? 'error'
+      : 'stop'
   await session.append({
     kind: 'assistant/message',
     text: finalText,
     reasoning: reasoningText,
     toolCalls: [],
     ms,
-    finish: aborted ? 'cancelled' : resultError || (exitCode && exitCode !== 0) ? 'error' : 'stop',
+    finish: finishStatus,
   })
   if (usage.prompt > 0 || usage.completion > 0) {
     await session.append({
       kind: 'llm/usage',
       turn,
-      step: 1,
+      step: currentStep,
       prompt: usage.prompt,
       completion: usage.completion,
       cacheRead: usage.cacheRead,
@@ -712,16 +1039,16 @@ export async function runAgyTurn(
     audit.recordLlmCall({
       sessionId: session.id,
       turn,
-      step: 1,
+      step: currentStep,
       model: model || 'agy',
       msgs: 1,
-      toolsN: 0,
+      toolsN: totalCalls,
       prompt: usage.prompt,
       completion: usage.completion,
       cacheRead: usage.cacheRead,
       cacheWrite: usage.cacheWrite,
       ms,
-      finish: aborted ? 'cancelled' : 'stop',
+      finish: finishStatus,
       at: Date.now(),
     })
   }

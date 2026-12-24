@@ -127,6 +127,8 @@ export interface Settings {
   skills?: Record<string, SkillState>
   /** 外部 MCP 服务配置（兼容标准 mcpServers JSON 结构） */
   mcpServers?: McpServersMap
+  /** Antigravity CLI 可执行文件自定义路径（留空则自动探测 PATH / %LOCALAPPDATA%\agy\bin\agy.exe） */
+  agyPath?: string
   /** Antigravity CLI 额外工作目录（每次对话自动作为 --add-dir 传入） */
   agyAddDirs?: string[]
 }
@@ -226,6 +228,16 @@ function coerce(raw: unknown): Settings {
   if (skills) out.skills = skills
   const mcpServers = cleanMcpServers(obj.mcpServers)
   if (mcpServers) out.mcpServers = mcpServers
+  if (typeof obj.agyPath === 'string' && obj.agyPath.trim()) {
+    out.agyPath = obj.agyPath.trim()
+  }
+  if (Array.isArray(obj.agyAddDirs)) {
+    const dirs = obj.agyAddDirs
+      .map((d) => (typeof d === 'string' ? d.trim() : ''))
+      .filter(Boolean)
+      .slice(0, 12)
+    if (dirs.length) out.agyAddDirs = dirs
+  }
   if (obj.update && typeof obj.update === 'object' && !Array.isArray(obj.update)) {
     const u = obj.update as Record<string, unknown>
     const upd: UpdateSettings = {}
@@ -501,6 +513,18 @@ export async function saveSettings(
     const cleaned = cleanMcpServers(patch.mcpServers)
     if (cleaned) merged.mcpServers = cleaned
     else delete merged.mcpServers
+  }
+  // Antigravity CLI 自定义可执行文件路径（空串＝恢复自动探测）
+  if (patch.agyPath !== undefined) {
+    const p = patch.agyPath.trim()
+    if (p) merged.agyPath = p
+    else delete merged.agyPath
+  }
+  // Antigravity CLI 额外工作目录（空数组＝清空）
+  if (patch.agyAddDirs !== undefined) {
+    const dirs = patch.agyAddDirs.map((d) => d.trim()).filter(Boolean).slice(0, 12)
+    if (dirs.length) merged.agyAddDirs = dirs
+    else delete merged.agyAddDirs
   }
   // 自动更新配置：增量合并 feedUrl / mode
   if (patch.update !== undefined) {

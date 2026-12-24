@@ -601,6 +601,11 @@ export class Session {
       if (tid) next.codexThreadId = tid
       else delete next.codexThreadId
     }
+    if (patch.agyConversationId !== undefined) {
+      const cid = patch.agyConversationId.trim()
+      if (cid) next.agyConversationId = cid
+      else delete next.agyConversationId
+    }
     await mkdir(dir, { recursive: true })
     await writeFile(join(dir, 'meta.json'), `${JSON.stringify(next, null, 2)}\n`, 'utf8')
     // 索引里的标题 / 分组跟着改：否则列表页要等下一次全量解析才看得到新名字

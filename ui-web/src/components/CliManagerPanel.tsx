@@ -31,11 +31,16 @@ interface AgyStatusState {
   loading: boolean
   installed: boolean
   path: string
+  agyPath: string
   signedIn: boolean
   account: string
   authMethod: string
   serverRunning: boolean
   serverStatus: string
+  serverVersion?: string
+  activeTurns?: number
+  serverUpdateAvailable?: boolean
+  serverUpdateHint?: string
   models: AgyModelInfo[]
   usage: AgyUsageGroup[]
   updatedAt: number
@@ -130,6 +135,7 @@ export function CliManagerPanel({
     loading: true,
     installed: false,
     path: '',
+    agyPath: '',
     signedIn: false,
     account: '',
     authMethod: '',
@@ -146,6 +152,8 @@ export function CliManagerPanel({
   const [serverBusy, setServerBusy] = useState(false)
   const [addDirs, setAddDirs] = useState<string[]>([])
   const [dirDraft, setDirDraft] = useState('')
+  const [pathDraft, setPathDraft] = useState('')
+  const [pathEditorOpen, setPathEditorOpen] = useState(false)
   const [notice, setNotice] = useState('')
   const noticeTimerRef = useRef<number | null>(null)
 
@@ -190,24 +198,44 @@ export function CliManagerPanel({
         return
       }
       if (ev.type === 'agy-status') {
+        const savedPath = String(ev.agyPath ?? '')
         setAgy({
           checked: true,
           loading: false,
           installed: Boolean(ev.installed),
           path: String(ev.path ?? ''),
+          agyPath: savedPath,
           signedIn: Boolean(ev.signedIn),
           account: String(ev.account ?? ''),
           authMethod: String(ev.authMethod ?? ''),
           serverRunning: Boolean(ev.serverRunning),
           serverStatus: String(ev.serverStatus ?? ''),
+          serverVersion: typeof ev.serverVersion === 'string' ? ev.serverVersion : undefined,
+          activeTurns: typeof ev.activeTurns === 'number' ? ev.activeTurns : undefined,
+          serverUpdateAvailable: Boolean(ev.serverUpdateAvailable),
+          serverUpdateHint: typeof ev.serverUpdateHint === 'string' ? ev.serverUpdateHint : undefined,
           models: Array.isArray(ev.models) ? (ev.models as AgyModelInfo[]) : [],
           usage: Array.isArray(ev.usage) ? (ev.usage as AgyUsageGroup[]) : [],
           updatedAt: typeof ev.updatedAt === 'number' ? ev.updatedAt : Date.now(),
           error: typeof ev.error === 'string' ? ev.error : undefined,
           usageError: typeof ev.usageError === 'string' ? ev.usageError : undefined,
         })
+        setPathDraft(savedPath)
         if (Array.isArray(ev.addDirs)) {
           setAddDirs((ev.addDirs as unknown[]).map((d) => String(d ?? '').trim()).filter(Boolean))
+        }
+        return
+      }
+      if (ev.type === 'agy-path') {
+        const nextPath = String(ev.agyPath ?? '')
+        setAgy((prev) => ({ ...prev, agyPath: nextPath }))
+        setPathDraft(nextPath)
+        if (ev.ok === true) {
+          setPathEditorOpen(false)
+          flashNotice(nextPath ? '已保存自定义 agy 路径，正在重新检测…' : '已恢复自动探测 agy 路径，正在重新检测…')
+          refreshAgy()
+        } else if (typeof ev.error === 'string') {
+          flashNotice(`保存路径失败：${ev.error}`)
         }
         return
       }
@@ -217,6 +245,10 @@ export function CliManagerPanel({
           ...prev,
           serverRunning: Boolean(ev.serverRunning),
           serverStatus: String(ev.serverStatus ?? prev.serverStatus),
+          serverVersion: typeof ev.serverVersion === 'string' ? ev.serverVersion : prev.serverVersion,
+          activeTurns: typeof ev.activeTurns === 'number' ? ev.activeTurns : prev.activeTurns,
+          serverUpdateAvailable: Boolean(ev.serverUpdateAvailable),
+          serverUpdateHint: typeof ev.serverUpdateHint === 'string' ? ev.serverUpdateHint : undefined,
         }))
         if (typeof ev.message === 'string' && ev.message) flashNotice(ev.message)
         return
@@ -255,7 +287,11 @@ export function CliManagerPanel({
       }
     })
     return off
-  }, [flashNotice])
+  }, [flashNotice, refreshAgy])
+
+  const saveAgyPath = (nextPath: string) => {
+    void sendCmd({ cmd: 'agy-path', path: nextPath.trim() })
+  }
 
   const saveAddDirs = (next: string[]) => {
     setAddDirs(next)
@@ -358,9 +394,14 @@ export function CliManagerPanel({
                     : '未检测到 Antigravity CLI (agy)'}
               </span>
               {agy.installed && agy.path && (
-                <span className="cli-path-pill mono" title={agy.path}>
-                  agy.exe
-                </span>
+                <button
+                  type="button"
+                  className="cli-path-pill mono cli-path-btn"
+                  title={`${agy.path}（点击修改自定义路径）`}
+                  onClick={() => setPathEditorOpen((v) => !v)}
+                >
+                  {agy.agyPath ? '自定义 agy.exe' : 'agy.exe'}
+                </button>
               )}
             </div>
             <button
@@ -378,9 +419,44 @@ export function CliManagerPanel({
             </button>
           </div>
 
-          {!agy.installed && agy.checked && (
-            <div className="cli-empty">
-              未在 PATH 或 <code>%LOCALAPPDATA%\agy\bin\agy.exe</code> 找到官方 Antigravity CLI。安装并登录后点击右上角「重新检测」。
+          {((!agy.installed && agy.checked) || pathEditorOpen) && (
+            <div className="cli-path-editor">
+              {!agy.installed && agy.checked && (
+                <div className="cli-empty">
+                  未在 PATH 或 <code>%LOCALAPPDATA%\agy\bin\agy.exe</code> 找到官方 Antigravity CLI。可在此手动指定 <code>agy.exe</code> 完整路径，或安装登录后点击右上角「重新检测」。
+                </div>
+              )}
+              <div className="cli-add-dir-form">
+                <input
+                  type="text"
+                  className="mem-search-input cli-dir-input mono"
+                  value={pathDraft}
+                  placeholder="输入 agy.exe 绝对路径（留空则自动探测 PATH / %LOCALAPPDATA%）…"
+                  onChange={(e) => setPathDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      saveAgyPath(pathDraft)
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="cli-btn primary"
+                  onClick={() => saveAgyPath(pathDraft)}
+                >
+                  保存并检测
+                </button>
+                {agy.agyPath && (
+                  <button
+                    type="button"
+                    className="cli-btn"
+                    onClick={() => saveAgyPath('')}
+                  >
+                    恢复自动
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -483,8 +559,18 @@ export function CliManagerPanel({
                 <div className="cli-server-info">
                   <span className={`cli-dot${agy.serverRunning ? ' on' : ''}`} />
                   <span>
-                    共享常驻服务：{agy.serverRunning ? '运行中（已加速）' : `未启动（${agy.serverStatus || 'inactive'}）`}
+                    共享常驻服务：
+                    {agy.serverRunning
+                      ? `运行中${agy.serverVersion ? ` · v${agy.serverVersion}` : ''}${
+                          agy.activeTurns && agy.activeTurns > 0 ? ` · ${agy.activeTurns} 活跃轮次` : '（已加速）'
+                        }`
+                      : `未启动（${agy.serverStatus || 'inactive'}）`}
                   </span>
+                  {agy.serverUpdateAvailable && (
+                    <span className="cli-tag warn" title={agy.serverUpdateHint || '磁盘已安装新版 agy，重启服务后生效'}>
+                      有新版本待重启
+                    </span>
+                  )}
                 </div>
                 <div className="cli-account-acts">
                   {!agy.serverRunning ? (
@@ -500,11 +586,11 @@ export function CliManagerPanel({
                     <>
                       <button
                         type="button"
-                        className="cli-btn"
+                        className={`cli-btn${agy.serverUpdateAvailable ? ' primary' : ''}`}
                         disabled={serverBusy}
                         onClick={() => runServerAction('restart')}
                       >
-                        重启
+                        {serverBusy ? '重启中…' : agy.serverUpdateAvailable ? '重启以应用更新' : '重启'}
                       </button>
                       <button
                         type="button"
@@ -621,7 +707,19 @@ export function CliManagerPanel({
 
               {subPanel === 'convs' && (
                 <div className="cli-conv-list">
-                  {convsLoading ? (
+                  <div className="cli-conv-head">
+                    <span className="cli-quota-time">本机 Antigravity 历史会话</span>
+                    <button
+                      type="button"
+                      className="cli-link-btn cli-icon-text"
+                      disabled={convsLoading}
+                      onClick={loadConversations}
+                    >
+                      <RefreshIcon spinning={convsLoading} />
+                      <span>{convsLoading ? '刷新中…' : '刷新列表'}</span>
+                    </button>
+                  </div>
+                  {convsLoading && convs.length === 0 ? (
                     <div className="cli-empty">正在读取 Antigravity 历史会话…</div>
                   ) : convs.length === 0 ? (
                     <div className="cli-empty">暂无历史会话</div>

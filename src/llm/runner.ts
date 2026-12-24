@@ -4,8 +4,9 @@
  * 统一抽象为 TurnRunner，host 只需按 ApiStyle 查找分发，无需在主流程硬编码 if/else。
  */
 
+import type { Approver } from '../core/approval.ts'
 import type { Audit } from '../core/audit.ts'
-import type { Renderer, TurnResult } from '../core/loop.ts'
+import type { PendingInsert, Renderer, TurnResult } from '../core/loop.ts'
 import type { ReasoningEffort } from '../core/settings.ts'
 import type { Session } from '../core/session.ts'
 import type { Attachment, Mode } from '../core/types.ts'
@@ -24,9 +25,19 @@ export interface ExternalTurnContext {
   apiKey: string
   reasoning?: ReasoningEffort
   vision?: boolean
+  /** 自定义 CLI 可执行文件路径（如 Antigravity CLI 的 agyPath） */
+  customPath?: string
   /** 跨目录工作区（如 Antigravity CLI --add-dir） */
   addDirs?: string[]
+  /** 单次请求整体超时（秒） */
+  requestSecs?: number
+  /** 流空闲超时（秒） */
+  idleSecs?: number
   renderer?: Renderer
+  /** 双向审批通道（ACP 等支持实时权限确认的执行器使用） */
+  approver?: Approver
+  /** 轮内待注入的插话队列（支持运行中实时插话的执行器使用） */
+  insertQueue?: PendingInsert[]
   signal?: AbortSignal
 }
 

@@ -137,6 +137,8 @@ namespace PackLeader
         private readonly Options _opt;
         // 不用 readonly：控件在 OnShown 之后才建（见 SetupWeb），构造阶段还是 null
         private WebView2 _web;
+        private CoreWebView2Environment _webEnv;
+        private DetachedViewerForm _viewerWin;
         private string _cwd;
         private Process _host;
         private StreamWriter _hostIn;
@@ -264,6 +266,7 @@ namespace PackLeader
                 {
                     env = await CoreWebView2Environment.CreateAsync(null, userData, null);
                 }
+                _webEnv = env;
                 await _web.EnsureCoreWebView2Async(env);
                 Perf.Span("webview-init");
             }
@@ -822,6 +825,7 @@ namespace PackLeader
                 if (t == "window") { WindowAction(line); return; }
                 if (t == "zoom") { HandleZoomMessage(line); return; }
                 if (t == "mini-player") { HandleMiniPlayerMessage(line); return; }
+                if (t == "detached-viewer") { HandleDetachedViewerMessage(line); return; }
                 if (t == "web-plugin") { HandleWebPluginMessage(line); return; }
                 if (t == "perf") { ReadPerf(line); return; }
                 if (t == "ui-log") { Perf.WriteUiLog(line); return; }
@@ -949,6 +953,12 @@ namespace PackLeader
                 }
                 string json = "{\"t\":\"host\",\"line\":" + SimpleJson.Quote(line) + "}";
                 _web.CoreWebView2.PostWebMessageAsJson(json);
+                if (_viewerWin != null && !_viewerWin.IsDisposed && _viewerWin.IsReady
+                    && (line.IndexOf("\"type\":\"fs-", StringComparison.Ordinal) >= 0
+                        || line.IndexOf("\"type\":\"cwd\"", StringComparison.Ordinal) >= 0))
+                {
+                    _viewerWin.PostJson(json);
+                }
                 // 页面收到的第一条 host 数据：正常情况下它该早于（或紧跟）web-ready，
                 // 否则就是「窗口出来了、内容还在等后端」的空态
                 if (!_firstHostLine) { _firstHostLine = true; Perf.Point("host-line-1"); }
@@ -1602,6 +1612,71 @@ namespace PackLeader
             return fallback;
         }
 
+        private void HandleDetachedViewerMessage(string json)
+        {
+            if (_closing) return;
+            string action = JsonField(json, "action");
+            if (action == "close")
+            {
+                try
+                {
+                    if (_viewerWin != null && !_viewerWin.IsDisposed) _viewerWin.Close();
+                }
+                catch { }
+                return;
+            }
+            if (_webEnv == null) return;
+            if (_viewerWin == null || _viewerWin.IsDisposed)
+            {
+                _viewerWin = new DetachedViewerForm(
+                    _webEnv,
+                    _opt.Web,
+                    Icon,
+                    delegate(string hostCmd) { WriteHostLine(hostCmd); },
+                    delegate(string dockPath)
+                    {
+                        if (_closing || _web == null || _web.CoreWebView2 == null) return;
+                        try
+                        {
+                            _web.CoreWebView2.PostWebMessageAsJson(
+                                "{\"t\":\"detached-viewer-dock\",\"path\":" + SimpleJson.Quote(dockPath ?? "") + "}"
+                            );
+                        }
+                        catch { }
+                        Restore();
+                    },
+                    delegate { PickFolder(); },
+                    delegate
+                    {
+                        _viewerWin = null;
+                        PostDetachedViewerState(false);
+                    }
+                );
+                _viewerWin.Show();
+                PostDetachedViewerState(true);
+            }
+            else
+            {
+                if (_viewerWin.WindowState == FormWindowState.Minimized)
+                {
+                    _viewerWin.WindowState = FormWindowState.Normal;
+                }
+                if (!_viewerWin.Visible) _viewerWin.Show();
+                _viewerWin.Activate();
+            }
+            _viewerWin.PushPayload(json);
+        }
+
+        private void PostDetachedViewerState(bool open)
+        {
+            if (_closing || _web == null || _web.CoreWebView2 == null) return;
+            try
+            {
+                _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"detached-viewer-state\",\"open\":" + (open ? "true" : "false") + "}");
+            }
+            catch { }
+        }
+
         private void OnClosing(object sender, FormClosingEventArgs e)
         {
             if (!_exiting && _tray != null && e.CloseReason == CloseReason.UserClosing)
@@ -1611,6 +1686,7 @@ namespace PackLeader
                 return;
             }
             _closing = true;
+            try { if (_viewerWin != null && !_viewerWin.IsDisposed) _viewerWin.Close(); } catch { }
             try { if (_miniPlayer != null && !_miniPlayer.IsDisposed) _miniPlayer.Close(); } catch { }
             try { if (_hostIn != null) _hostIn.Close(); } catch { }
             try
@@ -2708,5 +2784,198 @@ namespace PackLeader
             }
             return b.ToString();
         }
+    }
+
+    /** 独立文件查看窗口：原生 WinForms 顶级窗口，支持任意移动、跨屏拖拽、拉伸缩放与置顶 */
+    internal sealed class DetachedViewerForm : Form
+    {
+        private readonly CoreWebView2Environment _env;
+        private readonly string _webDir;
+        private readonly Action<string> _onHostCmd;
+        private readonly Action<string> _onDock;
+        private readonly Action _onPickFolder;
+        private readonly Action _onClosed;
+        private WebView2 _web;
+        private bool _ready;
+        private string _pendingPayload;
+
+        public bool IsReady { get { return _ready && _web != null && !_web.IsDisposed && _web.CoreWebView2 != null; } }
+
+        public DetachedViewerForm(
+            CoreWebView2Environment env,
+            string webDir,
+            Icon icon,
+            Action<string> onHostCmd,
+            Action<string> onDock,
+            Action onPickFolder,
+            Action onClosed)
+        {
+            _env = env;
+            _webDir = webDir;
+            _onHostCmd = onHostCmd;
+            _onDock = onDock;
+            _onPickFolder = onPickFolder;
+            _onClosed = onClosed;
+
+            Text = "文件查看器 - PackLeader";
+            Width = 920;
+            Height = 680;
+            MinimumSize = new Size(540, 400);
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Color.FromArgb(0x07, 0x07, 0x08);
+            ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            if (icon != null) Icon = icon;
+
+            _web = new WebView2();
+            _web.Dock = DockStyle.Fill;
+            _web.DefaultBackgroundColor = Color.FromArgb(0x07, 0x07, 0x08);
+            Controls.Add(_web);
+
+            FormClosed += delegate
+            {
+                try { if (_web != null && !_web.IsDisposed) _web.Dispose(); } catch { }
+                if (_onClosed != null) _onClosed();
+            };
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            try
+            {
+                int dark = 1;
+                DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
+            }
+            catch { }
+            InitWeb();
+        }
+
+        private async void InitWeb()
+        {
+            try
+            {
+                await _web.EnsureCoreWebView2Async(_env);
+                CoreWebView2 core = _web.CoreWebView2;
+                core.Settings.AreDefaultContextMenusEnabled = true;
+                core.Settings.IsStatusBarEnabled = false;
+                core.Settings.IsZoomControlEnabled = true;
+                core.SetVirtualHostNameToFolderMapping("packleader.example", _webDir, CoreWebView2HostResourceAccessKind.Allow);
+                core.WebMessageReceived += OnMessage;
+                core.Navigate("https://packleader.example/index.html?mode=viewer");
+            }
+            catch { }
+        }
+
+        private void OnMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            string line = null;
+            try { line = e.TryGetWebMessageAsString(); } catch { }
+            if (line == null)
+            {
+                string j = e.WebMessageAsJson;
+                if (!string.IsNullOrEmpty(j) && j.Length >= 2 && j[0] == '"')
+                {
+                    try { line = (string)SimpleJson.Unquote(j); } catch { }
+                }
+                else line = j;
+            }
+            if (string.IsNullOrEmpty(line)) return;
+
+            if (line.StartsWith("{\"t\":", StringComparison.Ordinal))
+            {
+                string t = ExtractField(line, "t");
+                if (t == "viewer-ready")
+                {
+                    _ready = true;
+                    if (!string.IsNullOrEmpty(_pendingPayload))
+                    {
+                        string p = _pendingPayload;
+                        _pendingPayload = null;
+                        PostJson(p);
+                    }
+                    return;
+                }
+                if (t == "viewer-title")
+                {
+                    string title = ExtractField(line, "title");
+                    if (!string.IsNullOrEmpty(title)) Text = title + " - PackLeader";
+                    return;
+                }
+                if (t == "viewer-pin")
+                {
+                    TopMost = line.IndexOf("\"pinned\":true", StringComparison.Ordinal) >= 0;
+                    return;
+                }
+                if (t == "viewer-dock")
+                {
+                    string path = ExtractField(line, "path");
+                    if (_onDock != null) _onDock(path);
+                    Close();
+                    return;
+                }
+                if (t == "viewer-pick-folder")
+                {
+                    if (_onPickFolder != null) _onPickFolder();
+                    return;
+                }
+                if (t == "viewer-close")
+                {
+                    Close();
+                    return;
+                }
+                return;
+            }
+            if (_onHostCmd != null) _onHostCmd(line);
+        }
+
+        public void PushPayload(string payloadJson)
+        {
+            if (IsReady) PostJson(payloadJson);
+            else _pendingPayload = payloadJson;
+        }
+
+        public void PostJson(string json)
+        {
+            if (!IsReady) return;
+            try
+            {
+                if (_web.InvokeRequired)
+                {
+                    _web.BeginInvoke((Action)delegate { PostJson(json); });
+                    return;
+                }
+                _web.CoreWebView2.PostWebMessageAsJson(json);
+            }
+            catch { }
+        }
+
+        private static string ExtractField(string json, string key)
+        {
+            if (string.IsNullOrEmpty(json)) return "";
+            string pat = "\"" + key + "\":\"";
+            int i = json.IndexOf(pat, StringComparison.Ordinal);
+            if (i < 0) return "";
+            int start = i + pat.Length;
+            StringBuilder sb = new StringBuilder();
+            for (int p = start; p < json.Length; p++)
+            {
+                char c = json[p];
+                if (c == '\\' && p + 1 < json.Length)
+                {
+                    char n = json[++p];
+                    if (n == 'n') sb.Append('\n');
+                    else if (n == 'r') sb.Append('\r');
+                    else if (n == 't') sb.Append('\t');
+                    else sb.Append(n);
+                }
+                else if (c == '"') break;
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
     }
 }

@@ -278,3 +278,30 @@ export function queryWebPluginState(): void {
     wv.postMessage(JSON.stringify({ t: 'web-plugin', action: 'query' }))
   }
 }
+
+export interface DetachedViewerPayload {
+  cwd: string
+  file: unknown
+  highlight?: { start: number; end: number } | null
+}
+
+/** 在桌面壳中打开或同步独立可移动文件查看窗口（返回 true 表示已由原生窗口接管） */
+export function openDetachedViewer(payload: DetachedViewerPayload): boolean {
+  if (!wv) return false
+  wv.postMessage(JSON.stringify({ t: 'detached-viewer', action: 'open', ...payload }))
+  return true
+}
+
+/** 关闭独立文件查看窗口 */
+export function closeDetachedViewer(): void {
+  if (wv) {
+    wv.postMessage(JSON.stringify({ t: 'detached-viewer', action: 'close' }))
+  }
+}
+
+/** 独立文件查看窗口向桌面壳发送控制消息 */
+export function postViewerShellMsg(msg: Record<string, unknown>): void {
+  if (wv) {
+    wv.postMessage(JSON.stringify(msg))
+  }
+}

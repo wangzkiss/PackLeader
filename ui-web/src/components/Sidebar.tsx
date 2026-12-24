@@ -15,6 +15,8 @@ interface Props {
   onUngroup: (s: SessionItem) => void
   onMoveToGroup: (id: string, group: string) => void
   onDelete: (s: SessionItem) => void
+  onSettings: () => void
+  onGeneral: () => void
   busy: boolean
   width: number
 }
@@ -72,6 +74,8 @@ function SidebarView({
   onUngroup,
   onMoveToGroup,
   onDelete,
+  onSettings,
+  onGeneral,
   busy,
   width,
 }: Props) {
@@ -354,13 +358,50 @@ function SidebarView({
         )}
       </div>
       <div className="side-foot">
-        {busy && bgRunningCount > 0
-          ? `运行中 · 另有 ${bgRunningCount} 个后台会话`
-          : busy
-            ? '运行中…'
-            : bgRunningCount > 0
-              ? `${bgRunningCount} 个后台会话运行中…`
-              : '就绪'}
+        <span className="side-foot-status">
+          {busy && bgRunningCount > 0
+            ? `运行中 · 另有 ${bgRunningCount} 个后台会话`
+            : busy
+              ? '运行中…'
+              : bgRunningCount > 0
+                ? `${bgRunningCount} 个后台会话运行中…`
+                : '就绪'}
+        </span>
+        <div className="side-foot-acts">
+          <button
+            type="button"
+            className="side-foot-btn"
+            title="模型设置（模型端点 / API Key）"
+            aria-label="模型设置"
+            onClick={onSettings}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+              <path
+                d="M8 5.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6Zm6.2 2.8c0 .4-.03.8-.1 1.17l1.3 1.02-1.4 2.42-1.55-.62c-.6.5-1.3.9-2.06 1.13L10 14.8H6l-.4-1.67a5.9 5.9 0 0 1-2.05-1.13l-1.56.62-1.4-2.42 1.3-1.02a6.4 6.4 0 0 1 0-2.34L.6 5.8l1.4-2.42 1.55.62C4.15 3.5 4.84 3.1 5.6 2.87L6 1.2h4l.4 1.67c.75.23 1.44.63 2.05 1.13l1.56-.62 1.4 2.42-1.3 1.02c.06.37.1.76.1 1.18Z"
+                fill="currentColor"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="side-foot-btn"
+            title="通用设置（界面字体与外观）"
+            aria-label="通用设置"
+            onClick={onGeneral}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+              <path
+                d="M2.5 4.2h11M2.5 8h11M2.5 11.8h11"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+              />
+              <circle cx="5.5" cy="4.2" r="1.5" fill="var(--side, #101216)" stroke="currentColor" strokeWidth="1.4" />
+              <circle cx="10.5" cy="8" r="1.5" fill="var(--side, #101216)" stroke="currentColor" strokeWidth="1.4" />
+              <circle cx="6.5" cy="11.8" r="1.5" fill="var(--side, #101216)" stroke="currentColor" strokeWidth="1.4" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       {menu && (

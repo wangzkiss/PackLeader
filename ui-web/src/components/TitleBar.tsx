@@ -3,29 +3,6 @@ import { windowAction } from '../bridge'
 import logoUrl from '../assets/logo.png'
 import type { WebPluginItem } from '../webPlugins'
 
-const Gear = () => (
-  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
-    <path
-      d="M8 5.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6Zm6.2 2.8c0 .4-.03.8-.1 1.17l1.3 1.02-1.4 2.42-1.55-.62c-.6.5-1.3.9-2.06 1.13L10 14.8H6l-.4-1.67a5.9 5.9 0 0 1-2.05-1.13l-1.56.62-1.4-2.42 1.3-1.02a6.4 6.4 0 0 1 0-2.34L.6 5.8l1.4-2.42 1.55.62C4.15 3.5 4.84 3.1 5.6 2.87L6 1.2h4l.4 1.67c.75.23 1.44.63 2.05 1.13l1.56-.62 1.4 2.42-1.3 1.02c.06.37.1.76.1 1.18Z"
-      fill="currentColor"
-    />
-  </svg>
-)
-
-const Sliders = () => (
-  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
-    <path
-      d="M2.5 4.2h11M2.5 8h11M2.5 11.8h11"
-      stroke="currentColor"
-      strokeWidth="1.4"
-      strokeLinecap="round"
-    />
-    <circle cx="5.5" cy="4.2" r="1.5" fill="var(--bg, #101216)" stroke="currentColor" strokeWidth="1.4" />
-    <circle cx="10.5" cy="8" r="1.5" fill="var(--bg, #101216)" stroke="currentColor" strokeWidth="1.4" />
-    <circle cx="6.5" cy="11.8" r="1.5" fill="var(--bg, #101216)" stroke="currentColor" strokeWidth="1.4" />
-  </svg>
-)
-
 const UpdateIcon = ({ spinning }: { spinning?: boolean }) => (
   <svg
     className={spinning ? 'spin-inline' : undefined}
@@ -53,8 +30,6 @@ export function TitleBar({
   hasUpdate,
   updateVersion,
   updateBusy,
-  onSettings,
-  onGeneral,
   onUpdate,
   onSkills,
   onMemory,
@@ -75,8 +50,6 @@ export function TitleBar({
   hasUpdate?: boolean
   updateVersion?: string
   updateBusy?: boolean
-  onSettings: () => void
-  onGeneral: () => void
   onUpdate: () => void
   onSkills: () => void
   onMemory?: () => void
@@ -153,12 +126,6 @@ export function TitleBar({
         <span className="title-text">{title || '新对话'}</span>
       </div>
       <div className="win-actions">
-        <button className="win-btn gear-btn" title="模型设置（模型端点 / API Key）" onClick={onSettings}>
-          <Gear />
-        </button>
-        <button className="win-btn gear-btn" title="通用设置（界面字体与外观）" onClick={onGeneral}>
-          <Sliders />
-        </button>
         <button className="win-btn gear-btn" title="用量记录查询看板" onClick={onUsage}>
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
             <path

@@ -10,6 +10,7 @@ import {
   notifyWebReady,
   onHostLine,
   onShellMessage,
+  openDetachedViewer,
   openWebPlugin,
   pasteImage,
   pickFiles,
@@ -145,7 +146,12 @@ export default function App() {
   const [viewerSaveError, setViewerSaveError] = useState('')
   const [viewerSavedAt, setViewerSavedAt] = useState(0)
   const [viewerHighlight, setViewerHighlight] = useState<{ start: number; end: number } | null>(null)
+  const [detachedViewerOpen, setDetachedViewerOpen] = useState(false)
+  const detachedViewerOpenRef = useRef(false)
+  detachedViewerOpenRef.current = detachedViewerOpen
   const [treeCache, setTreeCache] = useState<Record<string, FsTreeEntry[]>>({})
+  const [fsDrives, setFsDrives] = useState<string[]>([])
+  const [fsShortcuts, setFsShortcuts] = useState<Array<{ label: string; path: string }>>([])
   const [viewerW, setViewerW] = useState(() => {
     const v = Number(localStorage.getItem('pl.viewer.w'))
     return Number.isFinite(v) && v >= 320 ? v : 500
@@ -181,6 +187,8 @@ export default function App() {
       if (e.type === 'fs-tree') {
         if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
         const dir = String(e.dir ?? '')
+        if (Array.isArray(e.drives)) setFsDrives(e.drives as string[])
+        if (Array.isArray(e.shortcuts)) setFsShortcuts(e.shortcuts as Array<{ label: string; path: string }>)
         if (dir && Array.isArray(e.entries)) {
           setTreeCache((prev) => ({ ...prev, [dir]: e.entries as FsTreeEntry[] }))
         }
@@ -191,6 +199,18 @@ export default function App() {
         setViewerLoading(false)
         setViewerSaving(false)
         setViewerSaveError('')
+        const rawDiff = e.diff as Record<string, unknown> | undefined
+        const diff =
+          rawDiff && typeof rawDiff === 'object' && typeof rawDiff.text === 'string'
+            ? {
+                label: typeof rawDiff.label === 'string' ? rawDiff.label : '本轮改动',
+                text: rawDiff.text,
+                added: typeof rawDiff.added === 'number' ? rawDiff.added : 0,
+                removed: typeof rawDiff.removed === 'number' ? rawDiff.removed : 0,
+                truncated: Boolean(rawDiff.truncated),
+                note: typeof rawDiff.note === 'string' ? rawDiff.note : undefined,
+              }
+            : undefined
         setViewerFile({
           path: String(e.path ?? ''),
           relPath: String(e.relPath ?? e.path ?? ''),
@@ -201,6 +221,7 @@ export default function App() {
           content: typeof e.content === 'string' ? e.content : '',
           binary: Boolean(e.binary),
           error: typeof e.error === 'string' && e.error ? e.error : undefined,
+          diff,
         })
         return
       }
@@ -357,6 +378,18 @@ export default function App() {
         setFileUrls((prev) => ({ ...prev, [m.path as string]: `data:${String(m.mime)};base64,${String(m.data)}` }))
       } else if (m.t === 'open-file' && typeof m.path === 'string' && m.path.trim()) {
         openViewerFile(m.path.trim())
+      } else if (m.t === 'detached-viewer-state') {
+        setDetachedViewerOpen(Boolean(m.open))
+      } else if (m.t === 'detached-viewer-dock') {
+        setDetachedViewerOpen(false)
+        const dockPath = typeof m.path === 'string' ? m.path.trim() : ''
+        if (dockPath) {
+          setViewerOpen(true)
+          setViewerLoading(true)
+          void sendCmd({ cmd: 'fs-read', path: dockPath, requestId: ++reqRef.current })
+        } else {
+          setViewerOpen(true)
+        }
       }
     })
     void sendCmd({ cmd: 'list-sessions' })
@@ -1037,13 +1070,30 @@ export default function App() {
   }, [])
 
   const openViewerFile = useCallback((path: string, line?: number, endLine?: number) => {
-    setViewerOpen(true)
+    const hl = line && line > 0 ? { start: line, end: Math.max(line, endLine ?? line) } : null
+    if (detachedViewerOpenRef.current) {
+      openDetachedViewer({ cwd: state.cwd, file: null, highlight: hl })
+    } else {
+      setViewerOpen(true)
+    }
     setViewerLoading(true)
     setViewerSaving(false)
     setViewerSaveError('')
-    setViewerHighlight(line && line > 0 ? { start: line, end: Math.max(line, endLine ?? line) } : null)
+    setViewerHighlight(hl)
     void sendCmd({ cmd: 'fs-read', path, requestId: ++reqRef.current })
-  }, [])
+  }, [state.cwd])
+
+  const detachViewer = useCallback(() => {
+    const ok = openDetachedViewer({
+      cwd: state.cwd,
+      file: viewerFile,
+      highlight: viewerHighlight,
+    })
+    if (ok) {
+      setDetachedViewerOpen(true)
+      setViewerOpen(false)
+    }
+  }, [state.cwd, viewerFile, viewerHighlight])
 
   const saveViewerFile = useCallback((path: string, content: string) => {
     setViewerSaving(true)
@@ -1105,8 +1155,6 @@ export default function App() {
         hasUpdate={state.update.status === 'available' || state.update.status === 'ready'}
         updateVersion={state.update.latest?.version}
         updateBusy={state.update.status === 'checking' || state.update.status === 'downloading'}
-        onSettings={openSettings}
-        onGeneral={() => setGeneralOpen(true)}
         onUpdate={() => setUpdateOpen(true)}
         onSkills={onOpenSkills}
         onMemory={() => setMemoryOpen(true)}
@@ -1167,6 +1215,8 @@ export default function App() {
           onUngroup={onUngroup}
           onMoveToGroup={onMoveToGroup}
           onDelete={onDeleteDialog}
+          onSettings={openSettings}
+          onGeneral={() => setGeneralOpen(true)}
           busy={state.running}
           width={sideW}
         />
@@ -1347,10 +1397,13 @@ export default function App() {
                 savedAt={viewerSavedAt}
                 highlightRange={viewerHighlight}
                 treeCache={treeCache}
+                drives={fsDrives}
+                shortcuts={fsShortcuts}
                 onRequestDir={requestFsDir}
                 onOpenFile={(p) => openViewerFile(p)}
                 onSaveFile={saveViewerFile}
-                onPickFolder={openFolderPicker}
+                onSetCwd={(dir) => void sendCmd({ cmd: 'cwd', dir })}
+                onDetach={hasWebView() ? detachViewer : undefined}
                 onRefresh={() => {
                   if (viewerFile?.path) openViewerFile(viewerFile.path, viewerHighlight?.start, viewerHighlight?.end)
                 }}

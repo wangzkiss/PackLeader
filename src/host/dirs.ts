@@ -24,7 +24,7 @@ async function existsAsync(p: string): Promise<boolean> {
   }
 }
 
-async function getDrivesAndShortcuts(): Promise<{
+export async function getDrivesAndShortcuts(): Promise<{
   drives: string[]
   shortcuts: Array<{ label: string; path: string }>
 }> {

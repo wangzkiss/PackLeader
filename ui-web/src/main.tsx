@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
+import { DetachedViewerApp } from './components/DetachedViewerApp'
 import { reportUiLog } from './bridge'
 import { initFonts } from './font'
 import { initUiTelemetry } from './telemetry'
@@ -79,11 +80,13 @@ class UiErrorBoundary extends Component<{ children: ReactNode }, BoundaryState> 
   }
 }
 
+const isViewerMode = new URLSearchParams(window.location.search).get('mode') === 'viewer'
+
 initAppearance()
 initFonts()
 initUiTelemetry()
 createRoot(document.getElementById('root')!).render(
   <UiErrorBoundary>
-    <App />
+    {isViewerMode ? <DetachedViewerApp /> : <App />}
   </UiErrorBoundary>,
 )

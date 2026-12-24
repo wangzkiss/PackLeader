@@ -14,7 +14,7 @@
  */
 
 import { createInterface } from 'node:readline'
-import { join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { ApprovalBroker } from './core/approval.ts'
@@ -2230,7 +2230,73 @@ async function main(): Promise<void> {
         break
       }
       case 'fs-read': {
-        await handleFsRead(cmd, opts.root, send)
+        const ckpts = session ? await checkpoints.list(session.id).catch(() => []) : []
+        const knownPaths: string[] = []
+        const extraDirs: string[] = []
+        const seenPath = new Set<string>()
+        const seenDir = new Set<string>()
+        const addKnown = (p: unknown) => {
+          if (typeof p !== 'string') return
+          const s = p.trim().replace(/^["'`]|["'`]$/g, '')
+          if (!s || !isAbsolute(s)) return
+          const norm = resolve(s)
+          const key = process.platform === 'win32' ? norm.toLowerCase() : norm
+          if (!seenPath.has(key)) {
+            seenPath.add(key)
+            knownPaths.push(norm)
+          }
+          const d = dirname(norm)
+          const dKey = process.platform === 'win32' ? d.toLowerCase() : d
+          if (!seenDir.has(dKey)) {
+            seenDir.add(dKey)
+            extraDirs.push(d)
+          }
+        }
+        const addDir = (d: unknown) => {
+          if (typeof d !== 'string') return
+          const s = d.trim().replace(/^["'`]|["'`]$/g, '')
+          if (!s || !isAbsolute(s)) return
+          const norm = resolve(s)
+          const key = process.platform === 'win32' ? norm.toLowerCase() : norm
+          if (!seenDir.has(key)) {
+            seenDir.add(key)
+            extraDirs.push(norm)
+          }
+        }
+        // 1) 检查点里的被修改文件（最权威、按从新到旧）
+        for (let i = ckpts.length - 1; i >= 0; i--) {
+          const m = ckpts[i]!
+          addDir(m.cwd)
+          for (const f of m.files) addKnown(f.path)
+        }
+        // 2) 会话事件里出现过的所有跨目录文件/目录（tool/call、附件、文本中的绝对路径）
+        let latestTurn = 0
+        const evs = session?.events ?? []
+        const absPathRe = /[A-Za-z]:[\\/][^\s"'`<>|*?]+/g
+        for (let i = evs.length - 1; i >= 0; i--) {
+          const ev = evs[i]!
+          if (ev.kind === 'turn/start' && ev.turn > latestTurn) latestTurn = ev.turn
+          if (ev.kind === 'tool/call') {
+            const a = ev.call.args as Record<string, unknown> | undefined
+            if (a && typeof a === 'object') {
+              for (const k of ['path', 'file', 'filePath', 'target', 'from', 'to', 'src', 'dest']) addKnown(a[k])
+              for (const k of ['cwd', 'dir', 'directory', 'root']) addDir(a[k])
+              if (typeof a.command === 'string') {
+                for (const m of a.command.matchAll(absPathRe)) addKnown(m[0].replace(/[),.;:]+$/, ''))
+              }
+            }
+          } else if (ev.kind === 'user/message' && ev.files?.length) {
+            for (const f of ev.files) addKnown(f.path)
+          } else if (ev.kind === 'assistant/message' && ev.text) {
+            for (const m of ev.text.matchAll(absPathRe)) addKnown(m[0].replace(/[),.;:]+$/, ''))
+          }
+        }
+        await handleFsRead(cmd, opts.root, send, {
+          knownPaths,
+          extraDirs,
+          checkpoints: ckpts,
+          latestTurn: latestTurn || undefined,
+        })
         break
       }
       case 'fs-write': {

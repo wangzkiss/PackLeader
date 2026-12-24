@@ -240,3 +240,107 @@ test('novel: SQLite FTS5 中文 bi-gram 模糊检索、自动回落与 L5 历史
   assert.match(pack, /模糊召回/)
   assert.match(pack, /c0001/)
 })
+
+test('novel: 状态同步防 undefined、伏笔短 ID 与句边界截断、局部重复检测、审校门禁与事实台账', async () => {
+  const root = await makeSandbox()
+  const novelDir = join(root, 'novel')
+  await initNovel(novelDir, { title: '万宗账测试', genre: ['玄幻', '宗门经营'] })
+  await updateCharacter(novelDir, {
+    id: 'lu-zhao',
+    name: '陆昭',
+    aliases: ['小账房'],
+    importance: 'main',
+    content: '# 陆昭',
+    initialState: { status: '抄录生', items: ['旧算盘'] },
+  })
+  await updateCharacter(novelDir, {
+    id: 'he-shou-zhuo',
+    name: '何守拙',
+    importance: 'supporting',
+    content: '# 何守拙',
+    initialState: { status: '老账房', items: ['半部《量天册》'] },
+  })
+
+  // 1. 局部拼接重复句检测（含跨分割线）
+  const dupBody = [
+    '# 第 1 章 交接',
+    '',
+    '陆昭把书收进怀里，点了头。',
+    '',
+    '——',
+    '',
+    '陆昭把书塞进怀里，从后屋出来。',
+  ].join('\n')
+  const dupIssues = await checkChapterText(novelDir, 1, dupBody)
+  assert.ok(dupIssues.some((i) => i.rule === 'local-repeat'), '应检出跨分割线的拼接重复句')
+
+  await writeChapter(novelDir, {
+    chapter: 1,
+    title: '交接',
+    storyTime: '元熙二十七年 正月初四',
+    content: '正月初四，何守拙把半部《量天册》交给陆昭，叮嘱他莫查那笔三万块杂支。',
+  })
+
+  // 2. 审校门禁：存在 P0 高危问题时拦截提交
+  await recordQuality(novelDir, { chapter: 1, score: 26, highIssues: 1, summary: '存在 P0 数值冲突' })
+  const blocked = await commitChapter(novelDir, {
+    chapter: 1,
+    summary: '正月初四，陆昭接过半部《量天册》。',
+  })
+  assert.equal(blocked.committed, false)
+  assert.ok(blocked.issues.some((i) => i.rule === 'quality-gate' && i.level === 'error'))
+
+  // 修复后重新评分：无高危但未达标，放行并给 warn
+  await recordQuality(novelDir, { chapter: 1, score: 31, highIssues: 0, summary: '无高危但略闷' })
+
+  // 3. 状态同步容错（兼容非标 { id, change }、中文名映射、items 增删、禁止写入 undefined）+ 伏笔短 ID 与自然句截断
+  const res1 = await commitChapter(novelDir, {
+    chapter: 1,
+    summary:
+      '正月初四，陆昭拿账页问何守拙。老人按住纸说别查，讲三不可与二十年前中州旧案，认出九瓣宝纹是东荒万宝阁；取出半部《量天册》交给陆昭，并教他练成第一枚气机印，从此抄的账由他自己按印。',
+    characters: ['陆昭', 'undefined', ''],
+    stateChanges: [
+      { id: 'lu-zhao', change: '学会第一枚气机印' } as never,
+      { who: '小账房', field: 'items', add: ['半部《量天册》'] },
+      { who: '何守拙', field: 'items', remove: ['半部《量天册》'] },
+      { who: '', field: 'status', to: '不应写入' },
+    ],
+    newFacts: ['青阳脉去年岁收 831400 下品灵石', '九瓣宝纹为东荒万宝阁印记'],
+    threads: {
+      opened: ['九瓣宝纹印的真实来历'],
+      advanced: [],
+      closed: [],
+    },
+  })
+  assert.equal(res1.committed, true)
+  assert.ok(res1.issues.some((i) => i.rule === 'quality-gate' && i.level === 'warn'))
+
+  const state = JSON.parse(await readFile(join(novelDir, 'memory/state.json'), 'utf8'))
+  assert.equal('undefined' in state, false, 'state.json 不得出现 undefined 键')
+  assert.equal('' in state, false, 'state.json 不得出现空键')
+  assert.ok(state['lu-zhao'].items.includes('半部《量天册》'))
+  assert.ok(!state['he-shou-zhuo'].items.includes('半部《量天册》'))
+  assert.ok(state['lu-zhao'].notes?.some((n: string) => n.includes('学会第一枚气机印')))
+
+  const threads = JSON.parse(await readFile(join(novelDir, 'memory/threads.json'), 'utf8'))
+  assert.equal(threads.length, 1)
+  assert.equal(threads[0].id, 'T001', '长中文伏笔应自动分配短 ID')
+  assert.equal(threads[0].title, '九瓣宝纹印的真实来历')
+  assert.match(threads[0].notes[0], /[。；，！？]…$/, '超长摘要备注应在标点边界截断而非半词截断')
+
+  // 4. 第 2 章 context_pack 应注入 L2 近期已确立事实与数值台账，且支持按 title 关闭伏笔
+  const pack2 = await buildContextPack(novelDir, { chapter: 2 })
+  assert.match(pack2, /近期已确立事实与数值台账/)
+  assert.match(pack2, /831400 下品灵石/)
+
+  await writeChapter(novelDir, { chapter: 2, title: '水落石出', content: '陆昭查明了九瓣宝纹印的来历。' })
+  const res2 = await commitChapter(novelDir, {
+    chapter: 2,
+    summary: '陆昭查明宝纹来历',
+    threads: { opened: [], advanced: [], closed: ['九瓣宝纹印的真实来历'] },
+  })
+  assert.equal(res2.committed, true)
+  const threadsAfter = JSON.parse(await readFile(join(novelDir, 'memory/threads.json'), 'utf8'))
+  assert.equal(threadsAfter[0].status, 'closed')
+  assert.equal(threadsAfter[0].closedAt, 'c0002')
+})

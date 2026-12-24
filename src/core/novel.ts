@@ -835,16 +835,60 @@ export async function checkChapterText(
     }
   }
 
-  // 伏笔关闭合法性检查
+  // 伏笔关闭合法性检查（兼容按 id 或 title 匹配）
   if (opts.closeThreads?.length) {
     const threads = await readJsonSafe<NovelThread[]>(join(novelDir, 'memory/threads.json'), [])
-    const map = new Map(threads.map((t) => [t.id, t]))
+    const byId = new Map(threads.map((t) => [t.id, t]))
+    const byTitle = new Map(threads.map((t) => [t.title, t]))
     for (const tid of opts.closeThreads) {
-      const hit = map.get(tid)
+      const hit = byId.get(tid) ?? byTitle.get(tid)
       if (!hit) {
         issues.push({ level: 'error', rule: 'thread-missing', chapter: cid, message: `试图关闭不存在的伏笔：${tid}` })
       } else if (hit.status === 'closed') {
-        issues.push({ level: 'error', rule: 'thread-closed', chapter: cid, message: `伏笔 ${tid} 已在 ${hit.closedAt || '此前'} 关闭，不能重复关闭` })
+        issues.push({ level: 'error', rule: 'thread-closed', chapter: cid, message: `伏笔 ${hit.id}（${hit.title}）已在 ${hit.closedAt || '此前'} 关闭，不能重复关闭` })
+      }
+    }
+  }
+
+  // 局部改稿拼接重复句检测（相邻段落或跨分割线出现高度相似的首/末分句）
+  {
+    const nonSepParas = body
+      .replace(/^\s*#\s+[^\r\n]+\r?\n?/, '')
+      .split(/\r?\n\s*\r?\n/)
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0 && !/^[-—─*=~·\s]{2,}$/.test(p))
+    const toBigrams = (s: string) => {
+      const clean = s.replace(/[\s，,。！？、；：“”‘’「」『』（）()—\-…]/g, '')
+      const set = new Set<string>()
+      for (let i = 0; i + 1 < clean.length; i++) set.add(clean.slice(i, i + 2))
+      return { clean, set }
+    }
+    const isSimilarClause = (a: string, b: string): boolean => {
+      if (/[「」“”]/.test(a) && /[「」“”]/.test(b)) return false
+      const ba = toBigrams(a)
+      const bb = toBigrams(b)
+      if (ba.clean.length < 6 || bb.clean.length < 6 || ba.set.size < 4 || bb.set.size < 4) return false
+      let inter = 0
+      for (const g of ba.set) if (bb.set.has(g)) inter++
+      return inter / Math.min(ba.set.size, bb.set.size) >= 0.65
+    }
+    let foundRepeat = false
+    for (let i = 0; i + 1 < nonSepParas.length && !foundRepeat; i++) {
+      const aClauses = nonSepParas[i]!.split(/[，,。！？；\r\n]/).map((s) => s.trim()).filter(Boolean)
+      const bHead = (nonSepParas[i + 1]!.split(/[，,。！？；\r\n]/).map((s) => s.trim()).filter(Boolean))[0] ?? ''
+      if (!aClauses.length || !bHead) continue
+      const candidates = [aClauses[0]!, aClauses[aClauses.length - 1]!]
+      for (const ac of candidates) {
+        if (isSimilarClause(ac, bHead)) {
+          issues.push({
+            level: 'warn',
+            rule: 'local-repeat',
+            chapter: cid,
+            message: `相邻段落存在疑似改稿拼接重复句：「${ac.slice(0, 22)}」与「${bHead.slice(0, 22)}」，请通顺合并`,
+          })
+          foundRepeat = true
+          break
+        }
       }
     }
   }
@@ -1097,6 +1141,47 @@ export async function writeChapter(
   return { path, id, words, issues }
 }
 
+/** 自然句边界截断，避免断在半词/半句上 */
+function truncateAtSentenceBoundary(text: string, maxLen = 80): string {
+  const clean = text.replace(/\s+/g, ' ').trim()
+  if (clean.length <= maxLen) return clean
+  const slice = clean.slice(0, maxLen)
+  const lastPunc = Math.max(
+    slice.lastIndexOf('。'),
+    slice.lastIndexOf('；'),
+    slice.lastIndexOf('！'),
+    slice.lastIndexOf('？'),
+    slice.lastIndexOf('，'),
+  )
+  if (lastPunc >= Math.floor(maxLen * 0.45)) {
+    return `${slice.slice(0, lastPunc + 1)}…`
+  }
+  return `${slice}…`
+}
+
+/** 为伏笔生成规范短 ID（T001, T002...） */
+function nextThreadId(existing: NovelThread[]): string {
+  let maxNum = 0
+  for (const t of existing) {
+    const m = t.id.match(/^T(\d+)$/i)
+    if (m) maxNum = Math.max(maxNum, Number(m[1]))
+  }
+  return `T${String(maxNum + 1).padStart(3, '0')}`
+}
+
+/** 规范化角色标识：拒绝空值/undefined/null，并优先映射到 characters/_index.json 中的标准 id */
+function normalizeCharKey(raw: unknown, charIdx: CharacterIndexEntry[]): string | null {
+  if (typeof raw !== 'string') return null
+  const t = raw.trim()
+  if (!t || t === 'undefined' || t === 'null') return null
+  const low = t.toLowerCase()
+  for (const c of charIdx) {
+    if (c.id.toLowerCase() === low || c.name.toLowerCase() === low) return c.id
+    if (c.aliases?.some((a) => a.toLowerCase() === low)) return c.id
+  }
+  return t
+}
+
 export async function commitChapter(
   novelDir: string,
   opts: {
@@ -1124,11 +1209,61 @@ export async function commitChapter(
   const words = countWords(body)
   const closeList = opts.threads?.closed ?? []
 
+  // 规范化 stateChanges（兼容模型偶发传入 { id, change } 等非标结构）
+  const charIdx = await readJsonSafe<CharacterIndexEntry[]>(join(novelDir, 'characters/_index.json'), [])
+  const normalizedStateChanges: StateChange[] = []
+  for (const rawSc of opts.stateChanges ?? []) {
+    if (!rawSc || typeof rawSc !== 'object') continue
+    const rec = rawSc as unknown as Record<string, unknown>
+    const who = normalizeCharKey(rec.who ?? rec.id ?? rec.character, charIdx)
+    if (!who) continue
+    const field = typeof rec.field === 'string' && rec.field.trim() ? rec.field.trim() : typeof rec.change === 'string' && rec.change.trim() ? 'notes' : ''
+    const to = typeof rec.to === 'string' ? rec.to.trim() : typeof rec.change === 'string' ? rec.change.trim() : undefined
+    const from = typeof rec.from === 'string' ? rec.from.trim() : undefined
+    const target = typeof rec.target === 'string' ? rec.target.trim() : undefined
+    const add = Array.isArray(rec.add) ? rec.add.map((x) => String(x ?? '').trim()).filter(Boolean) : undefined
+    const remove = Array.isArray(rec.remove) ? rec.remove.map((x) => String(x ?? '').trim()).filter(Boolean) : undefined
+    if (!field && !to && !add?.length && !remove?.length) continue
+    normalizedStateChanges.push({
+      who,
+      field: field || 'notes',
+      ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
+      ...(add?.length ? { add } : {}),
+      ...(remove?.length ? { remove } : {}),
+      ...(target ? { target } : {}),
+    })
+  }
+
+  const normalizedCharacters = [...new Set((opts.characters ?? []).map((c) => normalizeCharKey(c, charIdx)).filter((x): x is string => Boolean(x)))]
+
   const issues = await checkChapterText(novelDir, opts.chapter, body, {
-    stateChanges: opts.stateChanges,
+    stateChanges: normalizedStateChanges,
     storyTime: opts.storyTime || fm.storyTime,
     closeThreads: closeList,
   })
+
+  // 审校质量门禁：若本章已有 quality.json 记录，高危问题直接拦截，未达标给出预警
+  const qRecords = await readJsonSafe<QualityRecord[]>(join(novelDir, 'memory/quality.json'), [])
+  const qHit = qRecords.find((r) => r.chapter === id)
+  if (qHit) {
+    if (qHit.highIssues > 0) {
+      issues.push({
+        level: 'error',
+        rule: 'quality-gate',
+        chapter: id,
+        message: `本章审校存在 ${qHit.highIssues} 项 P0 高危问题（${qHit.score}/${qHit.maxScore}），请修复并重新审校后再提交（或传 force=true）`,
+      })
+    } else if (!qHit.passed) {
+      issues.push({
+        level: 'warn',
+        rule: 'quality-gate',
+        chapter: id,
+        message: `本章审校评分未达标（${qHit.score}/${qHit.maxScore}，需 ≥${Math.round(qHit.maxScore * 0.8)}），建议局部润色后再提交`,
+      })
+    }
+  }
+
   const errors = issues.filter((i) => i.level === 'error')
   if (errors.length && !opts.force) {
     return { id, words, issues, committed: false }
@@ -1153,8 +1288,8 @@ export async function commitChapter(
     title: updatedFm.title,
     summary: opts.summary.trim(),
     events: opts.events ?? [],
-    characters: opts.characters ?? [],
-    stateChanges: opts.stateChanges ?? [],
+    characters: normalizedCharacters,
+    stateChanges: normalizedStateChanges,
     newFacts: opts.newFacts ?? [],
     threads: {
       opened: opts.threads?.opened ?? [],
@@ -1167,9 +1302,12 @@ export async function commitChapter(
   }
   await writeJson(join(novelDir, 'memory/summaries', `${id}.json`), summaryObj)
 
-  // 3. 更新人物动态状态 state.json
+  // 3. 更新人物动态状态 state.json（自动清理 undefined/null/空键）
   const statePath = join(novelDir, 'memory/state.json')
   const stateMap = await readJsonSafe<Record<string, CharacterLiveState>>(statePath, {})
+  delete stateMap['undefined']
+  delete stateMap['null']
+  delete stateMap['']
   for (const cid of summaryObj.characters) {
     const cur = stateMap[cid] ?? {}
     cur.lastChapter = id
@@ -1193,6 +1331,8 @@ export async function commitChapter(
       cur.items = [...set]
     } else if (sc.field === 'relations' && sc.target && sc.to) {
       cur.relations = { ...(cur.relations ?? {}), [sc.target]: sc.to }
+    } else if (sc.field === 'notes' && sc.to) {
+      cur.notes = [...(cur.notes ?? []), `${id}: ${sc.to}`]
     } else if (sc.to) {
       cur.notes = [...(cur.notes ?? []), `${id}: ${sc.field}=${sc.to}`]
     }
@@ -1200,36 +1340,44 @@ export async function commitChapter(
   }
   await writeJson(statePath, stateMap)
 
-  // 4. 更新伏笔台账 threads.json
+  // 4. 更新伏笔台账 threads.json（自动生成规范短 ID、按标题去重、自然句边界截断）
   const threadsPath = join(novelDir, 'memory/threads.json')
   const threads = await readJsonSafe<NovelThread[]>(threadsPath, [])
-  const tMap = new Map(threads.map((t) => [t.id, t]))
+  const tById = new Map(threads.map((t) => [t.id, t]))
+  const tByTitle = new Map(threads.map((t) => [t.title, t]))
+  const shortNote = truncateAtSentenceBoundary(summaryObj.summary, 80)
   for (const op of summaryObj.threads.opened) {
-    const item = typeof op === 'string' ? { id: op, title: op } : op
-    if (!item.id) continue
-    if (!tMap.has(item.id)) {
+    const rawItem = typeof op === 'string' ? { id: '', title: op.trim() } : op
+    const rawTitle = (rawItem.title || rawItem.id || '').trim()
+    if (!rawTitle) continue
+    const explicitId = rawItem.id?.trim() ?? ''
+    const isCleanId = SAFE_ID_RE.test(explicitId) && explicitId.length <= 24
+    const existing = (explicitId ? tById.get(explicitId) : undefined) ?? tByTitle.get(rawTitle)
+    if (!existing) {
+      const tid = isCleanId ? explicitId : nextThreadId(threads)
       const nt: NovelThread = {
-        id: item.id,
-        title: item.title || item.id,
-        kind: item.kind ?? 'foreshadow',
+        id: tid,
+        title: rawTitle,
+        kind: rawItem.kind ?? 'foreshadow',
         openedAt: id,
-        ...(item.plannedCloseAt ? { plannedCloseAt: item.plannedCloseAt } : {}),
+        ...(rawItem.plannedCloseAt ? { plannedCloseAt: rawItem.plannedCloseAt } : {}),
         status: 'open',
-        notes: [`${id}: ${summaryObj.summary.slice(0, 60)}`],
+        notes: [`${id}: ${shortNote}`],
       }
       threads.push(nt)
-      tMap.set(nt.id, nt)
+      tById.set(nt.id, nt)
+      tByTitle.set(nt.title, nt)
     }
   }
   for (const adv of summaryObj.threads.advanced) {
-    const t = tMap.get(adv)
+    const t = tById.get(adv) ?? tByTitle.get(adv)
     if (t && t.status !== 'closed') {
       t.status = 'advanced'
       t.notes.push(`${id}: 推进（${summaryObj.title}）`)
     }
   }
   for (const cl of closeList) {
-    const t = tMap.get(cl)
+    const t = tById.get(cl) ?? tByTitle.get(cl)
     if (t) {
       t.status = 'closed'
       t.closedAt = id
@@ -1406,13 +1554,21 @@ export async function buildContextPack(
     addLayer('L4', '【L4】未收伏笔台账', tLines, Math.round(budget * 0.1))
   }
 
-  // L2 近期层：前 2~5 章摘要 + 上一章尾部 1500 字
+  // L2 近期层：前 2~5 章摘要 + 近期已确立事实/数值台账 + 上一章尾部 1500 字
   const recentParts: string[] = []
+  const recentFacts: string[] = []
   for (let p = Math.max(1, opts.chapter - 5); p < opts.chapter; p++) {
     const s = await readJsonSafe<ChapterSummary | null>(join(novelDir, 'memory/summaries', `${formatChapterId(p)}.json`), null)
     if (s) {
-      recentParts.push(`- ${s.id}《${s.title}》：${s.summary}${s.hook ? `（章末钩子：${s.hook}）` : ''}`)
+      recentParts.push(`- ${s.id}《${s.title}》${s.storyTime ? `（${s.storyTime}）` : ''}：${s.summary}${s.hook ? `（章末钩子：${s.hook}）` : ''}`)
+      for (const f of s.newFacts ?? []) {
+        const cleanFact = f.trim()
+        if (cleanFact) recentFacts.push(`- [${s.id}] ${cleanFact}`)
+      }
     }
+  }
+  if (recentFacts.length) {
+    recentParts.push(`\n### 近期已确立事实与数值台账（写新章务必保持口径一致）\n${recentFacts.slice(-18).join('\n')}`)
   }
   if (opts.chapter > 1) {
     const prevFile = await findChapterFile(novelDir, opts.chapter - 1, meta.currentVolume)
@@ -1424,7 +1580,7 @@ export async function buildContextPack(
     }
   }
   if (recentParts.length) {
-    addLayer('L2', '【L2】近期剧情与上章结尾', recentParts.join('\n'), Math.round(budget * 0.22))
+    addLayer('L2', '【L2】近期剧情与上章结尾', recentParts.join('\n'), Math.round(budget * 0.24))
   }
 
   // L5 实体与历史情节检索层（利用余量：实体倒排 + SQLite FTS5 模糊召回）
@@ -1460,7 +1616,8 @@ export async function buildContextPack(
   addLayer(
     'L1-章纲',
     `【L1】本章章纲（${cid}）`,
-    chPlan || `（尚未编写 ${cid}.plan.md，建议先规划章纲或与作者确认本章目标与钩子）`,
+    chPlan ||
+      `（尚未编写 ${cid}.plan.md，建议先规划章纲：明确每个场景的目标字数预算、本集爽点/阶段收益与章末钩子）`,
     Math.round(budget * 0.14),
     true,
   )

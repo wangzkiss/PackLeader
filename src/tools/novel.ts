@@ -307,9 +307,36 @@ export function createNovelTools(opts: {
         summary: { type: 'string', description: 'chapter_commit 的 120 字以内剧情摘要' },
         events: { type: 'array', items: { type: 'string' }, description: 'chapter_commit 的关键事件列表' },
         characters: { type: 'array', items: { type: 'string' }, description: 'chapter_commit 的出场人物 id 列表' },
-        state_changes: { type: 'array', items: { type: 'object' }, description: 'chapter_commit 的人物状态变化列表' },
-        new_facts: { type: 'array', items: { type: 'string' }, description: 'chapter_commit 的新设定事实' },
-        threads: { type: 'object', description: 'chapter_commit 的伏笔变化 { opened, advanced, closed }' },
+        state_changes: {
+          type: 'array',
+          description: 'chapter_commit 的人物状态变化列表（必须使用 who + field 结构，支持道具增删、境界/位置/关系更新）',
+          items: {
+            type: 'object',
+            properties: {
+              who: { type: 'string', description: '角色 id 或标准名（必填，如 lu-zhao）' },
+              field: {
+                type: 'string',
+                description: '变更字段：status / realm / publicRealm / location / items / relations / notes',
+              },
+              from: { type: 'string', description: '变更前的值（可选）' },
+              to: { type: 'string', description: '变更后的值（status/realm/publicRealm/location/relations/notes 使用）' },
+              add: { type: 'array', items: { type: 'string' }, description: 'field=items 时新增道具列表' },
+              remove: { type: 'array', items: { type: 'string' }, description: 'field=items 时失去/移交道具列表' },
+              target: { type: 'string', description: 'field=relations 时的关系对象 id 或名字' },
+            },
+            required: ['who', 'field'],
+          },
+        },
+        new_facts: { type: 'array', items: { type: 'string' }, description: 'chapter_commit 的新设定事实/关键数值/时间节点（会自动注入后续章节上下文台账）' },
+        threads: {
+          type: 'object',
+          description: 'chapter_commit 的伏笔变化 { opened, advanced, closed }；opened 推荐传 { id:"T001", title:"...", kind:"foreshadow", plannedCloseAt:"v01" } 或简洁标题（自动分配短 ID）',
+          properties: {
+            opened: { type: 'array', description: '本章新埋伏笔（对象或字符串）' },
+            advanced: { type: 'array', items: { type: 'string' }, description: '本章推进的已有伏笔 id 或标题' },
+            closed: { type: 'array', items: { type: 'string' }, description: '本章收回的已有伏笔 id 或标题' },
+          },
+        },
         hook: { type: 'string', description: 'chapter_commit 的章末钩子' },
         force: { type: 'boolean', description: 'chapter_commit 强制忽略非致命校验错误' },
         score: { type: 'number', description: 'quality_record 的审校总分（默认满分 40）' },
@@ -521,9 +548,9 @@ export function createNovelTools(opts: {
             storyTime: optString(args, 'story_time'),
             status: statusRaw === 'reviewed' ? 'reviewed' : 'draft',
           })
-          const mustFix = res.issues.some((it) => it.level === 'error' || it.level === 'warn' || it.rule === 'ai-cliche')
+          const mustFix = res.issues.some((it) => it.level === 'error' || it.level === 'warn' || it.rule === 'ai-cliche' || it.rule === 'local-repeat')
           const fixHint = mustFix
-            ? '\n[提交前必做] 检测到上述规则或节奏问题（含 ai-cliche 连续纯旁白），请先针对对应起始段落局部改写并重新调用 chapter_write 验证消除后再 chapter_commit。'
+            ? '\n[提交前必做] 检测到上述规则、拼接重复或节奏问题（含 ai-cliche / local-repeat），请先针对对应段落局部改写并通读前后衔接，重新调用 chapter_write 验证消除后再 chapter_commit。'
             : ''
           return {
             content: `已写入章节草稿 ${res.id}《${title}》（${res.words} 字）→ ${res.path}\n${formatIssues(res.issues)}${fixHint}`,

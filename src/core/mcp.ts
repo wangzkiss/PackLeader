@@ -1133,6 +1133,117 @@ export class McpManager {
         })
       }
     }
+    const connectedServers = [...this.entries.values()].filter(
+      (e) => e.cfg.enabled !== false && e.status === 'connected',
+    )
+    if (connectedServers.length > 0) {
+      out.push(
+        {
+          name: 'mcp_list_resources',
+          description: '列出已连接 MCP 服务暴露的 Resources 资源目录（可选按 server 过滤）。',
+          parameters: {
+            type: 'object',
+            properties: {
+              server: { type: 'string', description: '可选：限定指定 MCP 服务名' },
+            },
+          },
+          permission: 'read',
+          tier: 'deferred',
+          category: 'mcp:protocol',
+          keywords: ['mcp', 'resource', 'resources', 'list'],
+          run: async (_ctx, args) => {
+            const server = typeof args.server === 'string' && args.server.trim() ? args.server.trim() : undefined
+            const list = await this.listResources(server)
+            if (!list.length) return { content: '当前已连接的 MCP 服务未暴露任何 Resource。' }
+            return {
+              content: list
+                .map((r) => `- [${r.server}] ${r.uri} (${r.name}${r.mimeType ? `, ${r.mimeType}` : ''})${r.description ? ` — ${r.description}` : ''}`)
+                .join('\n'),
+            }
+          },
+        },
+        {
+          name: 'mcp_read_resource',
+          description: '读取指定 MCP 服务的 Resource 正文内容。',
+          parameters: {
+            type: 'object',
+            properties: {
+              server: { type: 'string', description: 'MCP 服务名' },
+              uri: { type: 'string', description: 'Resource URI' },
+            },
+            required: ['server', 'uri'],
+          },
+          permission: 'read',
+          tier: 'deferred',
+          category: 'mcp:protocol',
+          keywords: ['mcp', 'resource', 'read'],
+          run: async (ctx, args) => {
+            const server = String(args.server ?? '').trim()
+            const uri = String(args.uri ?? '').trim()
+            if (!server || !uri) return { content: 'server 与 uri 不能为空', exitCode: 2 }
+            const text = await this.readResource(server, uri, ctx.signal)
+            return { content: text }
+          },
+        },
+        {
+          name: 'mcp_list_prompts',
+          description: '列出已连接 MCP 服务提供的 Prompt 模板清单（可选按 server 过滤）。',
+          parameters: {
+            type: 'object',
+            properties: {
+              server: { type: 'string', description: '可选：限定指定 MCP 服务名' },
+            },
+          },
+          permission: 'read',
+          tier: 'deferred',
+          category: 'mcp:protocol',
+          keywords: ['mcp', 'prompt', 'prompts', 'list'],
+          run: async (_ctx, args) => {
+            const server = typeof args.server === 'string' && args.server.trim() ? args.server.trim() : undefined
+            const list = await this.listPrompts(server)
+            if (!list.length) return { content: '当前已连接的 MCP 服务未暴露任何 Prompt 模板。' }
+            return {
+              content: list
+                .map((p) => {
+                  const argNames = p.arguments?.map((a) => (a.required ? `${a.name}*` : a.name)).join(', ')
+                  return `- [${p.server}] ${p.name}${argNames ? `(${argNames})` : ''}${p.description ? ` — ${p.description}` : ''}`
+                })
+                .join('\n'),
+            }
+          },
+        },
+        {
+          name: 'mcp_get_prompt',
+          description: '获取指定 MCP 服务的 Prompt 模板展开内容。',
+          parameters: {
+            type: 'object',
+            properties: {
+              server: { type: 'string', description: 'MCP 服务名' },
+              name: { type: 'string', description: 'Prompt 模板名称' },
+              arguments: { type: 'object', description: '可选：传给模板的键值参数' },
+            },
+            required: ['server', 'name'],
+          },
+          permission: 'read',
+          tier: 'deferred',
+          category: 'mcp:protocol',
+          keywords: ['mcp', 'prompt', 'get'],
+          run: async (ctx, args) => {
+            const server = String(args.server ?? '').trim()
+            const name = String(args.name ?? '').trim()
+            if (!server || !name) return { content: 'server 与 name 不能为空', exitCode: 2 }
+            const rawArgs =
+              args.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
+                ? Object.fromEntries(
+                    Object.entries(args.arguments as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')]),
+                  )
+                : undefined
+            const res = await this.getPrompt(server, name, rawArgs, ctx.signal)
+            return { content: typeof res === 'string' ? res : JSON.stringify(res, null, 2) }
+          },
+        },
+      )
+    }
     return out
   }
 

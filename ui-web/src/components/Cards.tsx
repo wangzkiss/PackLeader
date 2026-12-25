@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Approval, DiffPreview, Question } from '../types'
+import type { Approval, DiffPreview, PlanRecordPayload, Question } from '../types'
 
 /** 默认显示多少行 diff：够看清改了什么，又不让卡片把发送框顶走 */
 const DIFF_HEAD_LINES = 18
@@ -53,13 +53,30 @@ function DiffBlock({ d }: { d: DiffPreview }) {
   )
 }
 
+function suggestRuleExpr(a: Approval): string {
+  const detail = (a.detail ?? '').trim()
+  if (a.tool === 'shell' && detail) {
+    const firstLine = detail.split(/\r?\n/)[0]?.trim() ?? ''
+    const parts = firstLine.split(/\s+/).filter(Boolean)
+    if (parts.length >= 2) return `shell(${parts[0]} ${parts[1]}*)`
+    if (parts.length === 1) return `shell(${parts[0]}*)`
+  }
+  if (a.diff?.path) {
+    return `${a.tool}(${a.diff.path})`
+  }
+  return `${a.tool}(*)`
+}
+
 export function ApprovalCard({
   a,
   onDecide,
+  onAllowRule,
 }: {
   a: Approval
   onDecide: (decision: 'allowed-once' | 'allowed-session' | 'denied') => void
+  onAllowRule?: (expr: string) => void
 }) {
+  const ruleExpr = suggestRuleExpr(a)
   return (
     <div className="ask-card approval">
       <div className="ask-head">
@@ -75,8 +92,68 @@ export function ApprovalCard({
         <button type="button" className="session" onClick={() => onDecide('allowed-session')}>
           本会话允许
         </button>
+        {onAllowRule && (
+          <button
+            type="button"
+            className="session"
+            title={`将 ${ruleExpr} 永久加入当前项目 .packleader/permissions.json 白名单`}
+            onClick={() => onAllowRule(ruleExpr)}
+          >
+            记住同类规则
+          </button>
+        )}
         <button type="button" className="no" onClick={() => onDecide('denied')}>
           拒绝
+        </button>
+      </div>
+    </div>
+  )
+}
+
+export function PlanCard({
+  plan,
+  onApprove,
+  onDismiss,
+}: {
+  plan: PlanRecordPayload
+  onApprove: (targetMode: 'guarded' | 'full') => void
+  onDismiss: () => void
+}) {
+  return (
+    <div className="ask-card approval">
+      <div className="ask-head">
+        <span className="ask-badge">审阅计划</span>
+        <code className="ask-tool">{plan.title}</code>
+        <span className="ask-sub">{plan.steps.length} 步 · {plan.files.length} 文件</span>
+      </div>
+      {plan.goal && <div className="ask-reason">{plan.goal}</div>}
+      <div className="ap-diff">
+        {plan.files.length > 0 && (
+          <div className="ap-diff-head">
+            <span className="ap-diff-tag">涉及文件</span>
+            <code className="ap-diff-path">{plan.files.join(', ')}</code>
+          </div>
+        )}
+        <div className="ap-diff-body">
+          {plan.steps.map((step, i) => (
+            <div key={`${i}-${step.slice(0, 12)}`} className="ap-diff-line ctx">
+              {i + 1}. {step}
+            </div>
+          ))}
+          {plan.verification && (
+            <div className="ap-diff-line plus">验证：{plan.verification}</div>
+          )}
+        </div>
+      </div>
+      <div className="ask-actions">
+        <button type="button" className="ok" onClick={() => onApprove('guarded')}>
+          批准并执行（工作区内修改）
+        </button>
+        <button type="button" className="session" onClick={() => onApprove('full')}>
+          批准并全自动执行
+        </button>
+        <button type="button" className="no" onClick={onDismiss}>
+          暂不执行
         </button>
       </div>
     </div>

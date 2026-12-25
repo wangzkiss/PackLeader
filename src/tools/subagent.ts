@@ -12,6 +12,7 @@ import {
   type SubagentManager,
   type SubagentPresetName,
 } from '../core/subagent-manager.ts'
+import { createIsolatedWorktree, finalizeWorktree, removeWorktree, type IsolatedWorktree } from '../core/worktree.ts'
 
 export interface SubagentRequest {
   prompt: string
@@ -33,6 +34,8 @@ export interface SubagentRequest {
   cwd?: string
   /** 可选：是否在独立 Git Worktree 中运行 */
   worktree?: boolean
+  /** 可选：运行中补充指令队列（由 subagent_send 投递，桥接到子代理 Agent.insertQueue） */
+  insertQueue?: Array<{ text: string; at: number }>
 }
 
 export interface SubagentResult {
@@ -114,8 +117,13 @@ export function createSubagentTool(run: SubagentRunner, manager?: SubagentManage
       }
 
       const effectivePrompt = presetDef ? `${presetDef.systemHint}\n\n${prompt}` : prompt
+      const useWorktree = wantWorktree || Boolean(presetDef?.useWorktree)
       return depthStore.run(curDepth + 1, async () => {
+        let wt: IsolatedWorktree | null = null
         try {
+          if (useWorktree && ctx.root) {
+            wt = await createIsolatedWorktree(ctx.root, label)
+          }
           const r = await run({
             prompt: effectivePrompt,
             label,
@@ -125,12 +133,23 @@ export function createSubagentTool(run: SubagentRunner, manager?: SubagentManage
             model,
             preset,
             mode: presetDef?.mode,
-            worktree: wantWorktree,
+            cwd: wt ? wt.path : undefined,
+            worktree: useWorktree,
           })
+          let wtInfo = ''
+          if (wt) {
+            const branchName = wt.branch
+            const fin = await finalizeWorktree(wt, label)
+            wt = null
+            if (fin.branchKept) {
+              wtInfo = `\n隔离分支：${branchName}${fin.changedFiles.length ? `（改动文件：${fin.changedFiles.join(', ')}）` : '（已保存提交）'}`
+            }
+          }
           const head = `[subagent ${label}] ${r.ok ? '完成' : '失败'}${r.steps != null ? ` ${r.steps} 步` : ''}${r.ms != null ? ` ${(r.ms / 1000).toFixed(1)}s` : ''}`
           const body = (r.text || '').trim() || (r.error ? `[错误] ${r.error}` : '（子代理没有给出结论）')
-          return { content: `${head}\n\n${body}`, exitCode: r.ok ? 0 : 1 }
+          return { content: `${head}${wtInfo}\n\n${body}`, exitCode: r.ok ? 0 : 1 }
         } catch (e) {
+          if (wt) await removeWorktree(wt, { deleteBranch: true }).catch(() => undefined)
           return { content: `[subagent ${label}] 运行出错：${(e as Error).message}`, exitCode: 1 }
         }
       })

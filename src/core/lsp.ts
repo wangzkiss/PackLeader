@@ -322,6 +322,10 @@ export class LspClient {
     return typeof obj.value === 'string' ? obj.value : ''
   }
 
+  isRunning(): boolean {
+    return this.initialized && this.child !== null && this.child.exitCode === null
+  }
+
   async close(): Promise<void> {
     if (!this.child) return
     const child = this.child
@@ -398,6 +402,26 @@ export class LspManager {
       this.clients.set(spec.id, c)
     }
     return c
+  }
+
+  /** 仅在对应语言的 LSP 客户端已启动运行时，快速拉取 Error 级诊断（零冷启动开销，不拖慢普通编辑） */
+  async quickErrorDiagnostics(absFile: string, opts?: { waitMs?: number; autoStart?: boolean }): Promise<LspDiagnostic[]> {
+    const ext = extname(absFile).toLowerCase()
+    const spec = this.available.find((s) => Object.prototype.hasOwnProperty.call(s.languageIds, ext))
+    if (!spec) return []
+    let client = this.clients.get(spec.id)
+    if (!client) {
+      if (!opts?.autoStart) return []
+      client = this.clientForFile(absFile) ?? undefined
+    }
+    if (!client) return []
+    if (!opts?.autoStart && !client.isRunning()) return []
+    try {
+      const list = await client.getDiagnostics(absFile, opts?.waitMs ?? 500)
+      return list.filter((d) => d.severity === 'error')
+    } catch {
+      return []
+    }
   }
 
   async closeAll(): Promise<void> {

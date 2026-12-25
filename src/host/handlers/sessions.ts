@@ -4,6 +4,8 @@
 
 import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
+
+let uiLogChain: Promise<void> = Promise.resolve()
 import type { Audit } from '../../core/audit.ts'
 import type { Checkpoints, Manifest } from '../../core/checkpoint.ts'
 import type { Agent } from '../../core/loop.ts'
@@ -374,9 +376,12 @@ export async function handleSessionCommand(
           ...extra,
         },
       }
-      // 异步落盘，避免同步 FS 阻塞 host 事件循环
-      void mkdir(logsRoot, { recursive: true })
-        .then(() => appendFile(join(logsRoot, `ui-${ymd}.jsonl`), `${JSON.stringify(rec)}\n`, 'utf8'))
+      // 异步串行落盘，避免同步 FS 阻塞 host 事件循环，同时防止并发写乱序
+      const line = `${JSON.stringify(rec)}\n`
+      const logFile = join(logsRoot, `ui-${ymd}.jsonl`)
+      uiLogChain = uiLogChain
+        .then(() => mkdir(logsRoot, { recursive: true }))
+        .then(() => appendFile(logFile, line, 'utf8'))
         .catch(() => {})
       return true
     }

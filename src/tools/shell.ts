@@ -201,7 +201,14 @@ export interface ShellRunResult {
 
 export function runShell(
   command: string,
-  opts: { cwd: string; timeoutMs?: number; signal?: AbortSignal; maxBytes?: number; shell?: ShellSpec } = { cwd: process.cwd() },
+  opts: {
+    cwd: string
+    timeoutMs?: number
+    signal?: AbortSignal
+    maxBytes?: number
+    shell?: ShellSpec
+    env?: Record<string, string>
+  } = { cwd: process.cwd() },
 ): Promise<ShellRunResult> {
   const started = Date.now()
   const timeoutMs = opts.timeoutMs ?? 300_000
@@ -227,6 +234,7 @@ export function runShell(
         // 中文 Windows 上 Python 管道默认走 GBK，不设这两项会把中文输出变成乱码
         PYTHONIOENCODING: 'utf-8',
         PYTHONUTF8: '1',
+        ...(opts.env ?? {}),
       },
     })
 

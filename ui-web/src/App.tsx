@@ -35,7 +35,7 @@ import { IndexRail } from './components/IndexRail'
 import { TurnCard } from './components/TurnCard'
 import { LiveTurnCard } from './components/LiveTurnCard'
 import { Composer } from './components/Composer'
-import { ApprovalCard, QuestionCard } from './components/Cards'
+import { ApprovalCard, PlanCard, QuestionCard } from './components/Cards'
 import { SettingsPanel } from './components/SettingsPanel'
 import { SkillsPanel } from './components/SkillsPanel'
 import { UsagePanel } from './components/UsagePanel'
@@ -1363,6 +1363,23 @@ export default function App() {
                   void sendCmd({ cmd: 'approve', reqId: state.approval!.reqId, decision })
                   dispatch({ type: 'clear-approval' })
                 }}
+                onAllowRule={(expr) => {
+                  void sendCmd({ cmd: 'permission-rule-add', scope: 'allow', expr, persist: 'project' })
+                  void sendCmd({ cmd: 'approve', reqId: state.approval!.reqId, decision: 'allowed-session' })
+                  dispatch({ type: 'clear-approval' })
+                }}
+              />
+            )}
+            {state.pendingPlan && !state.approval && !state.question && (
+              <PlanCard
+                plan={state.pendingPlan}
+                onApprove={(targetMode) => {
+                  const title = state.pendingPlan!.title
+                  void sendCmd({ cmd: 'plan-approve', targetMode })
+                  dispatch({ type: 'clear-plan' })
+                  sendText(`已批准计划《${title}》，请按计划步骤开始执行。`)
+                }}
+                onDismiss={() => dispatch({ type: 'clear-plan' })}
               />
             )}
             {state.question && (
@@ -1401,6 +1418,10 @@ export default function App() {
               jobs={state.jobs}
               onKillJob={onKillJob}
               onClearJobs={onClearJobs}
+              subagents={state.subagents}
+              onCancelSubagent={(id) => void sendCmd({ cmd: 'subagent-cancel', id })}
+              onClearSubagents={(ids) => void sendCmd({ cmd: 'subagent-clear', ...(ids ? { ids } : {}) })}
+              customCommands={state.customCommands}
               draft={composerDraft}
               suggestion={followUpSuggestion}
               modalOpen={
@@ -1552,6 +1573,8 @@ export default function App() {
                 }}
                 onToggleWebPlugin={(item) => openWebPlugin(item, 'toggle')}
                 onDestroyWebPlugin={(id) => closeWebPlugin(id, true)}
+                governance={state.governance}
+                onSaveGovernance={(next) => void sendCmd({ cmd: 'governance-save', ...next })}
               />
             </div>
             <div className="settings-foot">

@@ -108,7 +108,7 @@ test('runner: wrapExternalTurnRunner 桥接首轮记忆、Shadow Git 快照与�
         if (turn === 1) {
           await writeFile(join(ctx.cwd, 'a.txt'), 'updated-in-turn-1\n', 'utf8')
         }
-        await ctx.session.append({ kind: 'assistant/message', text: 'done' })
+        await ctx.session.append({ kind: 'assistant/message', text: 'done', reasoning: '', toolCalls: [], ms: 10, finish: 'stop' })
         await ctx.session.append({ kind: 'turn/end', turn, reason: 'done' })
         return { text: 'done', steps: 1, toolCalls: 0, reason: 'done' }
       },
@@ -182,7 +182,7 @@ test('runner: 外部执行器本轮已运行命令工具时，自动探测 verif
           step: 1,
           call: { id: 'c1', name: 'run_command', args: { CommandLine: 'npm test' }, rawArguments: '{}' },
         })
-        await ctx.session.append({ kind: 'assistant/message', text: 'done' })
+        await ctx.session.append({ kind: 'assistant/message', text: 'done', reasoning: '', toolCalls: [], ms: 10, finish: 'stop' })
         await ctx.session.append({ kind: 'turn/end', turn, reason: 'done' })
         return { text: 'done', steps: 1, toolCalls: 1, reason: 'done' }
       },

@@ -167,7 +167,10 @@ const NOT_METHOD = new Set([
   'typeof', 'else', 'do', 'try', 'case', 'with', 'yield', 'super', 'this', 'delete',
 ])
 
-export function createFsTools(root: string): Tool[] {
+export function createFsTools(
+  root: string,
+  opts?: { postEditDiagnostics?: (absFile: string) => Promise<string | null> },
+): Tool[] {
   const abs = (p: string) => (p.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(p) ? resolve(p) : resolve(root, p))
 
   /**
@@ -338,7 +341,10 @@ export function createFsTools(root: string): Tool[] {
       await writeFile(file, body, 'utf8')
       dropReadCache(file)
       const n = content.split('\n').length
-      return { content: `已写入 ${rel(root, file)}（${Buffer.byteLength(body)} 字节，${n} 行）` }
+      const diag = opts?.postEditDiagnostics ? await opts.postEditDiagnostics(file).catch(() => null) : null
+      return {
+        content: `已写入 ${rel(root, file)}（${Buffer.byteLength(body)} 字节，${n} 行）${diag ? `\n\n[LSP 诊断错误]\n${diag}` : ''}`,
+      }
     },
     async previewOf(args) {
       try {
@@ -547,8 +553,9 @@ export function createFsTools(root: string): Tool[] {
       if (plan.next === text) throw new Error('new 与 old 内容相同，文件未发生任何变化，请检查替换内容')
       await writeFile(file, plan.next, 'utf8')
       dropReadCache(file)
+      const diag = opts?.postEditDiagnostics ? await opts.postEditDiagnostics(file).catch(() => null) : null
       return {
-        content: `已修改 ${rel(root, file)}（替换 ${plan.count} 处${plan.aligned ? '；行尾/换行差异已自动对齐' : ''}）`,
+        content: `已修改 ${rel(root, file)}（替换 ${plan.count} 处${plan.aligned ? '；行尾/换行差异已自动对齐' : ''}）${diag ? `\n\n[LSP 诊断错误]\n${diag}` : ''}`,
       }
     },
     async previewOf(args) {

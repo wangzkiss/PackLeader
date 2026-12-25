@@ -13,11 +13,15 @@ import { JobManager, type Job } from './jobs.ts'
 import { createJobTools } from './jobtools.ts'
 import { createWebTools } from './web.ts'
 import { createSubagentControlTools, createSubagentTool, type SubagentRunner } from './subagent.ts'
+import { createScheduleTools } from './schedule.ts'
 import type { SubagentManager } from '../core/subagent-manager.ts'
+import type { TaskScheduler } from '../core/scheduler.ts'
 import { createTodoTools } from './todo.ts'
 import { createPlanTools } from './plan.ts'
 import { createGitTools } from './git.ts'
 import { createLspTools } from './lsp.ts'
+import { LspManager } from '../core/lsp.ts'
+import { relative } from 'node:path'
 import { createAskTools } from './ask.ts'
 import { createSkillTools } from './skills.ts'
 import { createNovelTools } from './novel.ts'
@@ -61,9 +65,22 @@ export function createDefaultTools(opts: {
   subagent?: SubagentRunner
   /** 异步子代理管理器（可选：提供后支持 async=true 后台并发派发及控制面工具） */
   subagentManager?: SubagentManager
+  /** Cron 定时任务调度器（可选：提供后注册 schedule_* 管理工具） */
+  scheduler?: TaskScheduler
 }): ToolRegistry {
   const registry = new ToolRegistry()
-  for (const t of createFsTools(opts.root)) registry.register(t)
+  const lspManager = new LspManager(opts.root)
+  const postEditDiagnostics = lspManager.hasAnyServer()
+    ? async (absFile: string): Promise<string | null> => {
+        const errs = await lspManager.quickErrorDiagnostics(absFile)
+        if (!errs.length) return null
+        return errs
+          .slice(0, 10)
+          .map((d) => `[ERROR] ${relative(opts.root, d.file).replace(/\\/g, '/')}:${d.line}:${d.col} ${d.message}`)
+          .join('\n')
+      }
+    : undefined
+  for (const t of createFsTools(opts.root, { postEditDiagnostics })) registry.register(t)
   const jobManager = opts.jobs ?? (opts.dataDir ? new JobManager(opts.dataDir) : undefined)
   for (const t of createShellTools({ cwd: opts.root, timeoutMs: opts.shellTimeoutMs, jobs: jobManager, onJobDone: opts.onJobDone })) registry.register(t)
   if (jobManager) for (const t of createJobTools(jobManager)) registry.register(t)
@@ -73,7 +90,7 @@ export function createDefaultTools(opts: {
   for (const t of createTodoTools()) registry.register(t)
   for (const t of createPlanTools(opts.dataDir)) registry.register(t)
   for (const t of createGitTools(opts.root)) registry.register(t)
-  for (const t of createLspTools(opts.root)) registry.register(t)
+  for (const t of createLspTools(opts.root, { manager: lspManager })) registry.register(t)
   for (const t of createAskTools()) registry.register(t)
   const memory = opts.memory ?? (opts.dataDir ? new MemoryStore(opts.dataDir, opts.root) : null)
   const globalMemory = opts.globalMemory ?? (opts.dataDir ? MemoryStore.forGlobal(opts.dataDir) : undefined)
@@ -102,6 +119,9 @@ export function createDefaultTools(opts: {
   }
   if (opts.subagentManager) {
     for (const t of createSubagentControlTools(opts.subagentManager)) registry.register(t)
+  }
+  if (opts.scheduler) {
+    for (const t of createScheduleTools(opts.scheduler)) registry.register(t)
   }
   // 按需工具发现元工具：仅在存在 deferred 工具时暴露给模型
   registry.register(createToolSearchTool(registry))

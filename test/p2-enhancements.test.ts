@@ -14,6 +14,9 @@ import { Agent } from '../src/core/loop.ts'
 import { McpManager } from '../src/core/mcp.ts'
 import { Policy } from '../src/core/policy.ts'
 import { TaskScheduler, matchesCron } from '../src/core/scheduler.ts'
+import { discoverCustomCommands, expandCustomCommand } from '../src/core/project-rules.ts'
+import { createFsTools } from '../src/tools/fs.ts'
+import { createScheduleTools } from '../src/tools/schedule.ts'
 import { Session } from '../src/core/session.ts'
 import { discoverUserSkills, formatUserSkillsContext } from '../src/core/skills.ts'
 import { SubagentManager } from '../src/core/subagent-manager.ts'
@@ -77,9 +80,72 @@ test('P2-subagent: 异步子代理 + coder 角色预设 + Git Worktree 隔离不
     assert.equal(doneList.includes(agentId), true)
     // 主仓库工作区应保持纯净
     await assert.rejects(() => readFile(join(repo, 'feature.txt'), 'utf8'))
+    // 临时分支必须真正保存了未提交改动（不能被 worktree remove --force 销毁）
+    const saved = await git(repo, ['show', `${final!.worktreeBranch}:feature.txt`])
+    assert.equal(saved.trim(), 'isolated-change')
 
     const stOut = await ctrlTools.find((t) => t.name === 'subagent_status')!.run(ctx, { agent_id: agentId })
     assert.match(stOut.content, /已在隔离 worktree 完成开发/)
+  } finally {
+    await rm(repo, { recursive: true, force: true })
+  }
+})
+
+test('P2-subagent-regression: Worktree 已提交分支不误删、同步 coder 隔离执行、subagent_send 投递 insertQueue', async () => {
+  const repo = await makeGitRepo()
+  try {
+    // 1. 子代理自己在 worktree 里 commit，分支必须保留且识别出改动文件
+    const mgrCommit = new SubagentManager({
+      runner: async (req) => {
+        await writeFile(join(req.cwd!, 'committed.txt'), 'by-agent\n', 'utf8')
+        await git(req.cwd!, ['add', '-A'])
+        await git(req.cwd!, ['commit', '-m', 'agent self commit'])
+        return { ok: true, text: '已自行提交', steps: 1, ms: 10 }
+      },
+    })
+    const h1 = mgrCommit.spawn({ prompt: 'commit test', label: 'self-commit', preset: 'coder', cwd: repo })
+    const r1 = await mgrCommit.waitFor(h1.id)
+    assert.equal(r1?.status, 'done')
+    assert.ok(r1?.worktreeBranch?.startsWith('pl-wt/'))
+    assert.deepEqual(r1?.changedFiles, ['committed.txt'])
+    const committedContent = await git(repo, ['show', `${r1!.worktreeBranch}:committed.txt`])
+    assert.equal(committedContent.trim(), 'by-agent')
+
+    // 2. 同步模式调用 preset=coder 也应获得独立 worktree cwd 并保留分支
+    const syncTool = createSubagentTool(async (req) => {
+      assert.ok(req.cwd && req.cwd !== repo, '同步 coder 预设也应在独立 worktree 执行')
+      await writeFile(join(req.cwd!, 'sync-feat.txt'), 'sync-ok\n', 'utf8')
+      return { ok: true, text: '同步编码完成', steps: 1, ms: 10 }
+    })
+    const syncOut = await syncTool.run(
+      { root: repo, spillDir: repo, maxOutputBytes: 16384 },
+      { prompt: '写 sync-feat.txt', label: 'sync-coder', preset: 'coder' },
+    )
+    assert.equal(syncOut.exitCode, 0)
+    assert.match(syncOut.content, /隔离分支：pl-wt\//)
+    assert.match(syncOut.content, /sync-feat\.txt/)
+    await assert.rejects(() => readFile(join(repo, 'sync-feat.txt'), 'utf8'))
+
+    // 3. subagent_send 真正写入子代理的 insertQueue
+    let capturedQueue: Array<{ text: string; at: number }> | undefined
+    let releaseRunner!: () => void
+    const gate = new Promise<void>((r) => { releaseRunner = r })
+    const mgrSend = new SubagentManager({
+      runner: async (req) => {
+        capturedQueue = req.insertQueue
+        await gate
+        return { ok: true, text: `收到补充 ${req.insertQueue?.length ?? 0} 条`, steps: 1, ms: 10 }
+      },
+    })
+    const h2 = mgrSend.spawn({ prompt: 'wait', label: 'follow-up-test', cwd: repo })
+    for (let i = 0; i < 20 && !capturedQueue; i++) await new Promise((r) => setTimeout(r, 10))
+    const sendRes = mgrSend.send(h2.id, '顺便检查边界条件')
+    assert.equal(sendRes.ok, true)
+    assert.equal(capturedQueue?.length, 1)
+    assert.equal(capturedQueue?.[0]?.text, '顺便检查边界条件')
+    releaseRunner()
+    const r2 = await mgrSend.waitFor(h2.id)
+    assert.match(r2?.resultText ?? '', /收到补充 1 条/)
   } finally {
     await rm(repo, { recursive: true, force: true })
   }
@@ -170,6 +236,19 @@ rl.on('line', (line) => {
     const pRes = (await mgr.getPrompt('demo', 'summarize')) as { messages?: unknown[] }
     assert.equal(pRes.messages?.length, 1)
 
+    // 1.5 验证 MCP Resources / Prompts 已暴露为 Agent 工具
+    const mcpTools = mgr.tools()
+    const listResTool = mcpTools.find((t) => t.name === 'mcp_list_resources')
+    const readResTool = mcpTools.find((t) => t.name === 'mcp_read_resource')
+    const listPrTool = mcpTools.find((t) => t.name === 'mcp_list_prompts')
+    const getPrTool = mcpTools.find((t) => t.name === 'mcp_get_prompt')
+    assert.ok(listResTool && readResTool && listPrTool && getPrTool)
+    const ctx0 = { root: dir, spillDir: dir, maxOutputBytes: 16384 }
+    assert.match((await listResTool!.run(ctx0, { server: 'demo' })).content, /doc:\/\/guide/)
+    assert.match((await readResTool!.run(ctx0, { server: 'demo', uri: 'doc://guide' })).content, /Hello MCP Resource/)
+    assert.match((await listPrTool!.run(ctx0, { server: 'demo' })).content, /summarize/)
+    assert.match((await getPrTool!.run(ctx0, { server: 'demo', name: 'summarize' })).content, /请总结/)
+
     // 2. 连续 3 次调用失败触发熔断 + 顺带触发 list_changed 热刷新
     const flakyTool = mgr.tools().find((t) => t.name === 'mcp__demo__flaky')!
     const ctx = { root: dir, spillDir: dir, maxOutputBytes: 16384 }
@@ -244,13 +323,14 @@ test('P2-hooks-and-scheduler: PreToolUse Hook 拦截与 Cron 定时调度器精�
   ])
   const audit = await Audit.open(join(dir, 'audit.sqlite'))
   try {
-    // 1. PreToolUse Hook 返回 JSON block=true 拦截 write 工具
+    // 1. PreToolUse Hook 读取 PL_HOOK_EVENT / PL_HOOK_PAYLOAD 环境变量并返回 JSON block=true 拦截 write 工具
     const hooks = new HookRunner(
       {
         PreToolUse: [
           {
             tool: 'write',
-            command: 'node -e "console.log(JSON.stringify({block:true,reason:\'禁止写入 blocked.txt\'}))"',
+            command:
+              'node -e "const p=JSON.parse(process.env.PL_HOOK_PAYLOAD||\'{}\'); if(process.env.PL_HOOK_EVENT===\'PreToolUse\' && p.args && p.args.path===\'blocked.txt\'){ console.log(JSON.stringify({block:true,reason:\'禁止写入 blocked.txt\'})); }"',
           },
         ],
       },
@@ -289,6 +369,38 @@ test('P2-hooks-and-scheduler: PreToolUse Hook 拦截与 Cron 定时调度器精�
     const hit2 = await scheduler.tick(new Date(d1.getTime() + 20_000))
     assert.equal(hit2.length, 0)
     assert.deepEqual(triggered, ['早报巡检'])
+
+    // 3. Schedule 工具注册与增删查
+    const schTools = createScheduleTools(scheduler)
+    const addTool = schTools.find((t) => t.name === 'schedule_add')!
+    const listTool = schTools.find((t) => t.name === 'schedule_list')!
+    const rmTool = schTools.find((t) => t.name === 'schedule_remove')!
+    const addOut = await addTool.run({ root: dir, spillDir: dir, maxOutputBytes: 16384 }, { name: '午间巡检', cron: '0 12 * * *', prompt: '检查磁盘' })
+    assert.match(addOut.content, /午间巡检/)
+    const listOut = await listTool.run({ root: dir, spillDir: dir, maxOutputBytes: 16384 }, {})
+    assert.match(listOut.content, /午间巡检/)
+    const idMatch = /\[(sch-[a-z0-9-]+)\]/.exec(addOut.content)
+    assert.ok(idMatch)
+    const rmOut = await rmTool.run({ root: dir, spillDir: dir, maxOutputBytes: 16384 }, { id: idMatch![1]! })
+    assert.equal(rmOut.exitCode, 0)
+
+    // 4. 自定义斜杠命令展开（$ARGUMENTS 替换与附加参数）
+    await mkdir(join(dir, '.packleader', 'commands'), { recursive: true })
+    await writeFile(join(dir, '.packleader', 'commands', 'review.md'), '---\ndescription: 代码审校模板\n---\n请审校以下范围：$ARGUMENTS', 'utf8')
+    const customCmds = await discoverCustomCommands({ root: dir })
+    const expanded = expandCustomCommand('/review src/core/loop.ts', customCmds)
+    assert.ok(expanded)
+    assert.equal(expanded!.command.name, 'review')
+    assert.match(expanded!.expanded, /请审校以下范围：src\/core\/loop\.ts/)
+
+    // 5. write/edit 联动 LSP 诊断回调
+    const fsTools = createFsTools(dir, {
+      postEditDiagnostics: async () => '[ERROR] demo.ts:1:10 Type string is not assignable to number',
+    })
+    const writeTool = fsTools.find((t) => t.name === 'write')!
+    const wOut = await writeTool.run({ root: dir, spillDir: dir, maxOutputBytes: 16384 }, { path: 'demo.ts', content: 'const a: number = "x"\n' })
+    assert.match(wOut.content, /\[LSP 诊断错误\]/)
+    assert.match(wOut.content, /Type string is not assignable to number/)
   } finally {
     audit.close()
     await fake.close()

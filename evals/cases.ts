@@ -397,7 +397,7 @@ export const EVAL_CASES: EvalCase[] = [
       const session = await Session.create(dataDir, { cwd: workRoot, model: 'm', baseURL: 'http://x', mode: 'read-only', version: 'eval' })
       await session.append({ kind: 'turn/start', turn: 1 })
       await session.append({ kind: 'user/message', text: 'hi' })
-      await session.append({ kind: 'assistant/message', text: '', toolCalls: [{ id: 'orphan-1', name: 'read', args: { path: 'x' } }], ms: 10, finish: 'tool_calls' })
+      await session.append({ kind: 'assistant/message', text: '', reasoning: '', toolCalls: [{ id: 'orphan-1', name: 'read', args: { path: 'x' } }], ms: 10, finish: 'tool_calls' })
       const msgs = session.deriveMessages()
       const repaired = msgs.some((m) => m.role === 'tool' && m.toolCallId === 'orphan-1')
       return { passed: repaired, detail: repaired ? '孤儿调用已自动补齐' : '未修补孤儿调用', metrics: { steps: 0, toolCalls: 0, promptTokens: 0, completionTokens: 0, cacheReadTokens: 0, ms: Date.now() - t0 } }

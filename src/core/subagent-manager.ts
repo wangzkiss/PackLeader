@@ -7,7 +7,7 @@
 
 import type { Mode } from './types.ts'
 import type { SubagentRequest, SubagentResult, SubagentRunner } from '../tools/subagent.ts'
-import { createIsolatedWorktree, diffWorktree, removeWorktree, type IsolatedWorktree } from './worktree.ts'
+import { createIsolatedWorktree, finalizeWorktree, removeWorktree, type IsolatedWorktree } from './worktree.ts'
 
 export type SubagentPresetName = 'explorer' | 'reviewer' | 'coder' | 'researcher'
 
@@ -74,6 +74,7 @@ export interface ManagedSubagentSummary {
 interface ManagedSubagentEntry extends ManagedSubagentSummary {
   controller: AbortController
   followUps: string[]
+  insertQueue: Array<{ text: string; at: number }>
   worktree?: IsolatedWorktree | null
   promise?: Promise<void>
 }
@@ -136,6 +137,7 @@ export class SubagentManager {
       startedAt: Date.now(),
       controller: ctrl,
       followUps: [],
+      insertQueue: [],
     }
     this.entries.set(id, entry)
     this.emitChange()
@@ -157,12 +159,12 @@ export class SubagentManager {
           mode: req.mode ?? presetDef?.mode,
           cwd: wt ? wt.path : req.cwd,
           signal: ctrl.signal,
+          insertQueue: entry.insertQueue,
         })
         if (wt) {
-          const diff = await diffWorktree(wt)
-          entry.changedFiles = diff.changedFiles
-          // 无改动则清理 worktree 与分支；有改动保留分支方便父代理/用户查看合并，仅移除临时目录
-          await removeWorktree(wt, { deleteBranch: diff.changedFiles.length === 0 })
+          const fin = await finalizeWorktree(wt, entry.label)
+          entry.changedFiles = fin.changedFiles
+          if (!fin.branchKept) entry.worktreeBranch = undefined
         }
         entry.endedAt = Date.now()
         entry.steps = r.steps
@@ -206,8 +208,10 @@ export class SubagentManager {
     if (e.status !== 'running') {
       return { ok: false, message: `子代理 ${id} 当前状态为 ${e.status}，无法再追加指令` }
     }
-    e.followUps.push(message.trim())
-    return { ok: true, message: `已记录对子代理 ${id} 的补充指令（待处理 ${e.followUps.length} 条）` }
+    const trimmed = message.trim()
+    e.followUps.push(trimmed)
+    e.insertQueue.push({ text: trimmed, at: Date.now() })
+    return { ok: true, message: `已向子代理 ${id} 投递补充指令（累计 ${e.followUps.length} 条）` }
   }
 
   cancel(id: string): { ok: boolean; message: string } {
@@ -226,5 +230,20 @@ export class SubagentManager {
     if (!e) return null
     if (e.promise) await e.promise.catch(() => undefined)
     return this.toSummary(e)
+  }
+
+  /** 清理已结束的子代理记录（不传 ids 时清理指定会话全部已结束记录） */
+  clear(parentSessionId?: string, ids?: string[]): number {
+    const idSet = ids && ids.length ? new Set(ids) : null
+    let removed = 0
+    for (const [id, e] of [...this.entries]) {
+      if (e.status === 'running') continue
+      if (parentSessionId && e.parentSessionId && e.parentSessionId !== parentSessionId) continue
+      if (idSet && !idSet.has(id)) continue
+      this.entries.delete(id)
+      removed++
+    }
+    if (removed > 0) this.emitChange()
+    return removed
   }
 }

@@ -6,7 +6,7 @@
  *     让 macOS / Linux / 远程开发机直接通过浏览器使用完整桌面端 UI。
  */
 
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
@@ -266,7 +266,7 @@ export async function startWebServer(opts: ServeOptions = {}): Promise<ServeHand
   if (opts.session) hostArgs.push('--resume', opts.session)
   if (opts.mode) hostArgs.push('--mode', opts.mode)
 
-  const hostProc: ChildProcessWithoutNullStreams = spawn(process.execPath, hostArgs, {
+  const hostProc = spawn(process.execPath, hostArgs, {
     cwd: repo,
     stdio: ['pipe', 'pipe', 'inherit'],
     env: { ...process.env, PL_PERF: process.env.PL_PERF ?? 'off' },

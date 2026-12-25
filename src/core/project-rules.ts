@@ -224,3 +224,26 @@ export async function discoverCustomCommands(opts: {
   await scan(join(resolve(opts.root), '.packleader', 'commands'))
   return [...map.values()]
 }
+
+/**
+ * 若用户输入形如 `/cmd` 或 `/cmd arg1 arg2` 且命中自定义斜杠命令，展开为完整提示词。
+ * 支持模板中的 `$ARGUMENTS` 占位符；若模板未写占位符且用户带了参数，则自动附在末尾。
+ */
+export function expandCustomCommand(
+  input: string,
+  commands: CustomCommandDef[],
+): { command: CustomCommandDef; expanded: string } | null {
+  const m = /^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i.exec(input.trim())
+  if (!m) return null
+  const name = m[1]!.toLowerCase()
+  const argText = (m[2] ?? '').trim()
+  const cmd = commands.find((c) => c.name === name)
+  if (!cmd) return null
+  let expanded = cmd.content
+  if (expanded.includes('$ARGUMENTS')) {
+    expanded = expanded.replace(/\$ARGUMENTS/g, argText)
+  } else if (argText) {
+    expanded = `${expanded}\n\n附加参数：\n${argText}`
+  }
+  return { command: cmd, expanded: expanded.trim() }
+}

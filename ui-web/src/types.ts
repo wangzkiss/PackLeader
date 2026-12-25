@@ -1,25 +1,33 @@
 import type {
   ApprovalPayload,
   ClientCommand,
+  CustomCommandBrief,
   DiffPreview,
+  GovernanceConfigPayload,
   HostEventBase,
   JobSummaryPayload,
   McpServerStatusPayload,
   McpToolBrief,
   Mode,
+  PlanRecordPayload,
   ProviderApiStyle,
   QuestionPayload,
   ReasoningEffort,
+  SubagentSummaryPayload,
   UsageRange,
 } from '../../src/shared/protocol.ts'
 
 export type {
   ClientCommand,
+  CustomCommandBrief,
   DiffPreview,
+  GovernanceConfigPayload,
   McpToolBrief,
   Mode,
+  PlanRecordPayload,
   ProviderApiStyle,
   ReasoningEffort,
+  SubagentSummaryPayload,
   UsageRange,
 }
 

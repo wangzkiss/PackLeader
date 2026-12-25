@@ -51,20 +51,76 @@ export async function createIsolatedWorktree(repoRoot: string, label = 'agent'):
   }
 }
 
-/** 汇总 worktree 相对基准提交的文件改动统计 */
-export async function diffWorktree(wt: IsolatedWorktree): Promise<{ changedFiles: string[]; stat: string }> {
+/** 将 worktree 中尚未提交的改动自动提交到临时分支，防止移除目录后改动丢失 */
+export async function commitWorktreeChanges(
+  wt: IsolatedWorktree,
+  message = 'chore(subagent): isolated worktree changes',
+): Promise<{ committed: boolean; commitHash?: string }> {
   try {
     const statusOut = (await runGit(wt.path, ['status', '--porcelain'])).trim()
-    const changedFiles = statusOut
+    if (!statusOut) return { committed: false }
+    await runGit(wt.path, ['add', '-A'])
+    await runGit(wt.path, [
+      '-c',
+      'user.name=PackLeader',
+      '-c',
+      'user.email=packleader@local',
+      'commit',
+      '--no-gpg-sign',
+      '-m',
+      message,
+    ])
+    const commitHash = (await runGit(wt.path, ['rev-parse', 'HEAD'])).trim() || undefined
+    return { committed: true, commitHash }
+  } catch {
+    return { committed: false }
+  }
+}
+
+/** 汇总 worktree 相对基准提交的文件改动统计（同时涵盖未提交改动与已提交记录） */
+export async function diffWorktree(
+  wt: IsolatedWorktree,
+): Promise<{ changedFiles: string[]; stat: string; hasCommits: boolean }> {
+  try {
+    const statusOut = (await runGit(wt.path, ['status', '--porcelain'])).trim()
+    const uncommitted = statusOut
       ? statusOut
           .split(/\r?\n/)
           .map((l) => l.slice(3).trim())
           .filter(Boolean)
       : []
-    const stat = (await runGit(wt.path, ['diff', '--stat', wt.baseCommit])).trim()
-    return { changedFiles, stat }
+    const committedOut = (await runGit(wt.path, ['diff', '--name-only', `${wt.baseCommit}..HEAD`]).catch(() => '')).trim()
+    const committed = committedOut
+      ? committedOut
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+      : []
+    const changedFiles = [...new Set([...committed, ...uncommitted])]
+    const countRaw = (await runGit(wt.path, ['rev-list', '--count', `${wt.baseCommit}..HEAD`]).catch(() => '0')).trim()
+    const hasCommits = (Number.parseInt(countRaw, 10) || 0) > 0
+    const stat = (await runGit(wt.path, ['diff', '--stat', wt.baseCommit]).catch(() => '')).trim()
+    return { changedFiles, stat, hasCommits }
   } catch {
-    return { changedFiles: [], stat: '' }
+    return { changedFiles: [], stat: '', hasCommits: false }
+  }
+}
+
+/** 收尾临时 worktree：自动提交未提交改动到临时分支，有实质改动则保留分支并移除目录，无改动则连分支一并清理 */
+export async function finalizeWorktree(
+  wt: IsolatedWorktree,
+  label?: string,
+): Promise<{ changedFiles: string[]; stat: string; branchKept: boolean; commitHash?: string }> {
+  const safeMsg = `chore(subagent): ${(label || 'isolated changes').replace(/[\r\n]+/g, ' ').slice(0, 80)}`
+  const { commitHash } = await commitWorktreeChanges(wt, safeMsg)
+  const diff = await diffWorktree(wt)
+  const branchKept = diff.hasCommits || diff.changedFiles.length > 0
+  await removeWorktree(wt, { deleteBranch: !branchKept })
+  return {
+    changedFiles: diff.changedFiles,
+    stat: diff.stat,
+    branchKept,
+    commitHash,
   }
 }
 

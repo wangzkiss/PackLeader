@@ -13,6 +13,8 @@ import type { Agent, PendingInsert, Renderer } from '../../core/loop.ts'
 import { MemoryStore } from '../../core/memory.ts'
 import type { PerfLog } from '../../core/perf.ts'
 import { Policy } from '../../core/policy.ts'
+import { loadPlan } from '../../core/plan.ts'
+import { discoverCustomCommands, expandCustomCommand } from '../../core/project-rules.ts'
 import { Session } from '../../core/session.ts'
 import type { Provider, ReasoningEffort } from '../../core/settings.ts'
 import { PREVIEW_CHARS, TurnTimeline } from '../../core/timeline.ts'
@@ -346,6 +348,13 @@ export function createTurnController(ctx: TurnControllerCtx): TurnController {
       onToolEnd: (call: ToolCall, result) => {
         run.timeline.toolEnd(call.id, { ok: result.ok, ms: result.ms, content: result.content })
         if (result.ms >= 5000) perf.span('slow-tool', result.ms, { tool: call.name, ok: result.ok })
+        if (result.ok && call.name === 'plan_write') {
+          void loadPlan(opts.dataDir, sid)
+            .then((plan) => {
+              if (plan) send({ type: 'plan', session: sid, plan })
+            })
+            .catch(() => {})
+        }
         if (result.ok && (call.name === 'write' || call.name === 'edit' || call.name === 'novel_write')) {
           const rawP = (call.args as Record<string, unknown> | undefined)?.path
           const metaP = (result.meta as Record<string, unknown> | undefined)?.path
@@ -496,7 +505,7 @@ export function createTurnController(ctx: TurnControllerCtx): TurnController {
     send({ type: 'notice', text: line })
   }
 
-  const runSubagent: SubagentRunner = async ({ prompt, label, maxSteps, signal, sessionId, model, mode, cwd }) => {
+  const runSubagent: SubagentRunner = async ({ prompt, label, maxSteps, signal, sessionId, model, mode, cwd, insertQueue }) => {
     const t0 = Date.now()
     let sub: Session | null = null
     try {
@@ -523,6 +532,7 @@ export function createTurnController(ctx: TurnControllerCtx): TurnController {
         noApproval: true,
         policy: new Policy(effectiveRoot, subMode),
         maxSteps: Math.max(1, Math.min(maxSteps ?? 12, opts.maxSteps)),
+        insertQueue,
       })
       const task = label ? `[${label}]\n${prompt}` : prompt
       const res = await subAgent.runTurn(task)
@@ -764,7 +774,16 @@ export function createTurnController(ctx: TurnControllerCtx): TurnController {
               }
             }
           }
-          startTurn(target, text, paths)
+          let effectiveText = text
+          if (text.startsWith('/')) {
+            const cmds = await discoverCustomCommands({ root: rootOf(target), dataDir: opts.dataDir }).catch(() => [])
+            const hit = expandCustomCommand(text, cmds)
+            if (hit) {
+              effectiveText = hit.expanded
+              send({ type: 'notice', session: target.id, text: `已展开自定义命令 /${hit.command.name}` })
+            }
+          }
+          startTurn(target, effectiveText, paths)
         }
         return true
       }
@@ -802,7 +821,16 @@ export function createTurnController(ctx: TurnControllerCtx): TurnController {
               return true
             }
           }
-          startTurn(target, text, paths)
+          let effectiveText = text
+          if (text.startsWith('/')) {
+            const cmds = await discoverCustomCommands({ root: rootOf(target), dataDir: opts.dataDir }).catch(() => [])
+            const hit = expandCustomCommand(text, cmds)
+            if (hit) {
+              effectiveText = hit.expanded
+              send({ type: 'notice', session: target.id, text: `已展开自定义命令 /${hit.command.name}` })
+            }
+          }
+          startTurn(target, effectiveText, paths)
         }
         return true
       }

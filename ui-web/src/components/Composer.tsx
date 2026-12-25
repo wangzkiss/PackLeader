@@ -1,8 +1,9 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import type { JobItem, Mode, ReasoningEffort } from '../types'
+import type { CustomCommandBrief, JobItem, Mode, ReasoningEffort, SubagentSummaryPayload } from '../types'
 import type { PendingFile, QueuedMessage } from '../store'
 import { BranchPicker } from './BranchPicker'
 import { JobsBar } from './JobsBar'
+import { SubagentsBar } from './SubagentsBar'
 import { QueuedMessagesBar } from './QueuedMessagesBar'
 
 interface Props {
@@ -35,6 +36,12 @@ interface Props {
   jobs?: JobItem[]
   onKillJob?: (id: string) => void
   onClearJobs?: (ids?: string[]) => void
+  /** 异步子代理快照（进行中/已结束），空数组时不显示 */
+  subagents?: SubagentSummaryPayload[]
+  onCancelSubagent?: (id: string) => void
+  onClearSubagents?: (ids?: string[]) => void
+  /** 项目/全局自定义斜杠命令 */
+  customCommands?: CustomCommandBrief[]
   draft?: { id: number; text: string } | null
   /** 从助手最后一条回复提取的下一步建议：输入框为空时显示，按 Tab 直接填入 */
   suggestion?: string
@@ -93,7 +100,7 @@ const SLASH_COMMANDS: Array<{ cmd: string; hint: string; desc: string; takesArg?
   { cmd: '/new', hint: '/new', desc: '开启新对话' },
   { cmd: '/chapter', hint: '/chapter', desc: '网文插件：在当前对话中按上下文包续写下一章' },
   { cmd: '/cost', hint: '/cost', desc: '查看本会话 token 用量统计' },
-  { cmd: '/mode', hint: '/mode read-only|guarded|full', desc: '切换权限档位', takesArg: true },
+  { cmd: '/mode', hint: '/mode read-only|plan|guarded|full', desc: '切换权限档位', takesArg: true },
   { cmd: '/model', hint: '/model <模型名>', desc: '切换当前模型', takesArg: true },
   { cmd: '/help', hint: '/help', desc: '显示可用斜杠命令' },
 ]
@@ -125,6 +132,10 @@ export function ComposerView({
   jobs,
   onKillJob,
   onClearJobs,
+  subagents,
+  onCancelSubagent,
+  onClearSubagents,
+  customCommands,
   draft,
   suggestion,
   modalOpen,
@@ -146,8 +157,17 @@ export function ComposerView({
     })
   }, [draft])
 
+  const allSlashCommands = [
+    ...SLASH_COMMANDS,
+    ...(customCommands ?? []).map((c) => ({
+      cmd: `/${c.name}`,
+      hint: `/${c.name}`,
+      desc: `[自定义] ${c.description}`,
+      takesArg: false,
+    })),
+  ]
   const slashPrefix = text.startsWith('/') && !text.includes('\n') && !text.includes(' ') ? text.toLowerCase() : ''
-  const slashMatches = slashPrefix ? SLASH_COMMANDS.filter((c) => c.cmd.startsWith(slashPrefix)) : []
+  const slashMatches = slashPrefix ? allSlashCommands.filter((c) => c.cmd.startsWith(slashPrefix)) : []
 
   useEffect(() => {
     setSlashIdx(0)
@@ -231,6 +251,11 @@ export function ComposerView({
           ))}
         </div>
       )}
+      <SubagentsBar
+        subagents={subagents ?? []}
+        onCancel={(id) => onCancelSubagent?.(id)}
+        onClear={onClearSubagents}
+      />
       <JobsBar jobs={jobs ?? []} onKill={(id) => onKillJob?.(id)} onClear={onClearJobs} />
       <QueuedMessagesBar
         items={queuedMessages}

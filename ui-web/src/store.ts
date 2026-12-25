@@ -1,6 +1,8 @@
 import type {
   Approval,
   CodexCliStatus,
+  CustomCommandBrief,
+  GovernanceConfigPayload,
   HostEvent,
   JobItem,
   LiveStep,
@@ -8,6 +10,7 @@ import type {
   McpServerStatus,
   MemoryItem,
   Mode,
+  PlanRecordPayload,
   Provider,
   Question,
   RawEvent,
@@ -16,6 +19,7 @@ import type {
   SessionItem,
   SessionTurn,
   SkillItem,
+  SubagentSummaryPayload,
   TodoItem,
   ToolImage,
   ToolRow,
@@ -126,6 +130,14 @@ export interface State {
   mcpConfigJson: string
   /** 后台作业快照（shell background / 超时转后台） */
   jobs: JobItem[]
+  /** 异步子代理快照（subagents 事件） */
+  subagents: SubagentSummaryPayload[]
+  /** 待审阅的执行计划（Plan Mode 下 plan_write 生成） */
+  pendingPlan: PlanRecordPayload | null
+  /** 项目与全局自定义斜杠命令清单（.packleader/commands/*.md） */
+  customCommands: CustomCommandBrief[]
+  /** 费用预算 / 权限规则 / 模型路由配置 */
+  governance: GovernanceConfigPayload
   /** 自动更新状态（ready.update / update 事件） */
   update: UpdateState
   /** 下一条消息要带的附件（路径由壳给，界面只显示文件名） */
@@ -210,6 +222,10 @@ export const initialState = (): State => ({
   settings: { baseURL: '', apiKey: '', model: '' },
   skills: [],
   jobs: [],
+  subagents: [],
+  pendingPlan: null,
+  customCommands: [],
+  governance: {},
   update: {
     currentVersion: '',
     feedUrl: 'http://47.119.57.113:9000/packleader/latest.json',
@@ -237,6 +253,7 @@ export type Action =
   | { type: 'toggle-turn'; turn: number }
   | { type: 'clear-approval' }
   | { type: 'clear-question' }
+  | { type: 'clear-plan' }
   | { type: 'add-files'; paths: string[] }
   | { type: 'remove-file'; path: string }
   | { type: 'set-files'; files: PendingFile[] }
@@ -400,6 +417,8 @@ const applyEvent = (s: State, e: HostEvent): State => {
         ...next,
         connected: true,
         jobs: Array.isArray(e.jobs) ? (e.jobs as JobItem[]) : changed ? [] : s.jobs,
+        subagents: Array.isArray(e.subagents) ? (e.subagents as SubagentSummaryPayload[]) : changed ? [] : s.subagents,
+        pendingPlan: changed ? null : s.pendingPlan,
         version: typeof e.version === 'string' && e.version ? e.version : s.version,
         nodeVersion: typeof e.nodeVersion === 'string' && e.nodeVersion ? e.nodeVersion : s.nodeVersion,
         sessionId,
@@ -877,6 +896,20 @@ const applyEvent = (s: State, e: HostEvent): State => {
         logsDir: e.logsDir === undefined ? s.logsDir : String(e.logsDir),
         configLoadedNonce: s.configLoadedNonce + 1,
         settings: { baseURL: String(e.baseURL ?? s.settings.baseURL), apiKey: '', model: String(e.model ?? s.model) },
+        governance: {
+          budget: (e.budget as GovernanceConfigPayload['budget']) ?? undefined,
+          permissionRules: (e.permissionRules as GovernanceConfigPayload['permissionRules']) ?? undefined,
+          routes: (e.routes as GovernanceConfigPayload['routes']) ?? undefined,
+        },
+      }
+    case 'governance-saved':
+      return {
+        ...next,
+        governance: {
+          budget: (e.budget as GovernanceConfigPayload['budget']) ?? undefined,
+          permissionRules: (e.permissionRules as GovernanceConfigPayload['permissionRules']) ?? undefined,
+          routes: (e.routes as GovernanceConfigPayload['routes']) ?? undefined,
+        },
       }
     case 'config': {
       const updated: State = {
@@ -936,6 +969,23 @@ const applyEvent = (s: State, e: HostEvent): State => {
       const jobs = (Array.isArray(e.jobs) ? e.jobs : s.jobs) as JobItem[]
       return { ...next, jobs }
     }
+    case 'subagents': {
+      const subagents = (Array.isArray(e.items) ? e.items : s.subagents) as SubagentSummaryPayload[]
+      return { ...next, subagents }
+    }
+    case 'plan': {
+      if (e.session && s.sessionId && String(e.session) !== s.sessionId) return next
+      const plan = (e.plan ?? null) as PlanRecordPayload | null
+      return { ...next, pendingPlan: plan && plan.status === 'draft' ? plan : null }
+    }
+    case 'plan-approved': {
+      if (e.session && s.sessionId && String(e.session) !== s.sessionId) return next
+      return { ...next, pendingPlan: null }
+    }
+    case 'custom-commands': {
+      const customCommands = (Array.isArray(e.commands) ? e.commands : s.customCommands) as CustomCommandBrief[]
+      return { ...next, customCommands }
+    }
     case 'update': {
       const update = (e.update ? (e.update as UpdateState) : s.update)
       return { ...next, update }
@@ -979,6 +1029,8 @@ export function reducer(s: State, a: Action): State {
       return { ...s, approval: null }
     case 'clear-question':
       return { ...s, question: null }
+    case 'clear-plan':
+      return { ...s, pendingPlan: null }
     case 'add-files': {
       const seen = new Set(s.pendingFiles.map((f) => f.path))
       const added = a.paths

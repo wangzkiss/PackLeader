@@ -10,13 +10,14 @@
 
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { ApprovalBroker } from './core/approval.ts'
 import { Checkpoints } from './core/checkpoint.ts'
 import { Agent, type PendingInsert, type Renderer } from './core/loop.ts'
 import { estimateMessagesTokens, estimateTextTokens } from './core/compact.ts'
-import { Policy, loadProjectPermissionRules, mergePermissionRules } from './core/policy.ts'
+import { Policy, cleanPermissionRules, loadProjectPermissionRules, mergePermissionRules } from './core/policy.ts'
 import { HookRunner, loadHooksConfig } from './core/hooks.ts'
+import { TaskScheduler } from './core/scheduler.ts'
 import { setCustomModelPrices } from './core/usage.ts'
 import { Session } from './core/session.ts'
 import {
@@ -29,6 +30,7 @@ import {
   providersOf,
   reasoningFrom,
   reasoningExtraBody,
+  saveSettings,
   visionFrom,
 } from './core/settings.ts'
 import type { PerfMode, Provider, ReasoningEffort } from './core/settings.ts'
@@ -38,7 +40,8 @@ import { formatSkillsContext, formatUserSkillsContext, registerSkillSecrets, typ
 import { SubagentManager } from './core/subagent-manager.ts'
 import { McpManager, formatMcpConfigJson, registerMcpSecrets, type McpServersMap } from './core/mcp.ts'
 import { MemoryStore } from './core/memory.ts'
-import { formatProjectRulesContext } from './core/project-rules.ts'
+import { discoverCustomCommands, formatProjectRulesContext } from './core/project-rules.ts'
+import { loadPlan } from './core/plan.ts'
 import { ReadModel } from './core/readmodel.ts'
 import type { Mode } from './core/types.ts'
 import { OpenAiClient } from './llm/openai.ts'
@@ -151,9 +154,9 @@ async function main(): Promise<void> {
   const { Audit: AuditClass } = await import('./core/audit.ts')
   const audit: Audit = await AuditClass.open(join(opts.dataDir, 'audit.sqlite'), { logsDir: logsRoot })
   setCustomModelPrices(saved.customPrices)
-  const globalPermRules = saved.permissionRules
-  const budgetCfg = saved.budget
-  const routesCfg = saved.routes
+  let globalPermRules = saved.permissionRules
+  let budgetCfg = saved.budget
+  let routesCfg = saved.routes
   registerSecret(opts.apiKey)
   let skillStates: Record<string, SkillState> | undefined = saved.skills
   registerSkillSecrets(skillStates)
@@ -411,6 +414,7 @@ async function main(): Promise<void> {
   let mcpManager!: McpManager
   let turnCtrl!: ReturnType<typeof createTurnController>
   let subagentManager!: SubagentManager
+  let taskScheduler!: TaskScheduler
 
   const createToolsForRoot = (rootDir: string, mem: MemoryStore) =>
     rootDir === opts.root && tools
@@ -426,6 +430,7 @@ async function main(): Promise<void> {
           onJobDone: (job) => turnCtrl.notifyJobDone(job),
           subagent: (req) => turnCtrl.runSubagent(req),
           subagentManager,
+          scheduler: taskScheduler,
         })
 
   const buildAgent = async (
@@ -541,6 +546,22 @@ async function main(): Promise<void> {
     },
   })
 
+  taskScheduler = new TaskScheduler(opts.dataDir, async (task) => {
+    send({ type: 'notice', text: `[定时任务触发] ${task.name}（${task.cron}）` })
+    if (!hostReady) return
+    try {
+      const schSess = await Session.create(opts.dataDir, {
+        ...meta(),
+        cwd: task.cwd || opts.root,
+      })
+      await Session.setMeta(opts.dataDir, schSess.id, { title: `[定时] ${task.name}` }).catch(() => {})
+      attachReadModel(schSess)
+      turnCtrl.startTurn(schSess, task.prompt, [])
+    } catch (e) {
+      send({ type: 'error', message: `定时任务 ${task.name} 启动失败：${(e as Error).message}` })
+    }
+  })
+
   const rebuildDefaultTools = () => {
     tools = createDefaultTools({
       root: opts.root,
@@ -553,6 +574,7 @@ async function main(): Promise<void> {
       onJobDone: (job) => turnCtrl.notifyJobDone(job),
       subagent: (req) => turnCtrl.runSubagent(req),
       subagentManager,
+      scheduler: taskScheduler,
     })
   }
 
@@ -570,12 +592,24 @@ async function main(): Promise<void> {
   })
   rebuildDefaultTools()
 
+  const pushCustomCommands = (rootDir: string): void => {
+    void discoverCustomCommands({ root: rootDir, dataDir: opts.dataDir })
+      .then((list) => {
+        send({
+          type: 'custom-commands',
+          commands: list.map((c) => ({ name: c.name, description: c.description, path: c.path })),
+        })
+      })
+      .catch(() => {})
+  }
+
   const applyRoot = (dir: string): void => {
     opts.root = dir
     policy.setRoot(dir)
     policyOf(session).setRoot(dir)
     memory = new MemoryStore(opts.dataDir, dir)
     rebuildDefaultTools()
+    if (hostReady) pushCustomCommands(dir)
   }
 
   const adoptSessionRoot = async (s: Session): Promise<void> => {
@@ -668,12 +702,25 @@ async function main(): Promise<void> {
       pendingApproval: approver.lastFor(session.id) ?? null,
       pendingQuestion: asker.lastFor(session.id) ?? null,
       jobs: jobManager.summaries(session.id),
+      subagents: subagentManager.list(session.id),
       update: { ...updateCtrl.state },
     }
   }
 
   send(state())
   hostReady = true
+  pushCustomCommands(opts.root)
+  void loadPlan(opts.dataDir, session.id)
+    .then((plan) => {
+      if (plan && plan.status === 'draft') send({ type: 'plan', session: session.id, plan })
+    })
+    .catch(() => {})
+  void taskScheduler
+    .load()
+    .then(() => {
+      if (!process.env.PL_NO_SCHEDULER) taskScheduler.start()
+    })
+    .catch(() => {})
   if (updateCtrl.state.mode !== 'manual' && !process.env.PL_NO_AUTO_UPDATE) {
     const t = setTimeout(() => { void updateCtrl.check(false) }, 4000)
     t.unref()
@@ -741,6 +788,90 @@ async function main(): Promise<void> {
         activeRunRoots: [...activeRuns.values()].map((r) => r.root),
         send,
       })
+      return
+    }
+    if (cmd.cmd === 'subagent-cancel') {
+      const id = String(cmd.id ?? '').trim()
+      if (id) {
+        const r = subagentManager.cancel(id)
+        send({ type: 'notice', text: r.message })
+        send({ type: 'subagents', items: subagentManager.list(session.id) })
+      }
+      return
+    }
+    if (cmd.cmd === 'subagent-clear') {
+      const ids = Array.isArray(cmd.ids)
+        ? (cmd.ids as unknown[]).map((x) => String(x ?? '').trim()).filter(Boolean)
+        : undefined
+      subagentManager.clear(session.id, ids && ids.length ? ids : undefined)
+      send({ type: 'subagents', items: subagentManager.list(session.id) })
+      return
+    }
+    if (cmd.cmd === 'permission-rule-add') {
+      const scope = cmd.scope === 'deny' || cmd.scope === 'ask' ? cmd.scope : 'allow'
+      const expr = String(cmd.expr ?? '').trim()
+      const persist = cmd.persist === 'global' ? 'global' : 'project'
+      if (!expr) return
+      if (persist === 'global') {
+        const cur = globalPermRules ?? {}
+        const list = [...new Set([...(cur[scope] ?? []), expr])]
+        const nextRules = cleanPermissionRules({ ...cur, [scope]: list })
+        globalPermRules = nextRules
+        await saveSettings(opts.dataDir, { permissionRules: nextRules })
+      } else {
+        const dir = join(opts.root, '.packleader')
+        const file = join(dir, 'permissions.json')
+        let cur: Record<string, unknown> = {}
+        try {
+          if (existsSync(file)) cur = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>
+        } catch {
+          cur = {}
+        }
+        const existing = Array.isArray(cur[scope]) ? (cur[scope] as unknown[]).map((x) => String(x)) : []
+        cur[scope] = [...new Set([...existing, expr])]
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(file, `${JSON.stringify(cur, null, 2)}\n`, 'utf8')
+      }
+      const merged = mergePermissionRules(globalPermRules, loadProjectPermissionRules(opts.root))
+      policy.setRules(merged)
+      for (const p of sessionPolicies.values()) p.setRules(merged)
+      send({ type: 'notice', text: `已添加权限规则（${persist === 'global' ? '全局' : '当前项目'} ${scope}）：${expr}` })
+      return
+    }
+    if (cmd.cmd === 'governance-save') {
+      const nextRules = cleanPermissionRules(cmd.permissionRules)
+      const rawBudget = cmd.budget && typeof cmd.budget === 'object' ? (cmd.budget as Record<string, unknown>) : undefined
+      const perTurnRmb = rawBudget && Number(rawBudget.perTurnRmb) > 0 ? Number(rawBudget.perTurnRmb) : undefined
+      const dailyRmb = rawBudget && Number(rawBudget.dailyRmb) > 0 ? Number(rawBudget.dailyRmb) : undefined
+      const action = rawBudget?.action === 'pause' ? ('pause' as const) : ('warn' as const)
+      const nextBudget = perTurnRmb || dailyRmb ? { ...(perTurnRmb ? { perTurnRmb } : {}), ...(dailyRmb ? { dailyRmb } : {}), action } : undefined
+      const rawRoutes = cmd.routes && typeof cmd.routes === 'object' ? (cmd.routes as Record<string, unknown>) : undefined
+      const fastModel = typeof rawRoutes?.fastModel === 'string' && rawRoutes.fastModel.trim() ? rawRoutes.fastModel.trim() : undefined
+      const fallbackProviders = Array.isArray(rawRoutes?.fallbackProviders)
+        ? (rawRoutes.fallbackProviders as unknown[]).map((x) => String(x ?? '').trim()).filter(Boolean)
+        : undefined
+      const nextRoutes = fastModel || fallbackProviders?.length
+        ? { ...(fastModel ? { fastModel } : {}), ...(fallbackProviders?.length ? { fallbackProviders } : {}) }
+        : undefined
+      globalPermRules = nextRules
+      budgetCfg = nextBudget
+      routesCfg = nextRoutes
+      await saveSettings(opts.dataDir, {
+        permissionRules: nextRules,
+        budget: nextBudget,
+        routes: nextRoutes,
+      })
+      const merged = mergePermissionRules(globalPermRules, loadProjectPermissionRules(opts.root))
+      policy.setRules(merged)
+      for (const p of sessionPolicies.values()) p.setRules(merged)
+      agent = await buildAgent()
+      send({
+        type: 'governance-saved',
+        budget: nextBudget ?? null,
+        permissionRules: nextRules ?? null,
+        routes: nextRoutes ?? null,
+      })
+      send({ type: 'notice', text: '治理与路由配置已保存并立即生效' })
       return
     }
     if (await turnCtrl.handleCommand(cmd)) return
@@ -869,6 +1000,7 @@ async function main(): Promise<void> {
   await perf.close()
   clearInterval(lagTimer)
   clearInterval(resTimer)
+  taskScheduler.stop()
   await mcpManager.closeAll().catch(() => {})
   audit.close()
   readModel?.close()

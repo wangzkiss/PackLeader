@@ -76,6 +76,57 @@ export interface McpServerStatusPayload {
   updatedAt: number
 }
 
+export interface SubagentSummaryPayload {
+  id: string
+  parentSessionId?: string
+  label: string
+  preset?: 'explorer' | 'reviewer' | 'coder' | 'researcher'
+  status: 'running' | 'done' | 'error' | 'cancelled'
+  startedAt: number
+  endedAt?: number
+  steps?: number
+  ms?: number
+  worktreeBranch?: string
+  changedFiles?: string[]
+  resultText?: string
+  error?: string
+}
+
+export interface PlanRecordPayload {
+  sessionId: string
+  title: string
+  goal: string
+  files: string[]
+  steps: string[]
+  risks?: string[]
+  verification?: string
+  status: 'draft' | 'approved'
+  updatedAt: number
+}
+
+export interface CustomCommandBrief {
+  name: string
+  description: string
+  path: string
+}
+
+export interface GovernanceConfigPayload {
+  budget?: {
+    perTurnRmb?: number
+    dailyRmb?: number
+    action?: 'warn' | 'pause'
+  }
+  permissionRules?: {
+    allow?: string[]
+    ask?: string[]
+    deny?: string[]
+  }
+  routes?: {
+    fastModel?: string
+    fallbackProviders?: string[]
+  }
+}
+
 /** 全部已注册的客户端 → Host 命令名常量 */
 export const KNOWN_CLIENT_COMMANDS = [
   'task',
@@ -85,6 +136,10 @@ export const KNOWN_CLIENT_COMMANDS = [
   'abort',
   'job-kill',
   'job-clear',
+  'subagent-cancel',
+  'subagent-clear',
+  'permission-rule-add',
+  'governance-save',
   'answer',
   'set-reasoning',
   'mode',
@@ -213,6 +268,10 @@ export type ClientCommand =
   | { cmd: 'answer'; reqId: string; value?: string | null }
   | { cmd: 'job-kill'; job?: string; id?: string }
   | { cmd: 'job-clear'; ids?: string[] }
+  | { cmd: 'subagent-cancel'; id: string }
+  | { cmd: 'subagent-clear'; ids?: string[] }
+  | { cmd: 'permission-rule-add'; scope?: 'allow' | 'ask' | 'deny'; expr: string; persist?: 'project' | 'global' }
+  | { cmd: 'governance-save'; budget?: GovernanceConfigPayload['budget']; permissionRules?: GovernanceConfigPayload['permissionRules']; routes?: GovernanceConfigPayload['routes'] }
   | { cmd: 'set-reasoning'; reasoning: ReasoningEffort }
   | { cmd: 'mode'; mode: Mode }
   | { cmd: 'plan-approve'; targetMode?: 'guarded' | 'full'; execute?: boolean }

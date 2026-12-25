@@ -522,6 +522,9 @@ export function createConfigCommandHandler(ctx: ConfigCommandCtx): (cmd: Record<
           firstByteSecs: Math.round((llm.cfg.firstByteMs ?? LLM_DEFAULT_TIMEOUTS.firstByteMs) / 1000),
           idleSecs: Math.round((llm.cfg.idleMs ?? LLM_DEFAULT_TIMEOUTS.idleMs) / 1000),
           requestSecs: Math.round((llm.cfg.timeoutMs ?? LLM_DEFAULT_TIMEOUTS.timeoutMs) / 1000),
+          budget: saved.budget ?? null,
+          permissionRules: saved.permissionRules ?? null,
+          routes: saved.routes ?? null,
         })
         return true
       }

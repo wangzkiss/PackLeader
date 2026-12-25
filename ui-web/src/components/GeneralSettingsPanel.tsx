@@ -19,6 +19,7 @@ import { FontSettings } from './FontSettings'
 import { Select } from './Select'
 import { WebPluginSettings } from './WebPluginSettings'
 import type { WebPluginItem } from '../webPlugins'
+import type { GovernanceConfigPayload } from '../types'
 
 function ColorRow({
   label,
@@ -78,16 +79,37 @@ export function GeneralSettingsPanel({
   onWebPluginsChange,
   onToggleWebPlugin,
   onDestroyWebPlugin,
+  governance,
+  onSaveGovernance,
 }: {
   webPlugins?: WebPluginItem[]
   webPluginOpenIds?: string[]
   onWebPluginsChange?: (next: WebPluginItem[]) => void
   onToggleWebPlugin?: (item: WebPluginItem) => void
   onDestroyWebPlugin?: (id: string) => void
+  governance?: GovernanceConfigPayload
+  onSaveGovernance?: (next: GovernanceConfigPayload) => void
 } = {}) {
   const [cfg, setCfg] = useState<AppearanceConfig>(() => loadAppearance())
   const [codePreviewOpen, setCodePreviewOpen] = useState(false)
   const [assocMsg, setAssocMsg] = useState('')
+  const [perTurnRmb, setPerTurnRmb] = useState(() => (governance?.budget?.perTurnRmb ? String(governance.budget.perTurnRmb) : ''))
+  const [dailyRmb, setDailyRmb] = useState(() => (governance?.budget?.dailyRmb ? String(governance.budget.dailyRmb) : ''))
+  const [budgetAction, setBudgetAction] = useState<'warn' | 'pause'>(() => governance?.budget?.action ?? 'warn')
+  const [allowText, setAllowText] = useState(() => (governance?.permissionRules?.allow ?? []).join('\n'))
+  const [denyText, setDenyText] = useState(() => (governance?.permissionRules?.deny ?? []).join('\n'))
+  const [fastModel, setFastModel] = useState(() => governance?.routes?.fastModel ?? '')
+  const [fallbackText, setFallbackText] = useState(() => (governance?.routes?.fallbackProviders ?? []).join(', '))
+
+  useEffect(() => {
+    setPerTurnRmb(governance?.budget?.perTurnRmb ? String(governance.budget.perTurnRmb) : '')
+    setDailyRmb(governance?.budget?.dailyRmb ? String(governance.budget.dailyRmb) : '')
+    setBudgetAction(governance?.budget?.action ?? 'warn')
+    setAllowText((governance?.permissionRules?.allow ?? []).join('\n'))
+    setDenyText((governance?.permissionRules?.deny ?? []).join('\n'))
+    setFastModel(governance?.routes?.fastModel ?? '')
+    setFallbackText((governance?.routes?.fallbackProviders ?? []).join(', '))
+  }, [governance])
 
   useEffect(() => {
     return onShellMessage((m) => {
@@ -361,6 +383,125 @@ export function GeneralSettingsPanel({
             </div>
           )}
         </div>
+      )}
+
+      {/* Agent 治理与模型路由（预算熔断 / 权限规则 / 快模型与备用供应商） */}
+      {onSaveGovernance && (
+        <>
+          <div className="gen-group-title">Agent 治理与路由</div>
+          <div className="gen-card">
+            <div className="gen-row" style={{ gap: 10, flexWrap: 'wrap' }}>
+              <span className="gen-row-label">费用预算（元）</span>
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                className="gen-color-hex mono"
+                style={{ width: 92 }}
+                placeholder="单轮上限"
+                value={perTurnRmb}
+                onChange={(e) => setPerTurnRmb(e.target.value)}
+              />
+              <input
+                type="number"
+                step="1"
+                min="0"
+                className="gen-color-hex mono"
+                style={{ width: 92 }}
+                placeholder="单日上限"
+                value={dailyRmb}
+                onChange={(e) => setDailyRmb(e.target.value)}
+              />
+              <Select
+                value={budgetAction}
+                options={[
+                  { value: 'warn', label: '超额提醒' },
+                  { value: 'pause', label: '超额暂停确认' },
+                ]}
+                onChange={(v) => setBudgetAction(v === 'pause' ? 'pause' : 'warn')}
+              />
+            </div>
+            <div className="gen-row" style={{ gap: 10, flexWrap: 'wrap' }}>
+              <span className="gen-row-label">轻量快模型</span>
+              <input
+                type="text"
+                className="gen-color-hex mono"
+                style={{ flex: 1, minWidth: 180 }}
+                placeholder="留空沿用主模型（如 gemini-2.5-flash / deepseek-chat）"
+                value={fastModel}
+                onChange={(e) => setFastModel(e.target.value)}
+              />
+            </div>
+            <div className="gen-row" style={{ gap: 10, flexWrap: 'wrap' }}>
+              <span className="gen-row-label">备用供应商 ID</span>
+              <input
+                type="text"
+                className="gen-color-hex mono"
+                style={{ flex: 1, minWidth: 180 }}
+                placeholder="逗号分隔，如 backup-1, backup-2（429/5xx 自动切换）"
+                value={fallbackText}
+                onChange={(e) => setFallbackText(e.target.value)}
+              />
+            </div>
+            <div className="gen-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+              <span className="gen-row-label">全局白名单 allow（每行一条，如 shell(git status*)）</span>
+              <textarea
+                className="mono"
+                rows={2}
+                style={{ width: '100%', fontSize: 12, padding: 6, background: 'var(--bg-elev)', color: 'var(--fg)', border: '1px solid var(--border)', borderRadius: 6 }}
+                value={allowText}
+                onChange={(e) => setAllowText(e.target.value)}
+                placeholder="shell(git status*)"
+              />
+            </div>
+            <div className="gen-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+              <span className="gen-row-label">全局黑名单 deny（每行一条，如 read(**/.env*)）</span>
+              <textarea
+                className="mono"
+                rows={2}
+                style={{ width: '100%', fontSize: 12, padding: 6, background: 'var(--bg-elev)', color: 'var(--fg)', border: '1px solid var(--border)', borderRadius: 6 }}
+                value={denyText}
+                onChange={(e) => setDenyText(e.target.value)}
+                placeholder="read(**/.env*)"
+              />
+            </div>
+            <div className="gen-row" style={{ justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="tr-btn"
+                onClick={() => {
+                  const splitLines = (s: string) => s.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
+                  const allow = splitLines(allowText)
+                  const deny = splitLines(denyText)
+                  const fallbackProviders = fallbackText.split(',').map((x) => x.trim()).filter(Boolean)
+                  onSaveGovernance({
+                    budget:
+                      Number(perTurnRmb) > 0 || Number(dailyRmb) > 0
+                        ? {
+                            ...(Number(perTurnRmb) > 0 ? { perTurnRmb: Number(perTurnRmb) } : {}),
+                            ...(Number(dailyRmb) > 0 ? { dailyRmb: Number(dailyRmb) } : {}),
+                            action: budgetAction,
+                          }
+                        : undefined,
+                    permissionRules:
+                      allow.length || deny.length
+                        ? { ...(allow.length ? { allow } : {}), ...(deny.length ? { deny } : {}) }
+                        : undefined,
+                    routes:
+                      fastModel.trim() || fallbackProviders.length
+                        ? {
+                            ...(fastModel.trim() ? { fastModel: fastModel.trim() } : {}),
+                            ...(fallbackProviders.length ? { fallbackProviders } : {}),
+                          }
+                        : undefined,
+                  })
+                }}
+              >
+                保存治理与路由配置
+              </button>
+            </div>
+          </div>
+        </>
       )}
 
       {/* 通用悬浮网页小插件 */}

@@ -11,12 +11,14 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import type { Approver } from '../core/approval.ts'
 import type { Audit } from '../core/audit.ts'
-import type { Renderer, TurnResult } from '../core/loop.ts'
+import type { PendingInsert, Renderer, TurnResult } from '../core/loop.ts'
 import { killProcessTree } from '../core/proc.ts'
 import type { ReasoningEffort } from '../core/settings.ts'
 import { Session } from '../core/session.ts'
 import type { Attachment, Mode, ToolCall, ToolResult } from '../core/types.ts'
+import { runCodexAppServerTurn } from './codex-app-server.ts'
 
 export const CODEX_LOCAL_URL = 'codex://local'
 const CODEX_ENV_KEY = 'PACKLEADER_CODEX_API_KEY'
@@ -67,6 +69,16 @@ export interface CodexRunOptions {
   vision?: boolean
   renderer?: Renderer
   signal?: AbortSignal
+  /** 双向审批通道（App-Server JSON-RPC 模式启用实时审批弹窗） */
+  approver?: Approver
+  /** 运行中插话队列（App-Server JSON-RPC 模式通过 turn/steer 实时纠偏） */
+  insertQueue?: PendingInsert[]
+  /** 流空闲超时（秒） */
+  idleSecs?: number
+  /** 单次请求整体超时（秒） */
+  requestSecs?: number
+  /** 传输协议选择：auto（默认优先 App-Server）、app-server、exec（旧版单向 JSONL） */
+  transport?: 'auto' | 'app-server' | 'exec'
   /** 仅测试注入用：跳过真实 detectCodexCli，直接运行指定命令 */
   commandOverride?: CodexCommandSpec
 }
@@ -456,12 +468,6 @@ export async function runCodexTurn(
   files?: Attachment[],
 ): Promise<TurnResult> {
   const { dataDir, cwd, session, audit, mode, model, baseURL, apiKey, reasoning, vision, renderer, signal } = opts
-  const turn = session.nextTurn()
-  const startedAt = Date.now()
-
-  await session.append({ kind: 'turn/start', turn })
-  await session.append({ kind: 'user/message', text: userText, ...(files?.length ? { files } : {}) })
-  renderer?.onTurnStart?.(turn, userText, files)
 
   let spec: CodexCommandSpec
   if (opts.commandOverride) {
@@ -469,7 +475,11 @@ export async function runCodexTurn(
   } else {
     const status = await detectCodexCli(dataDir)
     if (!status.installed || !status.execCommand) {
+      const turn = session.nextTurn()
       const msg = '本机未检测到 Codex CLI：请打开「模型设置」点击「一键下载安装 Codex CLI」，或先执行 npm install -g @openai/codex'
+      await session.append({ kind: 'turn/start', turn })
+      await session.append({ kind: 'user/message', text: userText, ...(files?.length ? { files } : {}) })
+      renderer?.onTurnStart?.(turn, userText, files)
       await session.append({ kind: 'turn/end', turn, reason: 'error', error: msg })
       throw new Error(msg)
     }
@@ -479,6 +489,49 @@ export async function runCodexTurn(
       useShell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(status.execCommand),
     }
   }
+
+  // 协议选择：优先使用 Codex App-Server 双向 JSON-RPC（支持双向审批与 turn/steer 实时插话）
+  const envTransport = (process.env.PL_CODEX_TRANSPORT ?? '').trim().toLowerCase()
+  const wantAppServer =
+    opts.transport === 'app-server' ||
+    (opts.transport !== 'exec' &&
+      envTransport !== 'exec' &&
+      (!opts.commandOverride || Boolean(opts.approver) || Boolean(opts.insertQueue)))
+
+  if (wantAppServer) {
+    return runCodexAppServerTurn(
+      {
+        command: spec.command,
+        prefixArgs: spec.prefixArgs,
+        useShell: spec.useShell,
+        dataDir,
+        cwd,
+        session,
+        audit,
+        mode,
+        model,
+        baseURL,
+        apiKey,
+        reasoning,
+        vision,
+        renderer,
+        signal,
+        approver: opts.approver,
+        insertQueue: opts.insertQueue,
+        idleSecs: opts.idleSecs,
+        requestSecs: opts.requestSecs,
+      },
+      userText,
+      files,
+    )
+  }
+
+  const turn = session.nextTurn()
+  const startedAt = Date.now()
+
+  await session.append({ kind: 'turn/start', turn })
+  await session.append({ kind: 'user/message', text: userText, ...(files?.length ? { files } : {}) })
+  renderer?.onTurnStart?.(turn, userText, files)
 
   const imagePaths =
     vision === false

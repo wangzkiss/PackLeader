@@ -293,6 +293,92 @@
   color: #bfdbfe;
 }
 
+.folder-star-btn {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--dim);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.folder-star-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #fbbf24;
+}
+
+.folder-star-btn.starred {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.38);
+  background: rgba(251, 191, 36, 0.12);
+}
+
+.folder-chip.fav {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px 0 8px;
+  border-color: rgba(251, 191, 36, 0.28);
+  background: rgba(251, 191, 36, 0.08);
+  color: var(--text-2);
+}
+
+.folder-chip.fav:hover {
+  border-color: rgba(251, 191, 36, 0.48);
+  background: rgba(251, 191, 36, 0.14);
+}
+
+.folder-chip.fav.active {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(96, 165, 250, 0.45);
+  color: #bfdbfe;
+}
+
+.folder-chip-fav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 140px;
+  color: inherit;
+  font-size: inherit;
+  padding: 0;
+}
+
+.folder-chip-fav-btn span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-chip-star {
+  color: #fbbf24;
+  font-size: 0.8077rem;
+  line-height: 1;
+}
+
+.folder-chip-del {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: var(--faint);
+  font-size: 0.9231rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.folder-chip-del:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text);
+}
+
 .folder-filter-wrap {
   position: relative;
   margin-bottom: 8px;

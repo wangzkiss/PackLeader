@@ -17,6 +17,7 @@ interface Props {
   onDelete: (s: SessionItem) => void
   onSettings: () => void
   onGeneral: () => void
+  onSkills: () => void
   busy: boolean
   width: number
 }
@@ -76,6 +77,7 @@ function SidebarView({
   onDelete,
   onSettings,
   onGeneral,
+  onSkills,
   busy,
   width,
 }: Props) {
@@ -399,6 +401,23 @@ function SidebarView({
               <circle cx="5.5" cy="4.2" r="1.5" fill="var(--side, #101216)" stroke="currentColor" strokeWidth="1.4" />
               <circle cx="10.5" cy="8" r="1.5" fill="var(--side, #101216)" stroke="currentColor" strokeWidth="1.4" />
               <circle cx="6.5" cy="11.8" r="1.5" fill="var(--side, #101216)" stroke="currentColor" strokeWidth="1.4" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="side-foot-btn"
+            title="插件与 MCP 服务"
+            aria-label="插件与 MCP 服务"
+            onClick={onSkills}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+              <path
+                d="M6 1.5v3M10 1.5v3M4.5 4.5h7a1 1 0 0 1 1 1v2.5a4.5 4.5 0 0 1-3.5 4.39V14a1 1 0 0 1-2 0v-1.61A4.5 4.5 0 0 1 3.5 8V5.5a1 1 0 0 1 1-1Z"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
             </svg>
           </button>
         </div>

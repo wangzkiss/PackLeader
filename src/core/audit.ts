@@ -340,7 +340,15 @@ export class Audit {
   }
 
   /** 用量记录查询看板：聚合 llm_calls，按区间/自然月/时段/模型输出报表 */
-  queryUsageReport(opts: { range?: UsageRange; month?: string; recentLimit?: number; nowMs?: number } = {}): UsageReport {
+  queryUsageReport(
+    opts: {
+      range?: UsageRange
+      month?: string
+      recentLimit?: number
+      nowMs?: number
+      sessionTitles?: ReadonlyMap<string, string>
+    } = {},
+  ): UsageReport {
     const rawRows = this.all(
       `SELECT l.id, l.session_id, COALESCE(s.title, '') AS session_title,
               l.model, l.prompt, l.completion, l.cache_read, COALESCE(l.cache_write, 0) AS cache_write,
@@ -350,20 +358,25 @@ export class Audit {
        ORDER BY l.at ASC, l.id ASC`,
       [],
     )
-    const records: RawLlmCallRecord[] = rawRows.map((r) => ({
-      id: Number(r.id ?? 0),
-      sessionId: String(r.session_id ?? ''),
-      sessionTitle: String(r.session_title ?? ''),
-      model: String(r.model ?? ''),
-      prompt: Number(r.prompt ?? 0),
-      completion: Number(r.completion ?? 0),
-      cacheRead: Number(r.cache_read ?? 0),
-      cacheWrite: Number(r.cache_write ?? 0),
-      ms: Number(r.ms ?? 0),
-      finish: r.finish == null ? null : String(r.finish),
-      error: r.error == null ? null : String(r.error),
-      at: Number(r.at ?? 0),
-    }))
+    const records: RawLlmCallRecord[] = rawRows.map((r) => {
+      const sid = String(r.session_id ?? '')
+      const liveTitle = opts.sessionTitles?.get(sid)?.trim() ?? ''
+      const dbTitle = String(r.session_title ?? '').trim()
+      return {
+        id: Number(r.id ?? 0),
+        sessionId: sid,
+        sessionTitle: liveTitle || dbTitle,
+        model: String(r.model ?? ''),
+        prompt: Number(r.prompt ?? 0),
+        completion: Number(r.completion ?? 0),
+        cacheRead: Number(r.cache_read ?? 0),
+        cacheWrite: Number(r.cache_write ?? 0),
+        ms: Number(r.ms ?? 0),
+        finish: r.finish == null ? null : String(r.finish),
+        error: r.error == null ? null : String(r.error),
+        at: Number(r.at ?? 0),
+      }
+    })
     return buildUsageReport(records, opts)
   }
 

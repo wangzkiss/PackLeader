@@ -265,6 +265,15 @@ export function FileViewerPane({
   const [sortAsc, setSortAsc] = useState(true)
   const [bookmarksOpen, setBookmarksOpen] = useState(false)
   const [bookmarks, setBookmarks] = useState<string[]>(loadBookmarks)
+
+  useEffect(() => {
+    const onSync = (ev: Event) => {
+      const detail = (ev as CustomEvent<string[]>).detail
+      setBookmarks(Array.isArray(detail) ? detail : loadBookmarks())
+    }
+    window.addEventListener('pl:fv-bookmarks-changed', onSync)
+    return () => window.removeEventListener('pl:fv-bookmarks-changed', onSync)
+  }, [])
   const [filter, setFilter] = useState('')
   const [viewMode, setViewMode] = useState<'preview' | 'source' | 'edit' | 'diff'>('preview')
   const [draft, setDraft] = useState('')
@@ -327,6 +336,7 @@ export function FileViewerPane({
       const next = prev.includes(browseDir) ? prev.filter((x) => x !== browseDir) : [browseDir, ...prev].slice(0, 20)
       try {
         localStorage.setItem(FV_BOOKMARKS_KEY, JSON.stringify(next))
+        window.dispatchEvent(new CustomEvent('pl:fv-bookmarks-changed', { detail: next }))
       } catch {
         /* ignore */
       }

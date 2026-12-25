@@ -130,7 +130,7 @@ export default function App() {
   const [novelBusy, setNovelBusy] = useState(false)
   const [usageReport, setUsageReport] = useState<UsageReport | null>(null)
   const [usageLoading, setUsageLoading] = useState(false)
-  const [usageRange, setUsageRange] = useState<UsageRange>('month')
+  const [usageRange, setUsageRange] = useState<UsageRange>('today')
   const [usageMonth, setUsageMonth] = useState('')
   const [folderOpen, setFolderOpen] = useState(false)
   const [dirListing, setDirListing] = useState<DirListing | null>(null)
@@ -1188,7 +1188,6 @@ export default function App() {
         updateVersion={state.update.latest?.version}
         updateBusy={state.update.status === 'checking' || state.update.status === 'downloading'}
         onUpdate={() => setUpdateOpen(true)}
-        onSkills={onOpenSkills}
         onMemory={() => setMemoryOpen(true)}
         onUsage={() => {
           setUsageOpen(true)
@@ -1249,6 +1248,7 @@ export default function App() {
           onDelete={onDeleteDialog}
           onSettings={openSettings}
           onGeneral={() => setGeneralOpen(true)}
+          onSkills={onOpenSkills}
           busy={state.running}
           width={sideW}
         />

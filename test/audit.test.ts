@@ -249,3 +249,40 @@ test('audit: rebuild 会把 session.jsonl 的 llm/usage 投影回 llm_calls', as
     audit.close()
   }
 })
+
+test('audit: 兼容 ACP 未缓存 prompt < cacheRead 口径（输入不再为 0）并优先回填实时中文会话标题', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-usage-acp-'))
+  const audit = await Audit.open(join(dataDir, 'audit.sqlite'))
+  try {
+    const now = Date.now()
+    // 模拟外部执行器未 upsertSession，且 prompt=4283 < cacheRead=545434
+    audit.recordLlmCall({
+      sessionId: 's-my1eau3t-48hr',
+      turn: 1,
+      step: 1,
+      model: 'gemini-4-neon-medium',
+      msgs: 1,
+      toolsN: 2,
+      prompt: 4283,
+      completion: 362,
+      cacheRead: 545434,
+      cacheWrite: 0,
+      ms: 27700,
+      finish: 'stop',
+      at: now,
+    })
+
+    const rep = audit.queryUsageReport({
+      range: 'all',
+      sessionTitles: new Map([['s-my1eau3t-48hr', '反重力对话']]),
+    })
+    assert.equal(rep.summary.inputUncached, 4283)
+    assert.equal(rep.summary.cacheRead, 545434)
+    assert.equal(rep.summary.completion, 362)
+    assert.equal(rep.summary.totalTokens, 4283 + 545434 + 362)
+    assert.equal(rep.recent[0]!.inputUncached, 4283)
+    assert.equal(rep.recent[0]!.sessionTitle, '反重力对话')
+  } finally {
+    audit.close()
+  }
+})

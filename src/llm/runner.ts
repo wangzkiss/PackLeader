@@ -97,6 +97,26 @@ export function wrapExternalTurnRunner(raw: ExternalTurnRunner): ExternalTurnRun
       const beforeEventCount = ctx.session.events.length
       const result = await raw.runTurn(ctx, effectivePrompt, files)
 
+      // 2.5) 同步会话元数据与标题到 audit.sqlite，确保用量看板能关联到真实中文标题
+      try {
+        const evs = ctx.session.events
+        const createdAt = Number(evs[0]?.at ?? Date.now())
+        const updatedAt = Number(evs[evs.length - 1]?.at ?? Date.now())
+        ctx.audit?.upsertSession?.({
+          id: ctx.session.id,
+          title: ctx.session.title(),
+          cwd: ctx.cwd,
+          model: ctx.model,
+          mode: ctx.mode,
+          createdAt,
+          updatedAt,
+          turns: evs.filter((e) => e.kind === 'turn/start').length,
+          events: evs.length,
+        })
+      } catch {
+        /* 审计投影失败不影响主流程 */
+      }
+
       // 3) 收口 Shadow Git 快照并检测改动文件
       let changedFiles: string[] = []
       if (ctx.checkpoints && gitManifest) {

@@ -705,9 +705,11 @@ export async function runAgyAcpTurn(
     const output = Number(u.outputTokens ?? u.output_tokens ?? 0) || 0
     const cacheRead = Number(u.cachedReadTokens ?? u.cache_read_tokens ?? 0) || 0
     const cacheWrite = Number(u.cachedWriteTokens ?? u.cache_write_tokens ?? 0) || 0
-    if (input > 0 || output > 0) {
+    if (input > 0 || output > 0 || cacheRead > 0) {
+      // ACP turnUsage 的 inputTokens 通常为未缓存新输入，归一化为总输入（含 cacheRead + cacheWrite）对齐 OpenAI/Anthropic 口径
+      const normalizedPrompt = input > 0 && input < cacheRead + cacheWrite ? input + cacheRead + cacheWrite : input
       usage = {
-        prompt: input || usage.prompt,
+        prompt: normalizedPrompt || usage.prompt,
         completion: Math.max(usage.completion, output),
         cacheRead: cacheRead || usage.cacheRead,
         cacheWrite: cacheWrite || usage.cacheWrite,

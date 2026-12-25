@@ -2,7 +2,41 @@
  * 暗色工作目录选择弹框：与 SettingsPanel / SkillsPanel 共用同一套视觉体系，
  * 替代 .NET Framework 原生老旧白底 FolderBrowserDialog。
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+
+const FV_BOOKMARKS_KEY = 'pl.fv.bookmarks'
+const FV_BOOKMARKS_EVENT = 'pl:fv-bookmarks-changed'
+
+function loadBookmarks(): string[] {
+  try {
+    const raw = localStorage.getItem(FV_BOOKMARKS_KEY)
+    const arr = raw ? JSON.parse(raw) : []
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : []
+  } catch {
+    return []
+  }
+}
+
+function saveBookmarks(next: string[]): void {
+  try {
+    localStorage.setItem(FV_BOOKMARKS_KEY, JSON.stringify(next))
+    window.dispatchEvent(new CustomEvent(FV_BOOKMARKS_EVENT, { detail: next }))
+  } catch {
+    /* ignore */
+  }
+}
+
+function shortDirLabel(p: string): string {
+  const clean = p.replace(/[\\/]+$/, '')
+  if (!clean) return p
+  const parts = clean.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] || clean
+}
+
+function sameDir(a?: string | null, b?: string | null): boolean {
+  if (!a || !b) return false
+  return a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase()
+}
 
 export interface DirListing {
   path: string
@@ -26,14 +60,88 @@ export function FolderPickerDialog({ currentCwd, listing, loading, onBrowse, onP
   const [pathInput, setPathInput] = useState(listing?.path || currentCwd)
   const [filter, setFilter] = useState('')
   const [selected, setSelected] = useState<string | null>(null)
+  const [bookmarks, setBookmarks] = useState<string[]>(loadBookmarks)
+  const [navHist, setNavHist] = useState<string[]>(() => {
+    const init = (listing?.path || currentCwd || '').trim()
+    return init ? [init] : []
+  })
+  const [navIdx, setNavIdx] = useState<number>(() => ((listing?.path || currentCwd || '').trim() ? 0 : -1))
+  const navModeRef = useRef<'push' | 'jump'>('push')
+
+  const browsePush = useCallback(
+    (dir: string) => {
+      const clean = dir.trim()
+      if (!clean) return
+      navModeRef.current = 'push'
+      onBrowse(clean)
+    },
+    [onBrowse],
+  )
 
   useEffect(() => {
-    if (listing?.path) {
-      setPathInput(listing.path)
-      setFilter('')
-      setSelected(null)
+    const onSync = (ev: Event) => {
+      const detail = (ev as CustomEvent<string[]>).detail
+      setBookmarks(Array.isArray(detail) ? detail : loadBookmarks())
     }
-  }, [listing?.path])
+    window.addEventListener(FV_BOOKMARKS_EVENT, onSync)
+    return () => window.removeEventListener(FV_BOOKMARKS_EVENT, onSync)
+  }, [])
+
+  useEffect(() => {
+    const p = listing?.path?.trim()
+    if (!p) return
+    setPathInput(p)
+    setFilter('')
+    setSelected(null)
+    if (navModeRef.current === 'jump') {
+      navModeRef.current = 'push'
+      return
+    }
+    setNavHist((prev) => {
+      if (navIdx >= 0 && sameDir(prev[navIdx], p)) return prev
+      const head = prev.slice(0, navIdx + 1)
+      const next = [...head, p].slice(-50)
+      setNavIdx(next.length - 1)
+      return next
+    })
+  }, [listing?.path]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const canBack = navIdx > 0
+  const canForward = navIdx >= 0 && navIdx < navHist.length - 1
+
+  const goBack = useCallback(() => {
+    if (!canBack || loading) return
+    const nextIdx = navIdx - 1
+    const target = navHist[nextIdx]
+    if (!target) return
+    navModeRef.current = 'jump'
+    setNavIdx(nextIdx)
+    onBrowse(target)
+  }, [canBack, loading, navIdx, navHist, onBrowse])
+
+  const goForward = useCallback(() => {
+    if (!canForward || loading) return
+    const nextIdx = navIdx + 1
+    const target = navHist[nextIdx]
+    if (!target) return
+    navModeRef.current = 'jump'
+    setNavIdx(nextIdx)
+    onBrowse(target)
+  }, [canForward, loading, navIdx, navHist, onBrowse])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && e.key === 'ArrowLeft') {
+        e.preventDefault()
+        goBack()
+      } else if (e.altKey && e.key === 'ArrowRight') {
+        e.preventDefault()
+        goForward()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [goBack, goForward])
 
   const visibleDirs = useMemo(() => {
     const list = listing?.dirs ?? []
@@ -43,11 +151,23 @@ export function FolderPickerDialog({ currentCwd, listing, loading, onBrowse, onP
   }, [listing?.dirs, filter])
 
   const targetDir = selected || listing?.path || pathInput.trim()
+  const isTargetBookmarked = Boolean(targetDir && bookmarks.some((b) => sameDir(b, targetDir)))
+
+  const toggleBookmark = (dir: string) => {
+    const clean = dir.trim()
+    if (!clean) return
+    setBookmarks((prev) => {
+      const exists = prev.some((x) => sameDir(x, clean))
+      const next = exists ? prev.filter((x) => !sameDir(x, clean)) : [clean, ...prev].slice(0, 20)
+      saveBookmarks(next)
+      return next
+    })
+  }
 
   const goInput = () => {
     const next = pathInput.trim()
     if (!next) return
-    onBrowse(next)
+    browsePush(next)
   }
 
   return (
@@ -67,11 +187,56 @@ export function FolderPickerDialog({ currentCwd, listing, loading, onBrowse, onP
           <button
             type="button"
             className="folder-up-btn"
-            title="返回上一级"
-            disabled={!listing?.parent || loading}
-            onClick={() => listing?.parent && onBrowse(listing.parent)}
+            title="后退（Alt+←）"
+            aria-label="后退"
+            disabled={!canBack || loading}
+            onClick={goBack}
           >
-            ↑
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+              <path
+                d="M10.5 3.5 6 8l4.5 4.5"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="folder-up-btn"
+            title="前进（Alt+→）"
+            aria-label="前进"
+            disabled={!canForward || loading}
+            onClick={goForward}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+              <path
+                d="M5.5 3.5 10 8l-4.5 4.5"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="folder-up-btn"
+            title="返回上一级"
+            aria-label="返回上一级"
+            disabled={!listing?.parent || loading}
+            onClick={() => listing?.parent && browsePush(listing.parent)}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+              <path
+                d="M8 12.5V3.8M4.2 7.5 8 3.7l3.8 3.8"
+                stroke="currentColor"
+                strokeWidth="1.45"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </button>
           <input
             type="text"
@@ -89,16 +254,33 @@ export function FolderPickerDialog({ currentCwd, listing, loading, onBrowse, onP
           <button type="button" className="folder-go-btn" onClick={goInput} disabled={!pathInput.trim() || loading}>
             打开
           </button>
+          <button
+            type="button"
+            className={`folder-star-btn${isTargetBookmarked ? ' starred' : ''}`}
+            title={isTargetBookmarked ? '取消收藏此目录' : '收藏当前目录'}
+            aria-label={isTargetBookmarked ? '取消收藏此目录' : '收藏当前目录'}
+            disabled={!targetDir}
+            onClick={() => targetDir && toggleBookmark(targetDir)}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill={isTargetBookmarked ? 'currentColor' : 'none'} aria-hidden>
+              <path
+                d="m8 2.2 1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.14 4.5 12.98l.67-3.9L2.33 6.32l3.92-.57L8 2.2Z"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
         </div>
 
-        {((listing?.shortcuts?.length ?? 0) > 0 || (listing?.drives?.length ?? 0) > 0) && (
+        {((listing?.shortcuts?.length ?? 0) > 0 || (listing?.drives?.length ?? 0) > 0 || bookmarks.length > 0) && (
           <div className="folder-quick-bar">
             {currentCwd && (
               <button
                 type="button"
-                className={`folder-chip${listing?.path?.toLowerCase() === currentCwd.toLowerCase() ? ' active' : ''}`}
+                className={`folder-chip${sameDir(listing?.path, currentCwd) ? ' active' : ''}`}
                 title={currentCwd}
-                onClick={() => onBrowse(currentCwd)}
+                onClick={() => browsePush(currentCwd)}
               >
                 当前目录
               </button>
@@ -107,9 +289,9 @@ export function FolderPickerDialog({ currentCwd, listing, loading, onBrowse, onP
               <button
                 key={sc.path}
                 type="button"
-                className={`folder-chip${listing?.path?.toLowerCase() === sc.path.toLowerCase() ? ' active' : ''}`}
+                className={`folder-chip${sameDir(listing?.path, sc.path) ? ' active' : ''}`}
                 title={sc.path}
-                onClick={() => onBrowse(sc.path)}
+                onClick={() => browsePush(sc.path)}
               >
                 {sc.label}
               </button>
@@ -118,11 +300,40 @@ export function FolderPickerDialog({ currentCwd, listing, loading, onBrowse, onP
               <button
                 key={d}
                 type="button"
-                className={`folder-chip mono${listing?.path?.toLowerCase() === d.toLowerCase() ? ' active' : ''}`}
-                onClick={() => onBrowse(d)}
+                className={`folder-chip mono${sameDir(listing?.path, d) ? ' active' : ''}`}
+                onClick={() => browsePush(d)}
               >
                 {d.replace(/\\$/, '')}
               </button>
+            ))}
+            {bookmarks.map((bm) => (
+              <span
+                key={bm}
+                className={`folder-chip fav${sameDir(listing?.path, bm) ? ' active' : ''}`}
+                title={`${bm}（单击进入浏览，双击直接选择）`}
+              >
+                <button
+                  type="button"
+                  className="folder-chip-fav-btn"
+                  onClick={() => browsePush(bm)}
+                  onDoubleClick={() => onPick(bm)}
+                >
+                  <span className="folder-chip-star" aria-hidden>★</span>
+                  <span>{shortDirLabel(bm)}</span>
+                </button>
+                <button
+                  type="button"
+                  className="folder-chip-del"
+                  title="取消收藏"
+                  aria-label={`取消收藏 ${shortDirLabel(bm)}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    toggleBookmark(bm)
+                  }}
+                >
+                  ×
+                </button>
+              </span>
             ))}
           </div>
         )}
@@ -159,7 +370,7 @@ export function FolderPickerDialog({ currentCwd, listing, loading, onBrowse, onP
                   aria-selected={active}
                   className={`folder-row${active ? ' active' : ''}`}
                   onClick={() => setSelected(active ? null : d.path)}
-                  onDoubleClick={() => onBrowse(d.path)}
+                  onDoubleClick={() => browsePush(d.path)}
                   title={`${d.path}（双击进入）`}
                 >
                   <span className="folder-row-icon" aria-hidden>
@@ -179,7 +390,7 @@ export function FolderPickerDialog({ currentCwd, listing, loading, onBrowse, onP
                     title="进入该文件夹"
                     onClick={(e) => {
                       e.stopPropagation()
-                      onBrowse(d.path)
+                      browsePush(d.path)
                     }}
                   >
                     进入 ›

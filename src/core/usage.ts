@@ -145,6 +145,27 @@ export function setCustomModelPrices(list: CustomModelPrice[] | undefined): void
   customCompiledPrices = out
 }
 
+/**
+ * 统一拆分输入 token 口径：
+ *   - OpenAI / Anthropic 标准口径：`prompt` 为总输入（已包含 cacheRead + cacheWrite），未缓存输入 = prompt - cacheRead - cacheWrite；
+ *   - Antigravity ACP 等部分上游：`prompt` 仅上报未缓存新输入（此时 prompt > 0 且 prompt < cacheRead + cacheWrite），
+ *     若直接相减会把未缓存输入误算为 0。此处自动识别并还原真实未缓存输入与总输入。
+ */
+export function splitPromptUsage(
+  rawPrompt: number,
+  rawCacheRead: number,
+  rawCacheWrite = 0,
+): { prompt: number; inputUncached: number; cacheRead: number; cacheWrite: number } {
+  const prompt = Math.max(0, Number(rawPrompt) || 0)
+  const cacheRead = Math.max(0, Number(rawCacheRead) || 0)
+  const cacheWrite = Math.max(0, Number(rawCacheWrite) || 0)
+  const cachedTotal = cacheRead + cacheWrite
+  if (prompt > 0 && cachedTotal > 0 && prompt < cachedTotal) {
+    return { prompt: prompt + cachedTotal, inputUncached: prompt, cacheRead, cacheWrite }
+  }
+  return { prompt, inputUncached: Math.max(0, prompt - cachedTotal), cacheRead, cacheWrite }
+}
+
 /** 估算单次模型调用的人民币费用（优先自定义单价表，其次内置单价表） */
 export function estimateCallCostRmb(
   model: string,
@@ -155,11 +176,11 @@ export function estimateCallCostRmb(
     customCompiledPrices.find((p) => p.pattern.test(m)) ??
     MODEL_PRICES.find((p) => p.pattern.test(m))
   if (!hit) return 0
-  const uncached = Math.max(0, usage.prompt - usage.cacheRead - (usage.cacheWrite ?? 0))
+  const { inputUncached, cacheRead, cacheWrite } = splitPromptUsage(usage.prompt, usage.cacheRead, usage.cacheWrite ?? 0)
   return (
-    (uncached * hit.input +
-      usage.cacheRead * hit.cacheRead +
-      (usage.cacheWrite ?? 0) * hit.cacheWrite +
+    (inputUncached * hit.input +
+      cacheRead * hit.cacheRead +
+      cacheWrite * hit.cacheWrite +
       usage.completion * hit.output) /
     1_000_000
   )
@@ -337,12 +358,8 @@ export function resolveUsageRange(range: UsageRange, month?: string, nowMs = Dat
 }
 
 function normalizeRow(r: RawLlmCallRecord) {
-  const prompt = Math.max(0, Number(r.prompt) || 0)
   const completion = Math.max(0, Number(r.completion) || 0)
-  const cacheRead = Math.max(0, Number(r.cacheRead) || 0)
-  const cacheWrite = Math.max(0, Number(r.cacheWrite) || 0)
-  // prompt 在 OpenAI/Anthropic 归一化后均包含 cacheRead 与 cacheWrite
-  const inputUncached = Math.max(0, prompt - cacheRead - cacheWrite)
+  const { prompt, inputUncached, cacheRead, cacheWrite } = splitPromptUsage(r.prompt, r.cacheRead, r.cacheWrite)
   const totalTokens = inputUncached + cacheRead + cacheWrite + completion
   const { costRmb, priced } = estimateLlmCostRmb(r.model, inputUncached, cacheRead, cacheWrite, completion)
   return {
@@ -364,7 +381,7 @@ export function buildUsageReport(
   opts: { range?: UsageRange; month?: string; recentLimit?: number; nowMs?: number } = {},
 ): UsageReport {
   const nowMs = opts.nowMs ?? Date.now()
-  const range: UsageRange = opts.range ?? 'month'
+  const range: UsageRange = opts.range ?? 'today'
   const recentLimit = Math.max(1, Math.min(200, opts.recentLimit ?? 80))
   const resolved = resolveUsageRange(range, opts.month, nowMs)
 

@@ -167,7 +167,7 @@ export async function handleSessionCommand(
   switch (cmd.cmd) {
     case 'query-usage': {
       const reqId = cmd.requestId ?? null
-      const rawRange = String(cmd.range ?? 'month')
+      const rawRange = String(cmd.range ?? 'today')
       const range =
         rawRange === 'today' ||
         rawRange === '24h' ||
@@ -176,9 +176,21 @@ export async function handleSessionCommand(
         rawRange === 'month' ||
         rawRange === 'all'
           ? rawRange
-          : 'month'
+          : 'today'
       const month = typeof cmd.month === 'string' && /^\d{4}-\d{2}$/.test(cmd.month) ? cmd.month : undefined
-      const report = audit.queryUsageReport({ range, month, recentLimit: 80 })
+      const sessionTitles = new Map<string, string>()
+      try {
+        const list = await Session.list(opts.dataDir)
+        for (const item of list) {
+          if (item.id && item.title) sessionTitles.set(item.id, item.title)
+        }
+      } catch {
+        /* 回落 audit.sqlite 里的 sessions 表 */
+      }
+      const cur = getSession()
+      const curTitle = cur.title()
+      if (cur.id && curTitle) sessionTitles.set(cur.id, curTitle)
+      const report = audit.queryUsageReport({ range, month, recentLimit: 80, sessionTitles })
       send({ type: 'usage-report', requestId: reqId, report })
       return true
     }

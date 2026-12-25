@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { onHostLine, sendCmd } from '../bridge'
+import { CODEX_CACHE_KEY } from '../store'
 import type { CodexCliStatus, Provider } from '../types'
 
 interface AgyModelInfo {
@@ -46,6 +47,55 @@ interface AgyStatusState {
   updatedAt: number
   error?: string
   usageError?: string
+}
+
+// 上次检测结果持久化在 localStorage：再次进入 CLI 管理直接展示，不必重新检测
+const AGY_CACHE_KEY = 'pl.cli.agy.v1'
+
+const emptyAgy: AgyStatusState = {
+  checked: false,
+  loading: false,
+  installed: false,
+  path: '',
+  agyPath: '',
+  signedIn: false,
+  account: '',
+  authMethod: '',
+  serverRunning: false,
+  serverStatus: '',
+  models: [],
+  usage: [],
+  updatedAt: 0,
+}
+
+function loadAgyCache(): AgyStatusState {
+  try {
+    const raw = localStorage.getItem(AGY_CACHE_KEY)
+    if (!raw) return emptyAgy
+    const v = JSON.parse(raw) as Partial<AgyStatusState> | null
+    if (!v || typeof v !== 'object') return emptyAgy
+    return {
+      checked: true,
+      loading: false,
+      installed: Boolean(v.installed),
+      path: String(v.path ?? ''),
+      agyPath: String(v.agyPath ?? ''),
+      signedIn: Boolean(v.signedIn),
+      account: String(v.account ?? ''),
+      authMethod: String(v.authMethod ?? ''),
+      serverRunning: Boolean(v.serverRunning),
+      serverStatus: String(v.serverStatus ?? ''),
+      serverVersion: typeof v.serverVersion === 'string' ? v.serverVersion : undefined,
+      activeTurns: typeof v.activeTurns === 'number' ? v.activeTurns : undefined,
+      serverUpdateAvailable: Boolean(v.serverUpdateAvailable),
+      serverUpdateHint: typeof v.serverUpdateHint === 'string' ? v.serverUpdateHint : undefined,
+      models: Array.isArray(v.models) ? (v.models as AgyModelInfo[]) : [],
+      usage: Array.isArray(v.usage) ? (v.usage as AgyUsageGroup[]) : [],
+      updatedAt: typeof v.updatedAt === 'number' ? v.updatedAt : 0,
+    }
+  } catch {
+    return emptyAgy
+  }
 }
 
 const AgyLogoIcon = () => (
@@ -143,21 +193,7 @@ export function CliManagerPanel({
   onResumeAgyConv: (convId: string, title: string, providerId: string, model?: string) => void
 }) {
   const [tab, setTab] = useState<'agy' | 'codex'>('agy')
-  const [agy, setAgy] = useState<AgyStatusState>({
-    checked: false,
-    loading: false,
-    installed: false,
-    path: '',
-    agyPath: '',
-    signedIn: false,
-    account: '',
-    authMethod: '',
-    serverRunning: false,
-    serverStatus: '',
-    models: [],
-    usage: [],
-    updatedAt: 0,
-  })
+  const [agy, setAgy] = useState<AgyStatusState>(() => loadAgyCache())
   const [usageRefreshing, setUsageRefreshing] = useState(false)
   const [subPanel, setSubPanel] = useState<'none' | 'models' | 'dirs' | 'convs'>('none')
   const [convs, setConvs] = useState<AgyConversationItem[]>([])
@@ -195,6 +231,52 @@ export function CliManagerPanel({
     setConvsLoading(true)
     void sendCmd({ cmd: 'agy-conversations' })
   }, [])
+
+  // 检测结果落 localStorage：下次进来直接展示上次结果，点「重新检测」再刷新
+  useEffect(() => {
+    if (!agy.checked || agy.loading) return
+    try {
+      localStorage.setItem(
+        AGY_CACHE_KEY,
+        JSON.stringify({
+          installed: agy.installed,
+          path: agy.path,
+          agyPath: agy.agyPath,
+          signedIn: agy.signedIn,
+          account: agy.account,
+          authMethod: agy.authMethod,
+          serverRunning: agy.serverRunning,
+          serverStatus: agy.serverStatus,
+          serverVersion: agy.serverVersion,
+          activeTurns: agy.activeTurns,
+          serverUpdateAvailable: agy.serverUpdateAvailable,
+          serverUpdateHint: agy.serverUpdateHint,
+          models: agy.models,
+          usage: agy.usage,
+          updatedAt: agy.updatedAt,
+        }),
+      )
+    } catch {
+      /* localStorage 不可用时忽略 */
+    }
+  }, [agy])
+
+  useEffect(() => {
+    if (!codexStatus.checked || codexStatus.installing) return
+    try {
+      localStorage.setItem(
+        CODEX_CACHE_KEY,
+        JSON.stringify({
+          installed: codexStatus.installed,
+          version: codexStatus.version,
+          source: codexStatus.source,
+          path: codexStatus.path,
+        }),
+      )
+    } catch {
+      /* ignore */
+    }
+  }, [codexStatus])
 
   // 进入 CLI 管理不自动检测，由用户点右上角「重新检测」手动触发（登录返回时仍自动刷新一次）
   useEffect(() => {
@@ -427,6 +509,11 @@ export function CliManagerPanel({
                 >
                   {agy.agyPath ? '自定义 agy.exe' : 'agy.exe'}
                 </button>
+              )}
+              {agy.checked && agy.updatedAt > 0 && !agy.loading && (
+                <span className="cli-tag subtle" title="上次检测时间（点右上角「重新检测」可刷新）">
+                  上次检测 {fmtTime(agy.updatedAt)}
+                </span>
               )}
             </div>
             <button

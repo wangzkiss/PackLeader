@@ -162,6 +162,42 @@ const emptyUsage: Usage = {
   latestModel: '',
 }
 
+/** Codex CLI 上次检测结果的缓存键（CliManagerPanel 负责写入） */
+export const CODEX_CACHE_KEY = 'pl.cli.codex.v1'
+
+const emptyCodexStatus = (): CodexCliStatus => ({
+  checked: false,
+  installed: false,
+  version: '',
+  source: '',
+  path: '',
+  installing: false,
+  progress: '',
+  error: '',
+})
+
+/** 从 localStorage 恢复上次 Codex 检测结果，避免每次进设置都要重新检测 */
+function loadCodexCache(): CodexCliStatus {
+  try {
+    const raw = localStorage.getItem(CODEX_CACHE_KEY)
+    if (!raw) return emptyCodexStatus()
+    const v = JSON.parse(raw) as Partial<CodexCliStatus> | null
+    if (!v || typeof v !== 'object') return emptyCodexStatus()
+    return {
+      checked: true,
+      installed: Boolean(v.installed),
+      version: String(v.version ?? ''),
+      source: v.source === 'system' || v.source === 'managed' ? v.source : '',
+      path: String(v.path ?? ''),
+      installing: false,
+      progress: '',
+      error: '',
+    }
+  } catch {
+    return emptyCodexStatus()
+  }
+}
+
 export const initialState = (): State => ({
   connected: false,
   version: '',
@@ -204,16 +240,7 @@ export const initialState = (): State => ({
   configLoadedNonce: 0,
   configSavedNonce: 0,
   lastConfigRequestId: null,
-  codexStatus: {
-    checked: false,
-    installed: false,
-    version: '',
-    source: '',
-    path: '',
-    installing: false,
-    progress: '',
-    error: '',
-  },
+  codexStatus: loadCodexCache(),
   verify: '',
   vision: true,
   reasoning: 'auto',

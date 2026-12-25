@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { sendCmd } from '../bridge'
 import type { Provider, SessionItem } from '../types'
 
@@ -232,6 +233,141 @@ const TemplateIcon = ({ kind }: { kind: TaskTemplate['icon'] }) => {
   )
 }
 
+/** 定时任务弹窗里的模型选择菜单：复用底栏模型菜单样式（搜索框 + 按供应商分组 + 选中 ✓） */
+function ScheduleModelMenu({
+  anchor,
+  providers,
+  model,
+  providerId,
+  onPick,
+  onClose,
+}: {
+  anchor: DOMRect
+  providers: Provider[]
+  model: string
+  providerId: string
+  onPick: (providerId: string, model: string) => void
+  onClose: () => void
+}) {
+  const [q, setQ] = useState('')
+  const needle = q.trim().toLowerCase()
+  const groups = useMemo(
+    () =>
+      providers.map((p) => {
+        const list = (p.models?.length ? p.models : p.model ? [p.model] : []).filter(Boolean)
+        const name = p.name || p.baseURL || p.id
+        const filtered = needle
+          ? list.filter((m) => m.toLowerCase().includes(needle) || name.toLowerCase().includes(needle))
+          : list
+        return { p, name, filtered }
+      }),
+    [providers, needle],
+  )
+  const width = 300
+  const left = Math.max(8, Math.min(anchor.right - width, window.innerWidth - width - 8))
+  const spaceUp = anchor.top - 8
+  const spaceDown = window.innerHeight - anchor.bottom - 8
+  const openUp = spaceUp >= 280 || spaceUp >= spaceDown
+  const style: React.CSSProperties = openUp
+    ? { left, bottom: Math.max(8, window.innerHeight - anchor.top + 6), width }
+    : { left, top: anchor.bottom + 6, width }
+  const noMatch = groups.every((g) => g.filtered.length === 0)
+  // 任务里记的模型在当前配置里已不存在（供应商被删/模型被下架）时，补一条「当前设置」免得选中态凭空消失
+  const currentMissing =
+    Boolean(model) &&
+    !providers.some((p) => {
+      if (providerId && p.id !== providerId) return false
+      if (p.model === model) return true
+      return p.models?.includes(model) ?? false
+    })
+
+  return createPortal(
+    <>
+      <div
+        className="menu-mask sch-model-mask"
+        onClick={(e) => {
+          e.stopPropagation()
+          onClose()
+        }}
+      />
+      <div
+        className="menu model-menu sch-model-menu"
+        style={style}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="menu-label">搜索模型</div>
+        <input
+          className="menu-search"
+          autoFocus
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="按名字过滤…"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation()
+              onClose()
+            }
+          }}
+        />
+        <div className="menu-scroll">
+          {!needle && (
+            <div className="menu-group">
+              <div className="menu-group-name">默认</div>
+              <button
+                type="button"
+                className={`menu-row${model ? '' : ' active'}`}
+                onClick={() => {
+                  onPick('', '')
+                  onClose()
+                }}
+              >
+                <span className="menu-row-text">跟随全局设置</span>
+                {!model && <span className="menu-check">✓</span>}
+              </button>
+            </div>
+          )}
+          {currentMissing && (
+            <div className="menu-group">
+              <div className="menu-group-name">当前设置</div>
+              <button type="button" className="menu-row active" onClick={onClose}>
+                <span className="menu-row-text">{model}</span>
+                <span className="menu-check">✓</span>
+              </button>
+            </div>
+          )}
+          {noMatch && <div className="menu-empty">没有匹配的模型</div>}
+          {groups.map(({ p, name, filtered }) =>
+            filtered.length === 0 ? null : (
+              <div key={p.id} className="menu-group">
+                <div className="menu-group-name">{name}</div>
+                {filtered.map((m) => {
+                  const active = p.id === providerId && m === model
+                  return (
+                    <button
+                      key={`${p.id}-${m}`}
+                      type="button"
+                      className={`menu-row${active ? ' active' : ''}`}
+                      onClick={() => {
+                        onPick(p.id, m)
+                        onClose()
+                      }}
+                    >
+                      <span className="menu-row-text">{m}</span>
+                      {active && <span className="menu-check">✓</span>}
+                    </button>
+                  )
+                })}
+              </div>
+            ),
+          )}
+        </div>
+      </div>
+    </>,
+    document.body,
+  )
+}
+
 interface EditorState {
   editingId: string | null
   name: string
@@ -262,6 +398,8 @@ export function ScheduledTasksView({
 }) {
   const [editor, setEditor] = useState<EditorState | null>(null)
   const [runningId, setRunningId] = useState<string | null>(null)
+  // 模型菜单的锚点矩形（null = 收起）
+  const [modelMenuRect, setModelMenuRect] = useState<DOMRect | null>(null)
 
   const groups = useMemo(() => {
     const set = new Set<string>()
@@ -272,19 +410,7 @@ export function ScheduledTasksView({
     return [...set].sort()
   }, [sessions])
 
-  // 模型选项按「供应商 × 模型」各列一条，避免同名模型分不清是哪家（选定后连同 providerId 一起存）
-  const modelOptions = useMemo(() => {
-    const out: Array<{ key: string; model: string; providerId: string; providerName: string }> = []
-    for (const p of providers) {
-      const list = p.models?.length ? p.models : p.model ? [p.model] : []
-      for (const m of list) {
-        if (!m) continue
-        out.push({ key: `${p.id}::${m}`, model: m, providerId: p.id, providerName: p.name || p.baseURL || p.id })
-      }
-    }
-    return out
-  }, [providers])
-
+  // 旧任务只存了 model 没存 providerId 时，按模型名反查所属供应商（模型选择菜单本身直接按 providers 分组渲染）
   const providerIdForModel = (model: string): string => {
     if (!model) return ''
     const hit =
@@ -294,6 +420,7 @@ export function ScheduledTasksView({
   }
 
   const openBlankModal = () => {
+    setModelMenuRect(null)
     setEditor({
       editingId: null,
       name: '',
@@ -311,6 +438,7 @@ export function ScheduledTasksView({
   }
 
   const openTemplateModal = (tpl: TaskTemplate) => {
+    setModelMenuRect(null)
     setEditor({
       editingId: null,
       name: tpl.name,
@@ -328,6 +456,7 @@ export function ScheduledTasksView({
   }
 
   const openEditModal = (t: ScheduledTaskItem) => {
+    setModelMenuRect(null)
     const parsed = parseCronToForm(t.cron)
     let expiry: ExpiryPreset = 'forever'
     if (t.expiresAt) {
@@ -390,14 +519,12 @@ export function ScheduledTasksView({
 
   const compiledCron = editor ? buildCron(editor.repeat, editor.time, editor.customCron) : ''
   const cronValid = compiledCron.trim().split(/\s+/).length === 5
-  const modelSelectValue = !editor
-    ? ''
-    : !editor.model
-      ? ''
-      : (modelOptions.find((o) => o.providerId === editor.providerId && o.model === editor.model)?.key ??
-        `${editor.providerId}::${editor.model}`)
-  const modelOptionMissing =
-    Boolean(editor?.model) && !modelOptions.some((o) => o.providerId === editor!.providerId && o.model === editor!.model)
+  const modelTriggerText = !editor?.model
+    ? '默认模型'
+    : editor.model
+  const modelTriggerTitle = !editor?.model
+    ? '为该定时任务指定模型（当前跟随全局默认）'
+    : `当前指定：${editor.model}${editor.providerId ? `（${providers.find((p) => p.id === editor.providerId)?.name || editor.providerId}）` : ''}`
 
   return (
     <div className="sch-page">
@@ -599,33 +726,21 @@ export function ScheduledTasksView({
                 </div>
 
                 <div className="sch-prompt-bar-right">
-                  <label className="sch-inline-select" title="为该定时任务指定模型（留空使用全局默认）">
+                  <button
+                    type="button"
+                    className="sch-inline-select sch-model-trigger"
+                    title={modelTriggerTitle}
+                    aria-haspopup="listbox"
+                    aria-expanded={Boolean(modelMenuRect)}
+                    onClick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect()
+                      setModelMenuRect((cur) => (cur ? null : r))
+                    }}
+                  >
                     <span className="sch-inline-ico" aria-hidden>⚡</span>
-                    <select
-                      value={modelSelectValue}
-                      onChange={(e) => {
-                        const v = e.target.value
-                        if (!v) {
-                          setEditor({ ...editor, model: '', providerId: '' })
-                          return
-                        }
-                        const sep = v.indexOf('::')
-                        setEditor({ ...editor, providerId: v.slice(0, sep), model: v.slice(sep + 2) })
-                      }}
-                    >
-                      <option value="">默认模型（跟随全局设置）</option>
-                      {modelOptions.map((o) => (
-                        <option key={o.key} value={o.key}>
-                          {o.model}（{o.providerName}）
-                        </option>
-                      ))}
-                      {modelOptionMissing && (
-                        <option value={modelSelectValue}>
-                          {editor.model}（{editor.providerId || '未指定供应商'} · 当前设置）
-                        </option>
-                      )}
-                    </select>
-                  </label>
+                    <span className="sch-model-trigger-name">{modelTriggerText}</span>
+                    <span className="sch-model-trigger-chev" aria-hidden>▾</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -705,6 +820,17 @@ export function ScheduledTasksView({
             </div>
           </div>
         </div>
+      )}
+
+      {editor && modelMenuRect && (
+        <ScheduleModelMenu
+          anchor={modelMenuRect}
+          providers={providers}
+          model={editor.model}
+          providerId={editor.providerId}
+          onPick={(pid, m) => setEditor({ ...editor, providerId: pid, model: m })}
+          onClose={() => setModelMenuRect(null)}
+        />
       )}
     </div>
   )

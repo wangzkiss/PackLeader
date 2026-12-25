@@ -4,11 +4,11 @@
  * 全部规则严格作用域在 :root[data-ui-style='refined']，绝不污染 classic 模式。
  * ========================================================================== */
 
-/* 经典模式下隐藏精装版专属辅助装饰钩子 */
-.win-actions-sep,
-.side-search-ico,
-.side-foot-dot,
-.provider-proto-tag {
+/* 辅助装饰钩子默认隐藏，由各界面风格主题（refined / classic）按自身规范显式启用 */
+:root:not([data-ui-style='refined']):not([data-ui-style='classic']) .win-actions-sep,
+:root:not([data-ui-style='refined']):not([data-ui-style='classic']) .side-search-ico,
+:root:not([data-ui-style='refined']):not([data-ui-style='classic']) .side-foot-dot,
+:root:not([data-ui-style='refined']):not([data-ui-style='classic']) .provider-proto-tag {
   display: none;
 }
 

@@ -246,7 +246,7 @@ export function GeneralSettingsPanel({
                 {
                   id: 'classic' as UiStyle,
                   label: '经典版',
-                  title: '全宽铺满对话流与经典纯蓝气泡',
+                  title: '全宽流式工作台、扁平清晰边框与紧凑工程时间轴',
                 },
               ]
             ).map((opt) => (

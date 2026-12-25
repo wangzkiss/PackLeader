@@ -1722,6 +1722,7 @@ export default function App() {
       {state.dialog && (
         <SessionDialog
           d={state.dialog}
+          groups={[...new Set(state.sessions.map((session) => session.group.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'))}
           onValue={(value) => dispatch({ type: 'dialog-value', value })}
           onConfirm={confirmDialog}
           onClose={() => dispatch({ type: 'close-dialog' })}

@@ -3,6 +3,7 @@ import type { DialogState } from '../store'
 
 interface Props {
   d: DialogState
+  groups: string[]
   onValue: (v: string) => void
   onConfirm: () => void
   onClose: () => void
@@ -14,7 +15,7 @@ const TITLES: Record<DialogState['kind'], string> = {
   delete: '删除会话',
 }
 
-export function SessionDialog({ d, onValue, onConfirm, onClose }: Props) {
+export function SessionDialog({ d, groups, onValue, onConfirm, onClose }: Props) {
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -84,6 +85,7 @@ export function SessionDialog({ d, onValue, onConfirm, onClose }: Props) {
           {d.kind === 'rename' ? '新标题' : '分组名（留空 = 取消分组）'}
           <input
             ref={inputRef}
+            list={d.kind === 'group' ? 'session-group-options' : undefined}
             value={d.value}
             onChange={(e) => onValue(e.target.value)}
             onKeyDown={(e) => {
@@ -92,6 +94,11 @@ export function SessionDialog({ d, onValue, onConfirm, onClose }: Props) {
             }}
             placeholder={d.kind === 'group' ? '例如：前端重构' : '给这个会话起个名字'}
           />
+          {d.kind === 'group' && (
+            <datalist id="session-group-options">
+              {groups.map((group) => <option key={group} value={group} />)}
+            </datalist>
+          )}
         </label>
         <div className="settings-foot">
           <button className="ghost" onClick={onClose}>

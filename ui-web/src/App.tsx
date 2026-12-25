@@ -1290,7 +1290,7 @@ export default function App() {
                   ))}
                 </div>
               )}
-              <div style={{ height: virt.getTotalSize(), position: 'relative' }}>
+              <div className="stream-inner" style={{ height: virt.getTotalSize(), position: 'relative' }}>
                 {virt.getVirtualItems().map((vi) => {
                   const item = items[vi.index]!
                   return (

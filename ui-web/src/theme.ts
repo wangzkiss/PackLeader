@@ -10,6 +10,7 @@ import { setDeskZoom } from './bridge'
 
 export type ThemeMode = 'system' | 'light' | 'dark'
 export type ContrastMode = 'default' | 'strong'
+export type UiStyle = 'refined' | 'classic'
 
 export interface ThemePalette {
   preset: string
@@ -21,6 +22,7 @@ export interface ThemePalette {
 export interface AppearanceConfig {
   theme: ThemeMode
   contrast: ContrastMode
+  uiStyle: UiStyle
   fontSize: number
   dark: ThemePalette
   light: ThemePalette
@@ -85,6 +87,7 @@ export function zoomToFontSize(zoom: number): number {
 export const DEFAULT_APPEARANCE: AppearanceConfig = {
   theme: 'dark',
   contrast: 'default',
+  uiStyle: 'refined',
   fontSize: 16,
   dark: {
     preset: DARK_PRESETS[0]!.id,
@@ -162,6 +165,7 @@ export function loadAppearance(): AppearanceConfig {
       const o = JSON.parse(raw) as Partial<AppearanceConfig>
       const theme: ThemeMode = o.theme === 'system' || o.theme === 'light' || o.theme === 'dark' ? o.theme : DEFAULT_APPEARANCE.theme
       const contrast: ContrastMode = o.contrast === 'strong' || o.contrast === 'default' ? o.contrast : DEFAULT_APPEARANCE.contrast
+      const uiStyle: UiStyle = o.uiStyle === 'classic' || o.uiStyle === 'refined' ? o.uiStyle : DEFAULT_APPEARANCE.uiStyle
       const fontSize =
         typeof o.fontSize === 'number' && Number.isFinite(o.fontSize)
           ? Math.max(11, Math.min(18, Math.round(o.fontSize)))
@@ -169,6 +173,7 @@ export function loadAppearance(): AppearanceConfig {
       return {
         theme,
         contrast,
+        uiStyle,
         fontSize,
         dark: coercePalette(o.dark, DEFAULT_APPEARANCE.dark),
         light: coercePalette(o.light, DEFAULT_APPEARANCE.light),
@@ -233,6 +238,7 @@ export function applyAppearance(cfg: AppearanceConfig): void {
 
   root.dataset.theme = kind
   root.dataset.contrast = cfg.contrast
+  root.dataset.uiStyle = cfg.uiStyle
   s.colorScheme = kind
   // 桌面 WebView2 环境下由 ZoomFactor 统一缩放整个界面，CSS 基准保持 13px 防止双重放大；
   // 浏览器开发模式下回退为直接调整 --user-font-size

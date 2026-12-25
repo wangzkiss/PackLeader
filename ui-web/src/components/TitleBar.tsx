@@ -243,6 +243,7 @@ export function TitleBar({
             <path d="M4.2 6.2 5.8 8 4.2 9.8" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </button>
+        <span className="win-actions-sep" aria-hidden />
         <button className="win-btn" title="最小化" onClick={() => windowAction('minimize')}>
           <span className="glyph">&#xE921;</span>
         </button>

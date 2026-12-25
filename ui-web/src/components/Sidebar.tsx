@@ -144,6 +144,12 @@ function SidebarView({
         <span>新对话</span>
       </button>
       <div className="side-search-wrap">
+        <span className="side-search-ico" aria-hidden>
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+            <circle cx="7.2" cy="7.2" r="4.6" stroke="currentColor" strokeWidth="1.4" />
+            <path d="M10.8 10.8 14 14" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
+        </span>
         <input
           className="side-search"
           value={searchQuery}
@@ -361,6 +367,7 @@ function SidebarView({
       </div>
       <div className="side-foot">
         <span className="side-foot-status">
+          <span className={`side-foot-dot${busy || bgRunningCount > 0 ? ' busy' : ''}`} aria-hidden />
           {busy && bgRunningCount > 0
             ? `运行中 · 另有 ${bgRunningCount} 个后台会话`
             : busy

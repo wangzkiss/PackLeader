@@ -13,6 +13,7 @@ import {
   type ContrastMode,
   type ThemeMode,
   type ThemePalette,
+  type UiStyle,
 } from '../theme'
 import { hasWebView, onShellMessage, openDefaultAppsSettings, registerFileAssoc } from '../bridge'
 import { FontSettings } from './FontSettings'
@@ -227,6 +228,37 @@ export function GeneralSettingsPanel({
                 onClick={() => update({ ...cfg, theme: opt.id })}
               >
                 {opt.icon}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="gen-row">
+          <span className="gen-row-label">界面风格</span>
+          <div className="gen-seg" role="radiogroup" aria-label="界面风格">
+            {(
+              [
+                {
+                  id: 'refined' as UiStyle,
+                  label: '精装版',
+                  title: '居中黄金阅读列、深邃微渐变气泡、一体化过程条与光感输入舱',
+                },
+                {
+                  id: 'classic' as UiStyle,
+                  label: '经典版',
+                  title: '全宽铺满对话流与经典纯蓝气泡',
+                },
+              ]
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`gen-seg-btn${cfg.uiStyle === opt.id ? ' active' : ''}`}
+                title={opt.title}
+                aria-pressed={cfg.uiStyle === opt.id}
+                onClick={() => update({ ...cfg, uiStyle: opt.id })}
+              >
+                {opt.label}
               </button>
             ))}
           </div>

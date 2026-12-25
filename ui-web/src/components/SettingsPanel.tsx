@@ -669,9 +669,18 @@ export function SettingsPanel({
     (!api && (/^codex:\/\//i.test(baseURL.trim()) || /\/codex(?:\/v\d+)?$/i.test(baseURL.trim().replace(/\/+$/, ''))))
   const isCodexLocal = /^codex:\/\//i.test(baseURL.trim())
 
+  const providerProtoTag = (p: Provider): string => {
+    const u = (p.baseURL ?? '').trim().toLowerCase()
+    if (p.api === 'agy-cli' || u.startsWith('agy://')) return 'ACP'
+    if (p.api === 'codex-cli' || u.startsWith('codex://') || /\/codex(?:\/v\d+)?$/.test(u.replace(/\/+$/, ''))) return 'Codex'
+    if (p.api === 'anthropic' || /\/anthropic\b/.test(u)) return 'Anthropic'
+    if (p.api === 'openai-responses' || /\/responses\b/.test(u)) return 'Responses'
+    return 'OpenAI'
+  }
+
   return (
     <div className="settings-mask" onClick={handleClose}>
-      <div className="settings" onClick={(e) => e.stopPropagation()}>
+      <div className={`settings${section === 'providers' ? ' settings-providers-modal' : ''}`} onClick={(e) => e.stopPropagation()}>
         <div className="settings-title settings-title-bar">
           <span>模型设置</span>
           <div className="settings-seg" role="tablist">
@@ -716,25 +725,29 @@ export function SettingsPanel({
           支持 OpenAI、Anthropic、Antigravity CLI 及本机 Codex CLI（本地 CLI 无需填写 API Key）。已有供应商修改后自动保存并立即生效；新增供应商请点击「保存此供应商」。
         </div>
 
-        <div className="settings-scroll">
-          <div className="settings-label">供应商（点一行就切到这家）</div>
-          <div className="provider-list">
-            {providers.map((p) => (
-              <button key={p.id} type="button" className={`provider-row${p.id === selected ? ' active' : ''}`} onClick={() => pick(p.id)}>
-                <span className="provider-name">
-                  {p.name || p.baseURL}
-                  {p.id === activeProvider && <span className="provider-cur">当前</span>}
-                </span>
-                <span className="provider-endpoint">
-                  {p.baseURL} · {p.model}
-                </span>
+        <div className="settings-scroll settings-providers-layout">
+          <div className="settings-providers-side">
+            <div className="settings-label">供应商（点一行就切到这家）</div>
+            <div className="provider-list">
+              {providers.map((p) => (
+                <button key={p.id} type="button" className={`provider-row${p.id === selected ? ' active' : ''}`} onClick={() => pick(p.id)}>
+                  <span className="provider-name">
+                    <span className="provider-name-text">{p.name || p.baseURL}</span>
+                    {p.id === activeProvider && <span className="provider-cur">当前</span>}
+                    <span className="provider-proto-tag mono">{providerProtoTag(p)}</span>
+                  </span>
+                  <span className="provider-endpoint">
+                    {p.baseURL} · {p.model}
+                  </span>
+                </button>
+              ))}
+              <button type="button" className={`provider-row add${isNew ? ' active' : ''}`} onClick={startNewProvider}>
+                ＋ 新增供应商
               </button>
-            ))}
-            <button type="button" className={`provider-row add${isNew ? ' active' : ''}`} onClick={startNewProvider}>
-              ＋ 新增供应商
-            </button>
+            </div>
           </div>
 
+          <div className="settings-providers-detail">
           <div className="provider-editor">
             <div className="provider-editor-head">
               <div className="provider-editor-title">
@@ -1222,6 +1235,7 @@ export function SettingsPanel({
             />
             <span>模型支持看图（图片会作为图片发过去，不是只给路径）</span>
           </label>
+          </div>
 
         </div>
         </>

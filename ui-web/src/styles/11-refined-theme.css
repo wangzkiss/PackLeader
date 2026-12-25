@@ -1,0 +1,787 @@
+/* ==========================================================================
+ * PackLeader 精装主题（UiStyle = "refined"）
+ * 可在「通用设置 → 外观 → 界面风格」中与「经典版（classic）」随时热切换。
+ * 全部规则严格作用域在 :root[data-ui-style='refined']，绝不污染 classic 模式。
+ * ========================================================================== */
+
+/* 经典模式下隐藏精装版专属辅助装饰钩子 */
+.win-actions-sep,
+.side-search-ico,
+.side-foot-dot,
+.provider-proto-tag {
+  display: none;
+}
+
+/* ---------------- 1. 顶栏（TitleBar）精细分区 ---------------- */
+:root[data-ui-style='refined'] .titlebar {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.022) 0%, transparent 100%), var(--title);
+}
+
+:root[data-ui-style='refined'] .title-pill {
+  padding: 5px 15px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+:root[data-ui-style='refined'] .title-dot.on {
+  background: #34d399;
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.16);
+}
+
+:root[data-ui-style='refined'] .win-actions-sep {
+  display: inline-block;
+  width: 1px;
+  height: 16px;
+  align-self: center;
+  margin: 0 4px;
+  background: var(--border);
+}
+
+:root[data-ui-style='refined'] .gear-btn {
+  width: 34px;
+  height: 32px;
+  align-self: center;
+  border-radius: 8px;
+  margin: 0 1px;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+:root[data-ui-style='refined'] .gear-btn:hover {
+  background: rgba(255, 255, 255, 0.075);
+}
+
+/* ---------------- 2. 左侧边栏（Sidebar）统一圆角、树状线与高亮竖条 ---------------- */
+:root[data-ui-style='refined'] .new-chat {
+  height: 35px;
+  margin: 14px 12px 8px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent, #3b82f6) 16%, rgba(255, 255, 255, 0.04)) 0%,
+    color-mix(in srgb, var(--accent, #3b82f6) 9%, rgba(255, 255, 255, 0.02)) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 28%, var(--border));
+  color: var(--text);
+  font-weight: 500;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+:root[data-ui-style='refined'] .new-chat:hover {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent, #3b82f6) 24%, rgba(255, 255, 255, 0.06)) 0%,
+    color-mix(in srgb, var(--accent, #3b82f6) 14%, rgba(255, 255, 255, 0.03)) 100%
+  );
+  border-color: color-mix(in srgb, var(--accent, #3b82f6) 44%, var(--border-2));
+}
+
+:root[data-ui-style='refined'] .new-chat .plus {
+  color: color-mix(in srgb, var(--accent, #60a5fa) 85%, #ffffff);
+}
+
+:root[data-ui-style='refined'] .side-search-wrap {
+  position: relative;
+  margin: 0 12px 10px;
+}
+
+:root[data-ui-style='refined'] .side-search-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--faint);
+  pointer-events: none;
+}
+
+:root[data-ui-style='refined'] .side-search {
+  width: 100%;
+  height: 32px;
+  padding-left: 30px;
+  border-radius: 9px;
+  background: var(--sunken);
+  border: 1px solid var(--divider);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+:root[data-ui-style='refined'] .side-search:focus {
+  border-color: color-mix(in srgb, var(--accent, #3b82f6) 50%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #3b82f6) 14%, transparent);
+}
+
+:root[data-ui-style='refined'] .group.named {
+  position: relative;
+}
+
+:root[data-ui-style='refined'] .group.named .session-row {
+  margin-left: 16px;
+  padding-left: 12px;
+  border-left: 1px solid rgba(255, 255, 255, 0.065);
+  border-radius: 0 10px 10px 0;
+}
+
+:root[data-ui-style='refined'] .session-row {
+  border-radius: 10px;
+  border: 1px solid transparent;
+  padding: 8px 11px;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+:root[data-ui-style='refined'] .session-row.active {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent, #3b82f6) 18%, transparent) 0%,
+    color-mix(in srgb, var(--accent, #3b82f6) 7%, transparent) 100%
+  );
+  border-color: color-mix(in srgb, var(--accent, #3b82f6) 28%, transparent);
+  border-left-color: color-mix(in srgb, var(--accent, #3b82f6) 28%, transparent);
+  border-radius: 10px;
+}
+
+:root[data-ui-style='refined'] .session-row.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--accent, #3b82f6);
+}
+
+:root[data-ui-style='refined'] .side-foot {
+  padding: 9px 12px;
+  border-top: 1px solid var(--divider);
+  background: rgba(0, 0, 0, 0.14);
+}
+
+:root[data-ui-style='refined'] .side-foot-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+:root[data-ui-style='refined'] .side-foot-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.14);
+  flex-shrink: 0;
+}
+
+:root[data-ui-style='refined'] .side-foot-dot.busy {
+  background: var(--accent, #60a5fa);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #3b82f6) 22%, transparent);
+  animation: breath 0.9s ease-in-out infinite alternate;
+}
+
+:root[data-ui-style='refined'] .side-foot-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+/* ---------------- 3. 黄金阅读居中列 & 轮次刻度尺降噪 ---------------- */
+:root[data-ui-style='refined'] .stream {
+  padding: 20px 28px 18px 8px;
+}
+
+:root[data-ui-style='refined'] .stream:first-child {
+  padding-left: 28px;
+}
+
+:root[data-ui-style='refined'] .stream-inner {
+  max-width: 940px;
+  margin: 0 auto;
+}
+
+:root[data-ui-style='refined'] .rail {
+  opacity: 0.55;
+  transition: opacity 0.18s ease;
+}
+
+:root[data-ui-style='refined'] .rail:hover {
+  opacity: 1;
+}
+
+/* ---------------- 4. 用户消息气泡：克制深邃的主题微渐变 ---------------- */
+:root[data-ui-style='refined'] .user-row {
+  margin: 10px 0 14px;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+:root[data-ui-style='refined'] .user-bubble {
+  max-width: min(640px, 84%);
+  padding: 11px 16px;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent, #3b82f6) 26%, var(--raised)) 0%,
+    color-mix(in srgb, var(--accent, #3b82f6) 16%, var(--card)) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 34%, rgba(255, 255, 255, 0.08));
+  border-radius: 18px 18px 5px 18px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+:root[data-ui-style='refined'] .user-text {
+  color: var(--text);
+}
+
+:root[data-ui-style='refined'] .user-actions {
+  padding: 3px 4px;
+  border-radius: 9px;
+  background: var(--popover);
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+
+/* ---------------- 5. 助手轮次头 & 执行过程条卡片化 ---------------- */
+:root[data-ui-style='refined'] .turn {
+  margin: 0 0 14px;
+}
+
+:root[data-ui-style='refined'] .turn-head {
+  padding: 7px 12px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.024);
+  border: 1px solid var(--divider);
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+:root[data-ui-style='refined'] .turn-head:not(.static):hover {
+  background: rgba(255, 255, 255, 0.045);
+  border-color: var(--border);
+}
+
+:root[data-ui-style='refined'] .turn-dot.done {
+  background: #34d399;
+  box-shadow: 0 0 0 2.5px rgba(52, 211, 153, 0.14);
+}
+
+:root[data-ui-style='refined'] .turn-sum-line {
+  margin-top: 4px;
+}
+
+:root[data-ui-style='refined'] .proc-head {
+  border-radius: 9px;
+}
+
+/* ---------------- 6. 底部悬浮指令台（Composer） ---------------- */
+:root[data-ui-style='refined'] .think-strip-wrap {
+  max-width: 988px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+:root[data-ui-style='refined'] .dock {
+  max-width: 988px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 24px 16px;
+}
+
+:root[data-ui-style='refined'] .composer {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.032) 0%, rgba(255, 255, 255, 0.01) 100%), var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 12px 12px 10px 14px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+:root[data-ui-style='refined'] .composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent, #3b82f6) 52%, rgba(255, 255, 255, 0.14));
+  box-shadow:
+    0 12px 34px rgba(0, 0, 0, 0.38),
+    0 0 0 3px color-mix(in srgb, var(--accent, #3b82f6) 13%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+:root[data-ui-style='refined'] .composer-foot .pill {
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid var(--divider);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+:root[data-ui-style='refined'] .composer-foot .pill:hover {
+  border-color: var(--border-2);
+  background: rgba(255, 255, 255, 0.065);
+}
+
+:root[data-ui-style='refined'] .send-btn {
+  border-radius: 10px;
+  background: var(--accent, #3b82f6);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent, #3b82f6) 35%, transparent);
+  transition: filter 0.14s ease, transform 0.12s ease, opacity 0.14s ease;
+}
+
+:root[data-ui-style='refined'] .send-btn:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+:root[data-ui-style='refined'] .send-btn:disabled {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--faint);
+  box-shadow: none;
+  opacity: 0.7;
+}
+
+/* ---------------- 7. 浅色模式精装主题适配 ---------------- */
+:root[data-theme='light'][data-ui-style='refined'] .titlebar {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.7) 0%, transparent 100%), var(--title);
+}
+
+:root[data-theme='light'][data-ui-style='refined'] .title-pill {
+  background: rgba(15, 23, 42, 0.045);
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='light'][data-ui-style='refined'] .group.named .session-row {
+  border-left-color: rgba(15, 23, 42, 0.1);
+}
+
+:root[data-theme='light'][data-ui-style='refined'] .side-foot {
+  background: rgba(15, 23, 42, 0.025);
+}
+
+:root[data-theme='light'][data-ui-style='refined'] .user-bubble {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent, #2563eb) 14%, #ffffff) 0%,
+    color-mix(in srgb, var(--accent, #2563eb) 8%, #f8fafc) 100%
+  );
+  border-color: color-mix(in srgb, var(--accent, #2563eb) 28%, rgba(15, 23, 42, 0.08));
+  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.06);
+}
+
+:root[data-theme='light'][data-ui-style='refined'] .user-text {
+  color: var(--text);
+}
+
+:root[data-theme='light'][data-ui-style='refined'] .turn-head {
+  background: rgba(15, 23, 42, 0.025);
+}
+
+:root[data-theme='light'][data-ui-style='refined'] .turn-head:not(.static):hover {
+  background: rgba(15, 23, 42, 0.045);
+}
+
+:root[data-theme='light'][data-ui-style='refined'] .composer {
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='light'][data-ui-style='refined'] .composer-foot .pill {
+  background: rgba(15, 23, 42, 0.03);
+}
+
+:root[data-theme='light'][data-ui-style='refined'] .send-btn:disabled {
+  background: rgba(15, 23, 42, 0.08);
+}
+
+/* ==========================================================================
+ * 8. 全量弹出界面精装系统（模态窗底座 / 模型设置双栏 / 表单与胶囊开关 / 浮层菜单 / 审批卡）
+ * ========================================================================== */
+
+@keyframes refinedModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes refinedPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* --- 8.1 统一模态窗遮罩与外壳底座 --- */
+:root[data-ui-style='refined'] .settings-mask {
+  background: rgba(6, 8, 12, 0.62);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  align-items: center;
+  padding: 24px;
+}
+
+:root[data-ui-style='refined'] .settings {
+  max-height: min(86vh, 820px);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.026) 0%, transparent 120px), var(--popover, #15171e);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 16px;
+  box-shadow:
+    0 24px 72px rgba(0, 0, 0, 0.62),
+    0 4px 18px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  animation: refinedModalIn 0.15s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root[data-ui-style='refined'] .settings.usage-modal,
+:root[data-ui-style='refined'] .settings.mem-modal {
+  max-height: 90vh;
+}
+
+:root[data-ui-style='refined'] .settings-title {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--divider);
+  letter-spacing: 0.01em;
+}
+
+:root[data-ui-style='refined'] .settings-sub {
+  margin: 10px 0 14px;
+  color: var(--dim);
+  font-size: 0.8462rem;
+}
+
+:root[data-ui-style='refined'] .settings-foot {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--divider);
+}
+
+:root[data-ui-style='refined'] .settings-foot .ghost,
+:root[data-ui-style='refined'] .settings-foot .save,
+:root[data-ui-style='refined'] .settings-foot .danger {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 9px;
+  font-weight: 500;
+  transition: background 0.14s ease, border-color 0.14s ease, filter 0.14s ease;
+}
+
+:root[data-ui-style='refined'] .settings-foot .save {
+  background: var(--accent, #3b82f6);
+  border-color: transparent;
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent, #3b82f6) 35%, transparent);
+}
+
+:root[data-ui-style='refined'] .settings-foot .save:hover:not(:disabled) {
+  filter: brightness(1.09);
+}
+
+/* --- 8.2 模型设置：左列表 + 右详情双栏主从布局 --- */
+:root[data-ui-style='refined'] .settings.settings-providers-modal {
+  width: min(880px, 92vw);
+  height: min(82vh, 760px);
+}
+
+:root[data-ui-style='refined'] .settings-providers-layout {
+  display: grid;
+  grid-template-columns: 242px minmax(0, 1fr);
+  gap: 16px;
+  overflow: hidden;
+  padding-right: 0;
+}
+
+:root[data-ui-style='refined'] .settings-providers-side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 10px;
+  border-right: 1px solid var(--divider);
+}
+
+:root[data-ui-style='refined'] .settings-providers-side > .settings-label {
+  margin-top: 2px;
+  margin-bottom: 8px;
+}
+
+:root[data-ui-style='refined'] .settings-providers-detail {
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+:root[data-ui-style='refined'] .settings-providers-detail .provider-editor {
+  margin-top: 0;
+  border-radius: 12px;
+  padding: 14px 16px 16px;
+  background: rgba(255, 255, 255, 0.022);
+  border: 1px solid var(--border);
+}
+
+@media (max-width: 760px) {
+  :root[data-ui-style='refined'] .settings-providers-layout {
+    display: block;
+    overflow-y: auto;
+    padding-right: 6px;
+  }
+  :root[data-ui-style='refined'] .settings-providers-side {
+    border-right: 0;
+    padding-right: 0;
+    margin-bottom: 14px;
+    overflow: visible;
+  }
+  :root[data-ui-style='refined'] .settings-providers-detail {
+    overflow: visible;
+    padding-right: 0;
+  }
+}
+
+:root[data-ui-style='refined'] .provider-row {
+  position: relative;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--divider);
+  background: rgba(255, 255, 255, 0.018);
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+:root[data-ui-style='refined'] .provider-row:hover {
+  background: rgba(255, 255, 255, 0.045);
+  border-color: var(--border);
+}
+
+:root[data-ui-style='refined'] .provider-row.active {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent, #3b82f6) 18%, transparent) 0%,
+    color-mix(in srgb, var(--accent, #3b82f6) 6%, transparent) 100%
+  );
+  border-color: color-mix(in srgb, var(--accent, #3b82f6) 34%, transparent);
+}
+
+:root[data-ui-style='refined'] .provider-row.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--accent, #3b82f6);
+}
+
+:root[data-ui-style='refined'] .provider-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 500;
+}
+
+:root[data-ui-style='refined'] .provider-name-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-ui-style='refined'] .provider-proto-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  padding: 0 5px;
+  height: 17px;
+  border-radius: 5px;
+  font-size: 0.71rem;
+  color: var(--dim);
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid var(--divider);
+  flex-shrink: 0;
+}
+
+:root[data-ui-style='refined'] .provider-endpoint {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- 8.3 现代输入控件 & 插件胶囊开关 --- */
+:root[data-ui-style='refined'] .settings-input {
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: var(--sunken);
+  border: 1px solid var(--border);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+:root[data-ui-style='refined'] .settings-input:hover {
+  border-color: var(--border-2);
+}
+
+:root[data-ui-style='refined'] .settings-input:focus {
+  border-color: color-mix(in srgb, var(--accent, #3b82f6) 62%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #3b82f6) 15%, transparent);
+}
+
+:root[data-ui-style='refined'] .model-card,
+:root[data-ui-style='refined'] .skill-card {
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+:root[data-ui-style='refined'] .skill-card.on {
+  border-color: color-mix(in srgb, var(--accent, #3b82f6) 38%, transparent);
+  background: color-mix(in srgb, var(--accent, #3b82f6) 6%, rgba(255, 255, 255, 0.02));
+}
+
+/* 插件面板原生 checkbox 升级为现代胶囊开关（Toggle Switch） */
+:root[data-ui-style='refined'] .skill-toggle input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 34px;
+  height: 19px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+:root[data-ui-style='refined'] .skill-toggle input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #e5e7eb;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), background 0.18s ease;
+}
+
+:root[data-ui-style='refined'] .skill-toggle input[type='checkbox']:checked {
+  background: var(--accent, #3b82f6);
+  border-color: color-mix(in srgb, var(--accent, #3b82f6) 80%, #ffffff);
+}
+
+:root[data-ui-style='refined'] .skill-toggle input[type='checkbox']:checked::after {
+  transform: translateX(15px);
+  background: #ffffff;
+}
+
+/* --- 8.4 全部轻量弹出菜单与浮层统一规范 --- */
+:root[data-ui-style='refined'] .menu,
+:root[data-ui-style='refined'] .ctx-menu,
+:root[data-ui-style='refined'] .slash-menu,
+:root[data-ui-style='refined'] .wp-popover,
+:root[data-ui-style='refined'] .branch-ctx {
+  background: var(--popover, #15171e);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 12px;
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.56),
+    0 2px 10px rgba(0, 0, 0, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  animation: refinedPopIn 0.11s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root[data-ui-style='refined'] .menu-row,
+:root[data-ui-style='refined'] .mode-row,
+:root[data-ui-style='refined'] .slash-row {
+  border-radius: 8px;
+}
+
+:root[data-ui-style='refined'] .menu-row.active,
+:root[data-ui-style='refined'] .mode-row.active,
+:root[data-ui-style='refined'] .slash-row.active {
+  background: color-mix(in srgb, var(--accent, #3b82f6) 16%, transparent);
+}
+
+/* --- 8.5 对话内嵌弹出卡（权限审批 / 计划审阅 / 提问） --- */
+:root[data-ui-style='refined'] .ask-card {
+  position: relative;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.03) 0%, transparent 100%), var(--popover, #15171e);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  overflow: hidden;
+  animation: refinedPopIn 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root[data-ui-style='refined'] .ask-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+}
+
+:root[data-ui-style='refined'] .ask-card.approval::before {
+  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+}
+
+:root[data-ui-style='refined'] .ask-card.plan-card::before {
+  background: linear-gradient(90deg, var(--accent, #3b82f6), #60a5fa);
+}
+
+:root[data-ui-style='refined'] .ask-card.question::before {
+  background: linear-gradient(90deg, #8b5cf6, #a78bfa);
+}
+
+:root[data-ui-style='refined'] .ask-actions button {
+  border-radius: 8px;
+  font-weight: 500;
+}
+
+/* --- 8.6 浅色模式弹出界面精装适配 --- */
+:root[data-theme='light'][data-ui-style='refined'] .settings-mask {
+  background: rgba(15, 23, 42, 0.32);
+}
+
+:root[data-theme='light'][data-ui-style='refined'] .settings {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.1);
+  box-shadow:
+    0 24px 64px rgba(15, 23, 42, 0.18),
+    0 4px 16px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='light'][data-ui-style='refined'] .settings-providers-detail .provider-editor,
+:root[data-theme='light'][data-ui-style='refined'] .skill-card {
+  background: rgba(15, 23, 42, 0.02);
+  border-color: rgba(15, 23, 42, 0.09);
+}
+
+:root[data-theme='light'][data-ui-style='refined'] .provider-proto-tag {
+  background: rgba(15, 23, 42, 0.05);
+}
+
+:root[data-theme='light'][data-ui-style='refined'] .skill-toggle input[type='checkbox'] {
+  background: rgba(15, 23, 42, 0.16);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+:root[data-theme='light'][data-ui-style='refined'] .menu,
+:root[data-theme='light'][data-ui-style='refined'] .ctx-menu,
+:root[data-theme='light'][data-ui-style='refined'] .slash-menu,
+:root[data-theme='light'][data-ui-style='refined'] .wp-popover,
+:root[data-theme='light'][data-ui-style='refined'] .branch-ctx,
+:root[data-theme='light'][data-ui-style='refined'] .ask-card {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.11);
+  box-shadow:
+    0 16px 40px rgba(15, 23, 42, 0.14),
+    0 2px 8px rgba(15, 23, 42, 0.06);
+}

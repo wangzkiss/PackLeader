@@ -120,7 +120,7 @@ export function PlanCard({
   onDismiss: () => void
 }) {
   return (
-    <div className="ask-card approval">
+    <div className="ask-card approval plan-card">
       <div className="ask-head">
         <span className="ask-badge">审阅计划</span>
         <code className="ask-tool">{plan.title}</code>

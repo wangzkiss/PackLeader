@@ -1513,6 +1513,58 @@
   border-color: rgba(96, 165, 250, 0.65);
 }
 
+/* 「移到分组」可输入下拉：输入框 + 内嵌箭头，菜单复用 .pl-select-menu / .pl-select-opt */
+.dialog-label .dialog-combo {
+  position: relative;
+  display: block;
+  margin-top: 6px;
+}
+
+.dialog-label .dialog-combo input {
+  margin-top: 0;
+  padding-right: 36px;
+}
+
+.dialog-combo-chev {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+
+.dialog-combo-chev:hover {
+  color: var(--text);
+  background: var(--step);
+}
+
+.dialog-combo-chev svg {
+  transition: transform 0.16s ease;
+}
+
+.dialog-combo-chev.open {
+  color: var(--text);
+}
+
+.dialog-combo-chev.open svg {
+  transform: rotate(180deg);
+}
+
+.dialog-combo-menu {
+  padding: 5px;
+}
+
 .settings-head {
   display: flex;
   justify-content: space-between;

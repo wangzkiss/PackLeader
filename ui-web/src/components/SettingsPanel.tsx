@@ -823,7 +823,6 @@ export function SettingsPanel({
                     draftRef.current.baseURL = 'codex://local'
                     setBaseURL('codex://local')
                   }
-                  if (!codexStatus.checked && !codexStatus.installing) onCheckCodex()
                 }
                 scheduleAutoSave(AUTOSAVE_DISCRETE_MS)
               }}
@@ -842,7 +841,7 @@ export function SettingsPanel({
                       {codexStatus.installing
                         ? '正在下载安装 Codex CLI…'
                         : !codexStatus.checked
-                          ? '正在检测本机 Codex CLI…'
+                          ? '尚未检测本机 Codex CLI（点右侧「重新检测」）'
                           : codexStatus.installed
                             ? '本机 Codex CLI 已就绪'
                             : '未检测到本机 Codex CLI'}

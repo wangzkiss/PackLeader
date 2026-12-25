@@ -398,7 +398,6 @@ export default function App() {
         void sendCmd({ cmd: 'cwd', dir: m.path })
       } else if (m.t === 'open-settings') {
         void sendCmd({ cmd: 'load-config' })
-        void sendCmd({ cmd: 'codex-status' })
         setSkillsOpen(false)
         setFolderOpen(false)
         setSettingsOpen(true)
@@ -625,9 +624,9 @@ export default function App() {
     if (preview) ensureImageUrl(preview)
   }, [preview, ensureImageUrl])
 
+  // 打开设置只拉配置；CLI 检测统一由用户在「CLI 管理」里点「重新检测」手动触发
   const openSettings = useCallback(() => {
     void sendCmd({ cmd: 'load-config' })
-    void sendCmd({ cmd: 'codex-status' })
     setSettingsOpen(true)
   }, [])
 

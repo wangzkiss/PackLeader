@@ -145,7 +145,7 @@ export function CliManagerPanel({
   const [tab, setTab] = useState<'agy' | 'codex'>('agy')
   const [agy, setAgy] = useState<AgyStatusState>({
     checked: false,
-    loading: true,
+    loading: false,
     installed: false,
     path: '',
     agyPath: '',
@@ -196,8 +196,8 @@ export function CliManagerPanel({
     void sendCmd({ cmd: 'agy-conversations' })
   }, [])
 
+  // 进入 CLI 管理不自动检测，由用户点右上角「重新检测」手动触发（登录返回时仍自动刷新一次）
   useEffect(() => {
-    refreshAgy()
     const onFocus = () => {
       if (pendingLoginRef.current) {
         pendingLoginRef.current = false
@@ -387,10 +387,7 @@ export function CliManagerPanel({
           role="tab"
           aria-selected={tab === 'codex'}
           className={`cli-tab${tab === 'codex' ? ' active' : ''}`}
-          onClick={() => {
-            setTab('codex')
-            onCheckCodex()
-          }}
+          onClick={() => setTab('codex')}
         >
           <CodexLogoIcon />
           <span>Codex</span>
@@ -415,9 +412,11 @@ export function CliManagerPanel({
               <span className="cli-status-text">
                 {agy.loading
                   ? '正在检测本机 Antigravity CLI…'
-                  : agy.installed
-                    ? '已检测到'
-                    : '未检测到 Antigravity CLI (agy)'}
+                  : !agy.checked
+                    ? '尚未检测（点右上角「重新检测」）'
+                    : agy.installed
+                      ? '已检测到'
+                      : '未检测到 Antigravity CLI (agy)'}
               </span>
               {agy.installed && agy.path && (
                 <button
@@ -445,8 +444,13 @@ export function CliManagerPanel({
             </button>
           </div>
 
-          {((!agy.installed && agy.checked) || pathEditorOpen) && (
+          {(!agy.installed || pathEditorOpen) && (
             <div className="cli-path-editor">
+              {!agy.installed && !agy.checked && (
+                <div className="cli-empty">
+                  尚未检测本机 Antigravity CLI。点击右上角「重新检测」自动探测，或在下方手动指定 <code>agy.exe</code> 完整路径。
+                </div>
+              )}
               {!agy.installed && agy.checked && (
                 <div className="cli-empty">
                   未在 PATH 或 <code>%LOCALAPPDATA%\agy\bin\agy.exe</code> 找到官方 Antigravity CLI。可在此手动指定 <code>agy.exe</code> 完整路径，或安装登录后点击右上角「重新检测」。
@@ -823,9 +827,13 @@ export function CliManagerPanel({
             <div className="cli-status-left">
               <span className={`cli-dot${codexStatus.installed ? ' on' : ''}`} />
               <span>
-                {codexStatus.installed
-                  ? `已检测到 Codex CLI ${codexStatus.version || ''}`
-                  : '未检测到本机 Codex CLI'}
+                {codexStatus.installing
+                  ? '正在安装 Codex CLI…'
+                  : codexStatus.installed
+                    ? `已检测到 Codex CLI ${codexStatus.version || ''}`
+                    : codexStatus.checked
+                      ? '未检测到本机 Codex CLI'
+                      : '尚未检测本机 Codex CLI（点右上角「重新检测」）'}
               </span>
               {codexStatus.path && <span className="cli-path-pill mono" title={codexStatus.path}>{codexStatus.path}</span>}
             </div>

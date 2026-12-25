@@ -280,11 +280,15 @@ export function parseAgyConversationsOutput(stdout: string): AgyConversationSumm
 /** 解析 `agy login --status` 输出（例如 "Signed in as user@gmail.com (Google OAuth)."） */
 export function parseAgyLoginStatus(stdout: string): AgyAccountInfo {
   const text = stdout.trim()
-  const m = /Signed in as\s+([^\s(]+)(?:\s*\(([^)]+)\))?/i.exec(text)
+  if (!text || /\bnot\s+(?:signed|logged)\s+in\b/i.test(text)) {
+    return { signedIn: false, account: '', authMethod: '' }
+  }
+  const m = /(?:Signed|Logged)\s+in\s+as\s+([^\s(]+)(?:\s*\(([^)]+)\))?/i.exec(text)
   if (m) {
+    const account = m[1]!.replace(/[.,;:]+$/, '').trim()
     return {
-      signedIn: true,
-      account: m[1]!.trim(),
+      signedIn: Boolean(account),
+      account,
       authMethod: (m[2] ?? '').trim(),
     }
   }

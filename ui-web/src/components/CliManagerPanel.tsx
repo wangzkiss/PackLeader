@@ -85,6 +85,19 @@ const RefreshIcon = ({ spinning }: { spinning?: boolean }) => (
   </svg>
 )
 
+const UserIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
+    <circle cx="8" cy="5.5" r="2.6" stroke="currentColor" strokeWidth="1.35" />
+    <path d="M3.2 13.2c.6-2.2 2.4-3.4 4.8-3.4s4.2 1.2 4.8 3.4" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+  </svg>
+)
+
+const quotaLevel = (pct: number): 'good' | 'mid' | 'low' => {
+  if (pct >= 50) return 'good'
+  if (pct >= 20) return 'mid'
+  return 'low'
+}
+
 const fmtReset = (iso: string): string => {
   if (!iso) return ''
   try {
@@ -156,6 +169,7 @@ export function CliManagerPanel({
   const [pathEditorOpen, setPathEditorOpen] = useState(false)
   const [notice, setNotice] = useState('')
   const noticeTimerRef = useRef<number | null>(null)
+  const pendingLoginRef = useRef(false)
 
   const flashNotice = useCallback((msg: string) => {
     setNotice(msg)
@@ -184,7 +198,15 @@ export function CliManagerPanel({
 
   useEffect(() => {
     refreshAgy()
+    const onFocus = () => {
+      if (pendingLoginRef.current) {
+        pendingLoginRef.current = false
+        refreshAgy()
+      }
+    }
+    window.addEventListener('focus', onFocus)
     return () => {
+      window.removeEventListener('focus', onFocus)
       if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current)
     }
   }, [refreshAgy])
@@ -267,6 +289,9 @@ export function CliManagerPanel({
           setAgy((prev) => ({
             ...prev,
             usage: Array.isArray(ev.usage) ? (ev.usage as AgyUsageGroup[]) : prev.usage,
+            signedIn: typeof ev.signedIn === 'boolean' ? ev.signedIn : prev.signedIn,
+            account: typeof ev.account === 'string' ? ev.account : prev.account,
+            authMethod: typeof ev.authMethod === 'string' ? ev.authMethod : prev.authMethod,
             updatedAt: typeof ev.updatedAt === 'number' ? ev.updatedAt : Date.now(),
             usageError: undefined,
           }))
@@ -276,6 +301,7 @@ export function CliManagerPanel({
         return
       }
       if (ev.type === 'agy-login') {
+        if (ev.ok === true) pendingLoginRef.current = true
         flashNotice(String(ev.message ?? ''))
         return
       }
@@ -463,20 +489,47 @@ export function CliManagerPanel({
           {agy.installed && (
             <div className="cli-account-box">
               <div className="cli-account-head">
-                <div className="cli-account-info">
-                  <span className={`cli-account-name${agy.signedIn ? '' : ' muted'}`}>
-                    {agy.signedIn && agy.account ? agy.account : '未登录 Antigravity 账号'}
-                  </span>
-                  <span className="cli-tag subtle" title={agy.authMethod || '本机 agy 授权'}>
-                    {agy.authMethod ? `跟随本机 · ${agy.authMethod}` : '跟随本机'}
-                  </span>
-                  {agyIsDefault && <span className="cli-tag accent">新对话默认</span>}
+                <div className="cli-account-ident">
+                  <div className={`cli-avatar${agy.signedIn && agy.account ? ' signed-in' : ''}`} aria-hidden>
+                    {agy.signedIn && agy.account ? (
+                      <span>{agy.account.trim().charAt(0).toUpperCase()}</span>
+                    ) : (
+                      <UserIcon />
+                    )}
+                    {agy.signedIn && agy.account && <span className="cli-avatar-dot" />}
+                  </div>
+                  <div className="cli-account-meta">
+                    <div className="cli-account-info">
+                      <span
+                        className={`cli-account-name${agy.signedIn && agy.account ? '' : ' muted'}`}
+                        title={agy.account || undefined}
+                      >
+                        {agy.signedIn && agy.account ? agy.account : '未登录 Antigravity 账号'}
+                      </span>
+                      {agy.signedIn && agy.account ? (
+                        <span className="cli-tag ok">已登录</span>
+                      ) : (
+                        <span className="cli-tag subtle">未登录</span>
+                      )}
+                      {agyIsDefault && <span className="cli-tag accent">新对话默认</span>}
+                    </div>
+                    <div className="cli-account-sub">
+                      {agy.signedIn && agy.account
+                        ? agy.authMethod
+                          ? `${agy.authMethod} · 跟随本机 agy 授权`
+                          : '跟随本机 agy 授权'
+                        : '点击右侧「登录账号」完成官方授权后自动同步'}
+                    </div>
+                  </div>
                 </div>
                 <div className="cli-account-acts">
                   <button
                     type="button"
                     className="cli-btn"
-                    onClick={() => void sendCmd({ cmd: 'agy-login' })}
+                    onClick={() => {
+                      pendingLoginRef.current = true
+                      void sendCmd({ cmd: 'agy-login' })
+                    }}
                   >
                     {agy.signedIn ? '切换账号' : '登录账号'}
                   </button>
@@ -506,7 +559,7 @@ export function CliManagerPanel({
               </div>
 
               <div className="cli-quota-head">
-                <span>实时额度</span>
+                <span className="cli-section-label">实时额度</span>
                 <div className="cli-quota-meta">
                   {agy.updatedAt > 0 && <span className="cli-quota-time">上次记录 · {fmtTime(agy.updatedAt)}</span>}
                   <button
@@ -532,30 +585,40 @@ export function CliManagerPanel({
                         <div className="cli-quota-row">
                           <span className="cli-quota-lbl">5 小时</span>
                           <div className="cli-bar">
-                            <div className="cli-bar-fill" style={{ width: `${g.fiveHour.remainingPct}%` }} />
+                            <div
+                              className={`cli-bar-fill ${quotaLevel(g.fiveHour.remainingPct)}`}
+                              style={{ width: `${g.fiveHour.remainingPct}%` }}
+                            />
                           </div>
                           <span className="cli-quota-pct">{g.fiveHour.remainingPct}%</span>
-                          <span className="cli-quota-reset">{fmtReset(g.fiveHour.resetAt)}</span>
+                          <span className={`cli-quota-reset${!g.fiveHour.resetAt && g.fiveHour.remainingPct === 100 ? ' full' : ''}`}>
+                            {g.fiveHour.resetAt ? fmtReset(g.fiveHour.resetAt) : g.fiveHour.remainingPct === 100 ? '已满额' : ''}
+                          </span>
                         </div>
                       )}
                       {g.weekly && (
                         <div className="cli-quota-row">
                           <span className="cli-quota-lbl">每周</span>
                           <div className="cli-bar">
-                            <div className="cli-bar-fill" style={{ width: `${g.weekly.remainingPct}%` }} />
+                            <div
+                              className={`cli-bar-fill ${quotaLevel(g.weekly.remainingPct)}`}
+                              style={{ width: `${g.weekly.remainingPct}%` }}
+                            />
                           </div>
                           <span className="cli-quota-pct">{g.weekly.remainingPct}%</span>
-                          <span className="cli-quota-reset">{fmtReset(g.weekly.resetAt)}</span>
+                          <span className={`cli-quota-reset${!g.weekly.resetAt && g.weekly.remainingPct === 100 ? ' full' : ''}`}>
+                            {g.weekly.resetAt ? fmtReset(g.weekly.resetAt) : g.weekly.remainingPct === 100 ? '已满额' : ''}
+                          </span>
                         </div>
                       )}
                     </div>
                   ))}
                 </div>
               ) : (
-                !agy.loading && <div className="cli-empty">暂无额度数据（点击「登录账号」完成后再点「重新检测」）</div>
+                !agy.loading && <div className="cli-empty">暂无额度数据（点击「登录账号」完成后将自动同步，也可点「重新检测」）</div>
               )}
 
-              <div className="cli-server-row">
+              <div className={`cli-server-row${agy.serverRunning ? ' running' : ''}`}>
                 <div className="cli-server-info">
                   <span className={`cli-dot${agy.serverRunning ? ' on' : ''}`} />
                   <span>

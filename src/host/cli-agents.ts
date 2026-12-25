@@ -89,8 +89,17 @@ export async function handleAgyCommand(
     }
     case 'agy-usage': {
       try {
-        const usage = await fetchAgyUsage(customPath)
-        send({ type: 'agy-usage', ok: true, usage, updatedAt: Date.now() })
+        const [usage, acc] = await Promise.all([
+          fetchAgyUsage(customPath),
+          fetchAgyAccount(customPath).catch(() => undefined),
+        ])
+        send({
+          type: 'agy-usage',
+          ok: true,
+          usage,
+          ...(acc ? { signedIn: acc.signedIn, account: acc.account, authMethod: acc.authMethod } : {}),
+          updatedAt: Date.now(),
+        })
       } catch (e) {
         send({ type: 'agy-usage', ok: false, usage: [], error: (e as Error).message })
       }

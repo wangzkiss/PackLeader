@@ -157,6 +157,7 @@ export const KNOWN_CLIENT_COMMANDS = [
   'agy-server',
   'agy-path',
   'agy-add-dirs',
+  'agy-compact',
   'agy-resume-conv',
   'provider-add',
   'provider-remove',
@@ -257,6 +258,7 @@ export const FAST_CLIENT_COMMANDS: ReadonlySet<ClientCommandName> = new Set<Clie
   'agy-server',
   'agy-add-dirs',
   'agy-path',
+  'agy-compact',
 ])
 
 /** 客户端发往 Host 的强类型命令联合体（保留扩展属性兼容渐进演进） */
@@ -290,6 +292,7 @@ export type ClientCommand =
   | { cmd: 'agy-server'; action?: 'start' | 'stop' | 'restart'; path?: string }
   | { cmd: 'agy-path'; path?: string }
   | { cmd: 'agy-add-dirs'; dirs?: string[] }
+  | { cmd: 'agy-compact'; conversationId?: string; path?: string }
   | { cmd: 'agy-resume-conv'; conversationId: string; title?: string; providerId?: string; model?: string }
   | { cmd: 'skills-list' }
   | { cmd: 'skills-save'; skills: Record<string, { enabled?: boolean; config?: Record<string, unknown> }> }
@@ -350,4 +353,12 @@ export interface HostEventBase {
   at?: number
   session?: string
   [k: string]: unknown
+}
+
+/** 归一化 Antigravity 模型系列名（剥离尾部思考等级后缀），用于判断长会话中途切模型是否会触发 Prompt Cache 失效 */
+export function getAgyModelFamily(model: string): string {
+  return model
+    .trim()
+    .toLowerCase()
+    .replace(/-(none|low|medium|high|xhigh|max)$/i, '')
 }

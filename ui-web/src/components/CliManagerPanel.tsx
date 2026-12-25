@@ -198,6 +198,7 @@ export function CliManagerPanel({
   const [subPanel, setSubPanel] = useState<'none' | 'models' | 'dirs' | 'convs'>('none')
   const [convs, setConvs] = useState<AgyConversationItem[]>([])
   const [convsLoading, setConvsLoading] = useState(false)
+  const [compactingId, setCompactingId] = useState<string | null>(null)
   const [serverBusy, setServerBusy] = useState(false)
   const [addDirs, setAddDirs] = useState<string[]>([])
   const [dirDraft, setDirDraft] = useState('')
@@ -393,10 +394,16 @@ export function CliManagerPanel({
         if (ev.ok === true && Array.isArray(ev.conversations)) {
           setConvs(ev.conversations as AgyConversationItem[])
         }
+        return
+      }
+      if (ev.type === 'agy-compact') {
+        setCompactingId(null)
+        flashNotice(String(ev.message ?? (ev.ok === true ? '压缩完成' : '压缩失败')))
+        if (ev.ok === true) loadConversations()
       }
     })
     return off
-  }, [flashNotice, refreshAgy])
+  }, [flashNotice, loadConversations, refreshAgy])
 
   const saveAgyPath = (nextPath: string) => {
     void sendCmd({ cmd: 'agy-path', path: nextPath.trim() })
@@ -419,13 +426,16 @@ export function CliManagerPanel({
       return
     }
     const modelIds = agy.models.map((m) => m.id)
+    // 默认优先选择性价比更高的 Hydrogen，避免日常轻任务直接跑高倍率 Neon/Claude 消耗额度
     const defaultModel =
-      modelIds.find((id) => /neon-medium/i.test(id)) ||
+      modelIds.find((id) => /hydrogen-medium/i.test(id)) ||
+      modelIds.find((id) => /hydrogen-low/i.test(id)) ||
       modelIds.find((id) => /carbon-medium/i.test(id)) ||
+      modelIds.find((id) => /neon-medium/i.test(id)) ||
       modelIds[0] ||
-      'gemini-4-neon-medium'
+      'gemini-4-hydrogen-medium'
     onEnableAgy(modelIds.length ? modelIds : [defaultModel], defaultModel)
-    flashNotice('已启用 Antigravity CLI 并同步模型到模型选择器')
+    flashNotice(`已启用 Antigravity CLI（默认高性价比模型 ${defaultModel}）并同步模型列表`)
   }
 
   const toggleSubPanel = (next: 'models' | 'dirs' | 'convs') => {
@@ -710,6 +720,10 @@ export function CliManagerPanel({
                 !agy.loading && <div className="cli-empty">暂无额度数据（点击「登录账号」完成后将自动同步，也可点「重新检测」）</div>
               )}
 
+              <div className="cli-quota-time" style={{ marginTop: 6, lineHeight: 1.5 }}>
+                省额度建议：日常优先用 Hydrogen，复杂任务再切 Neon / Carbon；长会话尽量不中途跨模型切换（上下文 ≥120k 将自动压缩）。
+              </div>
+
               <div className={`cli-server-row${agy.serverRunning ? ' running' : ''}`}>
                 <div className="cli-server-info">
                   <span className={`cli-dot${agy.serverRunning ? ' on' : ''}`} />
@@ -864,15 +878,29 @@ export function CliManagerPanel({
                 <div className="cli-conv-list">
                   <div className="cli-conv-head">
                     <span className="cli-quota-time">本机 Antigravity 历史会话</span>
-                    <button
-                      type="button"
-                      className="cli-link-btn cli-icon-text"
-                      disabled={convsLoading}
-                      onClick={loadConversations}
-                    >
-                      <RefreshIcon spinning={convsLoading} />
-                      <span>{convsLoading ? '刷新中…' : '刷新列表'}</span>
-                    </button>
+                    <div className="cli-account-acts">
+                      <button
+                        type="button"
+                        className="cli-link-btn"
+                        disabled={Boolean(compactingId) || convs.length === 0}
+                        title="调用 agy conversations compact --yes 压缩全部空闲历史会话，节省后续续接额度"
+                        onClick={() => {
+                          setCompactingId('__all__')
+                          void sendCmd({ cmd: 'agy-compact' })
+                        }}
+                      >
+                        {compactingId === '__all__' ? '压缩中…' : '压缩空闲会话'}
+                      </button>
+                      <button
+                        type="button"
+                        className="cli-link-btn cli-icon-text"
+                        disabled={convsLoading}
+                        onClick={loadConversations}
+                      >
+                        <RefreshIcon spinning={convsLoading} />
+                        <span>{convsLoading ? '刷新中…' : '刷新列表'}</span>
+                      </button>
+                    </div>
                   </div>
                   {convsLoading && convs.length === 0 ? (
                     <div className="cli-empty">正在读取 Antigravity 历史会话…</div>
@@ -887,20 +915,38 @@ export function CliManagerPanel({
                             {c.modified} · {c.size} · {c.id.slice(0, 8)}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          className="cli-btn"
-                          onClick={() => {
-                            if (!agyProvider) {
-                              toggleAgyEnabled()
-                              flashNotice('已启用 Antigravity，请再次点击「继续对话」')
-                              return
+                        <div className="cli-account-acts">
+                          <button
+                            type="button"
+                            className="cli-btn"
+                            disabled={Boolean(compactingId) || (c.status !== '' && c.status !== 'idle')}
+                            title={
+                              c.status && c.status !== 'idle'
+                                ? `会话状态为 ${c.status}，仅空闲会话可压缩`
+                                : '压缩该会话上下文以节省额度'
                             }
-                            onResumeAgyConv(c.id, c.title, agyProvider.id, agyProvider.model)
-                          }}
-                        >
-                          继续对话
-                        </button>
+                            onClick={() => {
+                              setCompactingId(c.id)
+                              void sendCmd({ cmd: 'agy-compact', conversationId: c.id })
+                            }}
+                          >
+                            {compactingId === c.id ? '压缩中…' : '压缩'}
+                          </button>
+                          <button
+                            type="button"
+                            className="cli-btn"
+                            onClick={() => {
+                              if (!agyProvider) {
+                                toggleAgyEnabled()
+                                flashNotice('已启用 Antigravity，请再次点击「继续对话」')
+                                return
+                              }
+                              onResumeAgyConv(c.id, c.title, agyProvider.id, agyProvider.model)
+                            }}
+                          >
+                            继续对话
+                          </button>
+                        </div>
                       </div>
                     ))
                   )}

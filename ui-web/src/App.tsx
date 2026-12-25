@@ -26,6 +26,7 @@ import {
 import { applyAppearance, loadAppearance, stepAppearanceFontSize } from './theme'
 import { loadWebPlugins, saveWebPlugins, type WebPluginItem } from './webPlugins'
 import { initialState, reducer, type QueuedMessage } from './store'
+import { getAgyModelFamily } from '../../src/shared/protocol.ts'
 import type { HostEvent, Mode, NovelStatusReport, ReasoningEffort, SessionItem, UsageRange, UsageReport } from './types'
 import { TitleBar } from './components/TitleBar'
 import { GeneralSettingsPanel } from './components/GeneralSettingsPanel'
@@ -844,8 +845,10 @@ export default function App() {
           return
         }
         if (head === '/model') {
-          if (arg) void sendCmd({ cmd: 'model', model: arg })
-          else dispatch({ type: 'event', e: { type: 'notice', text: '用法：/model <模型名>' } })
+          if (arg) {
+            warnAgyCrossModelSwitch(arg)
+            void sendCmd({ cmd: 'model', model: arg })
+          } else dispatch({ type: 'event', e: { type: 'notice', text: '用法：/model <模型名>' } })
           return
         }
         if (head === '/cost') {
@@ -962,6 +965,29 @@ export default function App() {
 
   const openModeMenu = useCallback((rect: DOMRect) => openMenu('mode', rect), [openMenu])
   const openModelMenu = useCallback((rect: DOMRect) => openMenu('model', rect), [openMenu])
+
+  // 长会话中途跨模型切换提醒：Antigravity 切到不同模型系列会使 Prompt Cache 失效，明显增加额度消耗
+  const warnAgyCrossModelSwitch = useCallback(
+    (nextModel: string, nextProviderId?: string) => {
+      const ctxTokens = state.usage.latestPrompt
+      if (ctxTokens < 50_000 || !state.model || !nextModel) return
+      const curProvider = state.providers.find((p) => p.id === state.activeProvider)
+      const targetProvider = nextProviderId
+        ? state.providers.find((p) => p.id === nextProviderId)
+        : curProvider
+      const isAgy = (p?: typeof curProvider) => Boolean(p && (p.api === 'agy-cli' || /^agy:\/\//i.test(p.baseURL)))
+      if (!isAgy(curProvider) || !isAgy(targetProvider)) return
+      if (getAgyModelFamily(state.model) === getAgyModelFamily(nextModel)) return
+      dispatch({
+        type: 'event',
+        e: {
+          type: 'notice',
+          text: `省额度提醒：当前 Antigravity 会话上下文已达 ~${Math.round(ctxTokens / 1000)}k，中途跨模型切换（${state.model} → ${nextModel}）会导致 Prompt Cache 失效并显著增加额度消耗；如非必须建议新建对话。`,
+        },
+      })
+    },
+    [state.activeProvider, state.model, state.providers, state.usage.latestPrompt],
+  )
   const openReasoningMenu = useCallback((rect: DOMRect) => openMenu('reasoning', rect), [openMenu])
   const openContextMenu = useCallback((rect: DOMRect) => openMenu('context', rect), [openMenu])
   const onRemoveFile = useCallback((path: string) => dispatch({ type: 'remove-file', path }), [])
@@ -1474,7 +1500,10 @@ export default function App() {
           providers={state.providers}
           activeProvider={state.activeProvider}
           model={state.model}
-          onPick={(providerId, m) => void sendCmd({ cmd: 'use-model', providerId, model: m })}
+          onPick={(providerId, m) => {
+            warnAgyCrossModelSwitch(m, providerId)
+            void sendCmd({ cmd: 'use-model', providerId, model: m })
+          }}
           onSettings={openSettings}
           onClose={() => setMenu(null)}
         />

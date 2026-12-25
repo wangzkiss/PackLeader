@@ -6,7 +6,8 @@
  *   4. 支持优雅取消（`session/cancel` 通知 + 兜底进程树回收）与审批等待期间暂停空闲超时
  */
 
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { promisify } from 'node:util'
 import type { ApprovalRequest, Approver } from '../core/approval.ts'
 import type { Audit } from '../core/audit.ts'
 import type { PendingInsert, Renderer, TurnResult } from '../core/loop.ts'
@@ -56,7 +57,12 @@ export interface AgyAcpTurnOptions {
   approver?: Approver
   insertQueue?: PendingInsert[]
   signal?: AbortSignal
+  /** 本轮上下文达到该 token 数后在会话空闲时自动执行 `agy conversations compact --yes <id>`（默认 120_000，设 0 关闭） */
+  autoCompactThreshold?: number
 }
+
+const execFileAsync = promisify(execFile)
+export const AGY_AUTO_COMPACT_THRESHOLD = 120_000
 
 export interface AgyReplayTurn {
   userText: string
@@ -1077,8 +1083,9 @@ export async function runAgyAcpTurn(
     finish: finishStatus,
   })
 
+  let finalContextTokens = 0
   if (usage.prompt > 0 || usage.completion > 0) {
-    const finalContextTokens =
+    finalContextTokens =
       latestContextTokens > 0
         ? latestContextTokens
         : totalCalls > 0
@@ -1134,5 +1141,25 @@ export async function runAgyAcpTurn(
   }
 
   await session.append({ kind: 'turn/end', turn, reason: 'done' })
+
+  // 长会话省额度自动压缩：ACP 连接已关闭（会话进入 idle），当上下文达到阈值时调用官方 `agy conversations compact --yes <id>`
+  const compactThreshold = opts.autoCompactThreshold ?? AGY_AUTO_COMPACT_THRESHOLD
+  if (compactThreshold > 0 && conversationId && finalContextTokens >= compactThreshold) {
+    try {
+      const compactArgs = [...(prefixArgs ?? []), 'conversations', 'compact', '--yes', conversationId]
+      await execFileAsync(command, compactArgs, {
+        cwd,
+        timeout: 20_000,
+        windowsHide: true,
+        maxBuffer: 2 * 1024 * 1024,
+      })
+      renderer?.onNotice?.(
+        `Antigravity 上下文已达 ~${Math.round(finalContextTokens / 1000)}k，已自动压缩历史会话以节省后续额度`,
+      )
+    } catch {
+      /* 自动压缩失败不影响本轮正常完成 */
+    }
+  }
+
   return { text: finalText, steps: currentStep, toolCalls: totalCalls, reason: 'done' }
 }

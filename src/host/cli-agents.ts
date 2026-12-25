@@ -3,6 +3,7 @@
  */
 
 import {
+  compactAgyConversation,
   controlAgyServer,
   detectAgyCli,
   fetchAgyAccount,
@@ -132,6 +133,12 @@ export async function handleAgyCommand(
       const act = cmd.action === 'stop' || cmd.action === 'restart' ? cmd.action : 'start'
       const res = await controlAgyServer(act, customPath)
       send({ type: 'agy-server', action: act, ...res })
+      return true
+    }
+    case 'agy-compact': {
+      const convId = typeof cmd.conversationId === 'string' ? cmd.conversationId.trim() : undefined
+      const res = await compactAgyConversation(convId, customPath)
+      send({ type: 'agy-compact', conversationId: convId ?? '', ...res })
       return true
     }
     default:

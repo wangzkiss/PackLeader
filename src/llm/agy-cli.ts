@@ -327,6 +327,27 @@ export async function listAgyConversations(customPath?: string): Promise<AgyConv
   return parseAgyConversationsOutput(stdout)
 }
 
+/**
+ * 调用官方 `agy conversations compact --yes [id]` 压缩空闲会话，降低后续多步工具调用的上下文体积与额度消耗。
+ * 注意：需在会话处于 idle（ACP 连接关闭后）调用。
+ */
+export async function compactAgyConversation(
+  conversationId?: string,
+  customPath?: string,
+): Promise<{ ok: boolean; message: string }> {
+  const bin = resolveAgyBinary(customPath)
+  if (!bin) return { ok: false, message: '本机未检测到 Antigravity CLI (agy)' }
+  const args = ['conversations', 'compact', '--yes']
+  if (conversationId && conversationId.trim()) args.push(conversationId.trim())
+  try {
+    const { stdout, stderr } = await execFileAsync(bin, args, { timeout: 30_000, windowsHide: true })
+    const out = (stdout || stderr || '').trim()
+    return { ok: true, message: out || 'Antigravity 会话压缩完成' }
+  } catch (e) {
+    return { ok: false, message: `压缩会话失败：${(e as Error).message}` }
+  }
+}
+
 /** 拉起官方 `agy login`（在独立控制台窗口中完成官方 OAuth 登录） */
 export async function launchAgyLogin(customPath?: string): Promise<{ ok: boolean; message: string }> {
   const bin = resolveAgyBinary(customPath)

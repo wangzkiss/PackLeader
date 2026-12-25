@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -13,7 +13,9 @@ import {
   extractAcpToolOutput,
   groupAcpReplayUpdates,
   mapDecisionToAcpOutcome,
+  runAgyAcpTurn,
 } from '../src/llm/agy-acp.ts'
+import { getAgyModelFamily } from '../src/shared/protocol.ts'
 import {
   buildAgyArgs,
   modelHasEffortSuffix,
@@ -596,4 +598,82 @@ rl.on('line', (line) => {
   assert.ok(session.events.some((e) => e.kind === 'tool/call' && e.call.name === 'read_file'))
   assert.ok(session.events.some((e) => e.kind === 'tool/result' && e.content === '{"version":"0.1.7"}'))
   assert.ok(session.events.some((e) => e.kind === 'assistant/message' && e.text === '当前版本是 0.1.7'))
+})
+
+test('agy-quota: getAgyModelFamily 正确归一化模型系列以识别跨模型缓存失效', () => {
+  assert.equal(getAgyModelFamily('gemini-4-neon-medium'), 'gemini-4-neon')
+  assert.equal(getAgyModelFamily('gemini-4-neon-high'), 'gemini-4-neon')
+  assert.equal(getAgyModelFamily('gemini-4-hydrogen-low'), 'gemini-4-hydrogen')
+  assert.equal(getAgyModelFamily('claude-sonnet-5-5-low'), 'claude-sonnet-5-5')
+  assert.notEqual(getAgyModelFamily('gemini-4-neon-medium'), getAgyModelFamily('claude-sonnet-5-5-low'))
+})
+
+test('agy-acp: 上下文达到阈值时在会话结束后自动调用 conversations compact --yes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pl-agy-acp-compact-'))
+  const fakeAcp = join(dir, 'fake-acp-compact.mjs')
+  const markerFile = join(dir, 'compact-called.json')
+  await writeFile(
+    fakeAcp,
+    `
+import { writeFileSync } from 'node:fs'
+import { createInterface } from 'node:readline'
+const args = process.argv.slice(2)
+if (args[0] === 'conversations' && args[1] === 'compact') {
+  writeFileSync(${JSON.stringify(markerFile)}, JSON.stringify(args), 'utf8')
+  process.stdout.write('Compacted 1 conversation\\n')
+  process.exit(0)
+}
+const rl = createInterface({ input: process.stdin })
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n')
+rl.on('line', (line) => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } })
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'conv-big-120k' } })
+  } else if (msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} })
+  } else if (msg.method === 'session/prompt') {
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'conv-big-120k', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '完成长任务' } } } })
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 135000, outputTokens: 120, cachedReadTokens: 100000 } } })
+  }
+})
+`,
+    'utf8',
+  )
+
+  const session = await Session.create(dir, {
+    cwd: dir,
+    model: 'gemini-4-hydrogen-medium',
+    baseURL: 'agy://local',
+    mode: 'full',
+    version: 'test',
+  })
+  const audit = await Audit.open(join(dir, 'audit.db'))
+  const notices: string[] = []
+  try {
+    const res = await runAgyAcpTurn(
+      {
+        dataDir: dir,
+        cwd: dir,
+        session,
+        audit,
+        mode: 'full',
+        model: 'gemini-4-hydrogen-medium',
+        command: process.execPath,
+        prefixArgs: [fakeAcp],
+        renderer: {
+          onNotice: (msg) => { notices.push(msg) },
+        },
+      },
+      '执行一个长上下文任务',
+    )
+    assert.equal(res.reason, 'done')
+    const calledArgs = JSON.parse(await readFile(markerFile, 'utf8')) as string[]
+    assert.deepEqual(calledArgs, ['conversations', 'compact', '--yes', 'conv-big-120k'])
+    assert.ok(notices.some((n) => n.includes('自动压缩历史会话') && n.includes('135k')))
+  } finally {
+    audit.close()
+  }
 })

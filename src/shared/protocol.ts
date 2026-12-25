@@ -330,7 +330,8 @@ export type ClientCommand =
   | { cmd: 'undo-memory'; ids: string[] }
   | { cmd: 'memory-list' | 'memory-add' | 'memory-update' | 'memory-delete' | 'memory-dedupe'; [k: string]: unknown }
   | { cmd: 'ui-log'; level?: string; name?: string; data?: unknown }
-  | { cmd: 'update-check' | 'update-download' }
+  | { cmd: 'update-check' }
+  | { cmd: 'update-download'; autoInstall?: boolean }
   | { cmd: 'update-install'; silent?: boolean }
   | { cmd: 'update-config'; feedUrl?: string; mode?: UpdateMode }
   | { cmd: 'compact' }

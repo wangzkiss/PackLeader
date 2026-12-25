@@ -1185,7 +1185,9 @@ export default function App() {
         connected={state.connected}
         hasUpdate={state.update.status === 'available' || state.update.status === 'ready'}
         updateVersion={state.update.latest?.version}
-        updateBusy={state.update.status === 'checking' || state.update.status === 'downloading'}
+        updateBusy={
+          state.update.status === 'checking' || state.update.status === 'downloading' || state.update.status === 'installing'
+        }
         onUpdate={() => setUpdateOpen(true)}
         onMemory={() => setMemoryOpen(true)}
         onUsage={() => {
@@ -1604,7 +1606,7 @@ export default function App() {
                 version={state.version}
                 nodeVersion={state.nodeVersion}
                 onCheck={() => void sendCmd({ cmd: 'update-check' })}
-                onDownload={() => void sendCmd({ cmd: 'update-download' })}
+                onDownload={() => void sendCmd({ cmd: 'update-download', autoInstall: true })}
                 onInstall={() => void sendCmd({ cmd: 'update-install', silent: true })}
                 onSaveConfig={(cfg) => void sendCmd({ cmd: 'update-config', feedUrl: cfg.feedUrl, mode: cfg.mode })}
               />

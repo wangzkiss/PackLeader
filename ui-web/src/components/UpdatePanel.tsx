@@ -49,11 +49,11 @@ export function UpdatePanel({ update, version, nodeVersion, onCheck, onDownload,
       case 'up-to-date':
         return '已是最新版本'
       case 'downloading':
-        return `正在下载 v${update.latest?.version ?? ''}（${update.progress?.percent ?? 0}%）`
+        return `正在下载 v${update.latest?.version ?? ''}（${update.progress?.percent ?? 0}%）· 完成后自动安装重启`
       case 'ready':
-        return `v${update.latest?.version ?? ''} 已下载就绪`
+        return `v${update.latest?.version ?? ''} 已下载就绪（点「立即安装并重启」生效）`
       case 'installing':
-        return '正在启动安装程序…'
+        return '正在安装并重启…'
       case 'error':
         return '检查或下载失败'
       default:
@@ -125,8 +125,8 @@ export function UpdatePanel({ update, version, nodeVersion, onCheck, onDownload,
             {update.status === 'checking' ? '检查中…' : '检查更新'}
           </button>
           {update.status === 'available' && (
-            <button type="button" className="provider-save-btn primary" onClick={onDownload}>
-              下载更新
+            <button type="button" className="provider-save-btn primary" onClick={onDownload} title="下载完成后自动安装并重启，无需再点一次">
+              下载并安装更新
             </button>
           )}
           {update.status === 'ready' && (
@@ -143,7 +143,7 @@ export function UpdatePanel({ update, version, nodeVersion, onCheck, onDownload,
           {(
             [
               { id: 'notify', title: '自动检查并提醒（推荐）', desc: '启动时自动检查新版本并提示，由你决定何时下载安装' },
-              { id: 'auto', title: '自动下载更新', desc: '发现新版本后后台静默下载并校验，就绪后一键重启安装' },
+              { id: 'auto', title: '自动下载更新', desc: '发现新版本后后台静默下载并校验，就绪后在更新面板点「立即安装并重启」' },
               { id: 'manual', title: '仅手动检查', desc: '启动时不自动联网检查，只在点击「检查更新」时拉取' },
             ] as const
           ).map((item) => (

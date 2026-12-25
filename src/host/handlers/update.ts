@@ -67,7 +67,25 @@ export function createUpdateController(opts: {
     if (isReady()) send({ type: 'update', update: { ...state } })
   }
 
-  const download = async (): Promise<void> => {
+  const install = (silent = true): void => {
+    if (!state.downloadedPath) {
+      send({ type: 'error', message: '安装包尚未下载完成，请先下载更新' })
+      return
+    }
+    try {
+      state.status = 'installing'
+      pushState()
+      launchInstaller(state.downloadedPath, { silent })
+      send({ type: 'notice', text: '正在启动更新安装程序，PackLeader 将自动关闭并重启到新版本…' })
+    } catch (e) {
+      state.status = 'error'
+      state.error = `启动安装程序失败：${(e as Error).message}`
+      pushState()
+      send({ type: 'error', message: state.error })
+    }
+  }
+
+  const download = async (autoInstall = false): Promise<void> => {
     if (!state.latest) {
       state.status = 'error'
       state.error = '尚未检测到可用版本，请先检查更新'
@@ -95,6 +113,13 @@ export function createUpdateController(opts: {
       state.downloadedPath = dl.path
       state.status = 'ready'
       state.progress = { downloaded: dl.size, total: dl.size, percent: 100 }
+      if (autoInstall) {
+        // 用户点了「下载并安装更新」：下载完成后直接静默安装并重启，不再二次确认
+        // 不推 ready 状态，避免界面闪一下「立即安装并重启」按钮
+        send({ type: 'notice', text: `PackLeader v${state.latest.version} 已下载完成，正在自动安装并重启…` })
+        install(true)
+        return
+      }
       pushState()
       send({
         type: 'notice',
@@ -158,26 +183,11 @@ export function createUpdateController(opts: {
         void check(true)
         return true
       case 'update-download':
-        void download()
+        void download(cmd.autoInstall === true)
         return true
-      case 'update-install': {
-        if (!state.downloadedPath) {
-          send({ type: 'error', message: '安装包尚未下载完成，请先下载更新' })
-          return true
-        }
-        try {
-          state.status = 'installing'
-          pushState()
-          launchInstaller(state.downloadedPath, { silent: cmd.silent !== false })
-          send({ type: 'notice', text: '正在启动更新安装程序，PackLeader 将自动关闭并重启到新版本…' })
-        } catch (e) {
-          state.status = 'error'
-          state.error = `启动安装程序失败：${(e as Error).message}`
-          pushState()
-          send({ type: 'error', message: state.error })
-        }
+      case 'update-install':
+        install(cmd.silent !== false)
         return true
-      }
       case 'update-config': {
         try {
           const patchUpdate: { feedUrl?: string; mode?: UpdateMode } = {}

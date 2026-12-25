@@ -18,6 +18,9 @@ interface Props {
   onSettings: () => void
   onGeneral: () => void
   onSkills: () => void
+  schedulesOpen?: boolean
+  scheduleCount?: number
+  onSchedules?: () => void
   busy: boolean
   width: number
 }
@@ -78,6 +81,9 @@ function SidebarView({
   onSettings,
   onGeneral,
   onSkills,
+  schedulesOpen,
+  scheduleCount,
+  onSchedules,
   busy,
   width,
 }: Props) {
@@ -143,6 +149,22 @@ function SidebarView({
         <span className="plus">＋</span>
         <span>新对话</span>
       </button>
+      {onSchedules && (
+        <button
+          type="button"
+          className={`side-nav-btn${schedulesOpen ? ' active' : ''}`}
+          onClick={onSchedules}
+        >
+          <svg className="side-nav-ico" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden>
+            <circle cx="8" cy="8.8" r="5.2" stroke="currentColor" strokeWidth="1.35" />
+            <path d="M6.2 2.4h3.6M8 6.2v2.8l2 1.2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span>定时任务</span>
+          {Boolean(scheduleCount && scheduleCount > 0) && (
+            <span className="side-nav-badge">{scheduleCount}</span>
+          )}
+        </button>
+      )}
       <div className="side-search-wrap">
         <span className="side-search-ico" aria-hidden>
           <svg width="13" height="13" viewBox="0 0 16 16" fill="none">

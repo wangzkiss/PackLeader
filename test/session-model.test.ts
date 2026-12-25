@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Session } from '../src/core/session.ts'
 import { saveSettings } from '../src/core/settings.ts'
+import { startFakeLlm } from './fake-llm.ts'
 
 const tmp = (): Promise<string> => mkdtemp(join(tmpdir(), 'pl-sess-model-'))
 
@@ -132,5 +133,112 @@ test('host: 一个对话切换模型与思考等级只对本对话生效，不�
   } finally {
     child.stdin.end()
     child.kill()
+  }
+})
+
+test('host: 定时任务按选定模型与供应商执行，不回落全局 active 的模型', async () => {
+  const dir = await tmp()
+  const fake = await startFakeLlm([{ text: '定时任务完成' }])
+  await saveSettings(dir, {
+    providers: [
+      { id: 'p1', name: 'P1', baseURL: 'http://127.0.0.1:1/v1', apiKey: 'k1', model: 'model-a', models: ['model-a'] },
+      { id: 'p2', name: 'P2', baseURL: fake.url, apiKey: 'k2', model: 'model-b', models: ['model-b'] },
+    ],
+    activeProvider: 'p1',
+    baseURL: 'http://127.0.0.1:1/v1',
+    apiKey: 'k1',
+    model: 'model-a',
+    reasoningEffort: 'auto',
+  })
+  // 老数据只有 model 没有 providerId：必须按模型名找到提供它的那家（p2），不能落到全局 active 的 p1
+  await writeFile(
+    join(dir, 'schedules.json'),
+    JSON.stringify([
+      {
+        id: 'sch-test-1',
+        name: '定时测试',
+        cron: '0 9 * * *',
+        prompt: '说一句话',
+        cwd: dir,
+        mode: 'read-only',
+        model: 'model-b',
+        enabled: true,
+        createdAt: Date.now(),
+      },
+    ]),
+    'utf8',
+  )
+
+  const child = spawn(
+    process.execPath,
+    ['--disable-warning=ExperimentalWarning', join(process.cwd(), 'src', 'host.ts'), '--cwd', dir, '--data-dir', dir],
+    {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        PL_PERF: 'off',
+        PL_LOGS: join(tmpdir(), 'pl-test-logs-' + process.pid),
+        PL_NO_AUTO_UPDATE: '1',
+      },
+    },
+  )
+
+  const events: Array<Record<string, unknown>> = []
+  let buf = ''
+  const waiters: Array<() => void> = []
+  child.stdout.on('data', (chunk) => {
+    buf += chunk.toString('utf8')
+    let idx
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, idx).trim()
+      buf = buf.slice(idx + 1)
+      if (!line) continue
+      try {
+        events.push(JSON.parse(line) as Record<string, unknown>)
+        while (waiters.length) waiters.shift()?.()
+      } catch {
+        /* ignore */
+      }
+    }
+  })
+
+  const waitFor = async (pred: (e: Record<string, unknown>) => boolean, from = 0): Promise<Record<string, unknown>> => {
+    const deadline = Date.now() + 8000
+    while (Date.now() < deadline) {
+      for (let i = from; i < events.length; i++) {
+        if (pred(events[i]!)) return events[i]!
+      }
+      await new Promise<void>((r) => {
+        const t = setTimeout(r, 50)
+        waiters.push(() => {
+          clearTimeout(t)
+          r()
+        })
+      })
+    }
+    throw new Error('等待 host 事件超时')
+  }
+
+  const send = (cmd: Record<string, unknown>) => {
+    child.stdin.write(`${JSON.stringify(cmd)}\n`)
+  }
+
+  try {
+    await waitFor((e) => e.type === 'ready')
+    const mark = events.length
+    send({ cmd: 'schedule-run', id: 'sch-test-1' })
+    const end = await waitFor((e) => e.type === 'turn-end', mark)
+    const sid = String(end.session)
+    // 请求必须打到任务指定模型所在的 p2（假 LLM），且模型名是 model-b
+    assert.equal(fake.requests.length, 1)
+    assert.equal(fake.requests[0]!.model, 'model-b')
+    // 会话 meta 里 model / providerId 都落了盘
+    const meta = JSON.parse(await readFile(join(dir, 'sessions', sid, 'meta.json'), 'utf8')) as Record<string, unknown>
+    assert.equal(meta.model, 'model-b')
+    assert.equal(meta.providerId, 'p2')
+  } finally {
+    child.stdin.end()
+    child.kill()
+    await fake.close()
   }
 })

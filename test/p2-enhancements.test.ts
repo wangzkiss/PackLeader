@@ -354,21 +354,52 @@ test('P2-hooks-and-scheduler: PreToolUse Hook 拦截与 Cron 定时调度器精�
     assert.ok(tr && tr.kind === 'tool/result' && !tr.ok && tr.content.includes('禁止写入 blocked.txt'))
     await assert.rejects(() => readFile(join(dir, 'blocked.txt'), 'utf8'))
 
-    // 2. Cron 表达式与 TaskScheduler
+    // 2. Cron 表达式与 TaskScheduler（含日/周标准 OR 语义、默认只读模式与 toggle 启停）
     const d1 = new Date(2026, 11, 24, 9, 30, 0) // 2026-12-24 周四 09:30
     assert.equal(matchesCron('30 9 * * 1-5', d1), true)
     assert.equal(matchesCron('*/15 9 * * *', d1), true)
     assert.equal(matchesCron('0 10 * * *', d1), false)
+    // 标准 Cron：日与周均非 * 时为 OR（0 9 1 * 1 = 每月 1 号或每周一 09:00）
+    const tue1st = new Date(2026, 11, 1, 9, 0, 0) // 2026-12-01 周二 09:00（满足日=1，不满足周=1）
+    const mon7th = new Date(2026, 11, 7, 9, 0, 0) // 2026-12-07 周一 09:00（满足周=1，不满足日=1）
+    const wed2nd = new Date(2026, 11, 2, 9, 0, 0) // 2026-12-02 周三 09:00（日/周均不满足）
+    assert.equal(matchesCron('0 9 1 * 1', tue1st), true)
+    assert.equal(matchesCron('0 9 1 * 1', mon7th), true)
+    assert.equal(matchesCron('0 9 1 * 1', wed2nd), false)
+    assert.equal(matchesCron('0 9 1 * *', mon7th), false)
+    assert.equal(matchesCron('0 9 * * 1', tue1st), false)
 
     const triggered: string[] = []
     const scheduler = new TaskScheduler(dir, (t) => { triggered.push(t.name) })
-    await scheduler.add({ name: '早报巡检', cron: '30 9 * * *', prompt: '检查日志', cwd: dir })
+    const added = await scheduler.add({ name: '早报巡检', cron: '30 9 * * *', prompt: '检查日志', cwd: dir })
+    assert.equal(added.mode, 'read-only')
+    const toggledOff = await scheduler.toggle(added.id, false)
+    assert.equal(toggledOff?.enabled, false)
+    assert.equal((await scheduler.tick(d1)).length, 0)
+    await scheduler.toggle(added.id, true)
     const hit1 = await scheduler.tick(d1)
     assert.equal(hit1.length, 1)
     // 同一分钟再次 tick 不重复触发
     const hit2 = await scheduler.tick(new Date(d1.getTime() + 20_000))
     assert.equal(hit2.length, 0)
     assert.deepEqual(triggered, ['早报巡检'])
+
+    // providerId 与 model 配套持久化；清掉 model 时 providerId 一并清掉
+    const withModel = await scheduler.add({
+      name: '配模型巡检',
+      cron: '0 9 * * *',
+      prompt: '检查模型',
+      cwd: dir,
+      model: 'model-x',
+      providerId: 'p-1',
+    })
+    assert.equal(withModel.providerId, 'p-1')
+    const reloaded = new TaskScheduler(dir)
+    await reloaded.load()
+    assert.equal(reloaded.list().find((t) => t.id === withModel.id)?.providerId, 'p-1')
+    const cleared = await scheduler.update(withModel.id, { model: '' })
+    assert.equal(cleared?.model, undefined)
+    assert.equal(cleared?.providerId, undefined)
 
     // 3. Schedule 工具注册与增删查
     const schTools = createScheduleTools(scheduler)

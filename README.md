@@ -1,6 +1,6 @@
-# PackLeader
+# PackLeader (`v0.1.8`)
 
-轻量单机 Agent：读文件、跑命令、改代码、连外部工具（MCP / 内置技能），带审批 diff 预览、审计、写前快照撤销、断线续跑与跨会话记忆。
+轻量单机 Agent：读文件、跑命令、改代码、联网搜索、连外部工具（MCP / 内置技能 / Antigravity CLI），带四档权限（含 Plan Mode）、审批 Diff 预览、声明式 Hooks、Cron 定时巡检、独立 Web 服务（`pl serve`）、审计、写前快照撤销、断线续跑与跨会话记忆。
 
 - **零构建后端**：Node.js ≥ 22.18 原生运行 TypeScript，无需打包器即可直接跑 CLI 与 Host；唯一的 npm 运行时依赖 `ssh2` 已随 `server-ops` 技能内嵌（`dbx` 技能另需全局安装 `@dbx-app/mcp-server`，见下文）。
 - **双前端**：命令行（单次执行 / 交互 REPL / 审计 / 撤销 / 性能报告）+ 原生桌面窗口（C# .NET Framework 4.8 + Edge WebView2 + React，无边框黑曜石主题，冷启动约 0.5s，不监听本地端口）。
@@ -63,6 +63,12 @@ npm run demo
 
 # 运行全量单元测试（Node 原生 node:test，零依赖）
 npm test
+
+# 运行零依赖 Agent 评测基准（Eval：coding / retrieval / compaction / tool-use / safety）
+npm run eval
+# 按类别过滤或对比基线：
+node evals/runner.ts --category coding --save-baseline baseline.json
+node evals/runner.ts --compare baseline.json --out-md eval-report.md
 
 # 编译前端（TypeScript 类型检查 + Vite 生产构建 → ui-web/dist/）
 npm run web:build
@@ -198,19 +204,82 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -Incl
 - **零启动开销**：启动时在首屏渲染完成后于后台异步连接各 MCP 服务，不阻塞窗口打开；单个服务失败不影响其他服务。
 - **实时管理**：面板内可查看各服务连接状态、失败 stderr 详情、展开已暴露工具列表，以及一键单点/全部重连。
 
-### 3. 三档权限、审批 Diff 预览与危险命令拦截
+### 3. 四档权限（含 Plan Mode）、审批 Diff 预览与危险命令拦截
 
 | 模式 | 读 | 写文件 | 执行命令 | 越界写 |
 |---|---|---|---|---|
 | `read-only` | ✅ | ❌ 直接拒 | ❌ 直接拒 | ❌ |
+| `plan`（Plan Mode） | ✅ | 仅允许生成计划（`plan_write`） | ❌ 直接拒 | ❌ |
 | `guarded`（默认） | ✅ | 逐条询问 | 逐条询问 | ❌ 直接拒 |
 | `full` | ✅ | ✅ | ✅ | ✅ |
 
+- **Plan Mode（计划模式）**：切到 `--mode plan`（或桌面底栏切「计划模式」）时，模型仅允许只读调研并调用 `plan_write` 输出结构化改动计划（目标、涉及文件、步骤、风险与验证方案）；用户审阅后点击 **「批准计划并执行」**，自动切回 `guarded` / `full` 继续落地。
 - 写文件（`write` / `edit`）审批前自动计算行级 unified diff 预览，展示增删行数与具体改动。
 - 命中危险命令规则（如 `rm -rf`、`git reset --hard`、`git push -f`、`DROP`/`TRUNCATE`、无 `WHERE` 的 `DELETE`、`taskkill /f` 等）时，**即使 `full` 档也强制询问一次**。
 - 内置技能与已启用的 MCP 服务默认免审批（审计照常记录）；业务修改类操作需显式 `allowMutating=true` 逐条确认，MCP 标注 `destructiveHint` 的工具在 `guarded` 档仍弹审批。
 
-### 4. 桌面端交互特性
+### 4. 联网搜索（`web_search` / `web_fetch`）
+
+- `web_fetch` 开箱即用，无需 API Key，自动剥离脚本/样式并返回纯文本。
+- `web_search` 支持 **Tavily**、**Exa** 或自建 **SearXNG / 自定义 JSON 搜索端点**，提供两种配置方式（环境变量优先）：
+  - **桌面端界面**：左下角 **通用设置 → 联网搜索（web_search）** 直接填写并持久化到 `<dataDir>/config.json`（Key 自动脱敏不回显）。
+  - **环境变量**：`TAVILY_API_KEY`、`EXA_API_KEY` 或 `PL_SEARCH_URL`（可选 `PL_SEARCH_API_KEY`）。
+
+### 5. 声明式生命周期 Hooks（`hooks.json`）
+
+在 `<dataDir>/hooks.json`（全局）或 `<root>/.packleader/hooks.json`（项目级）中声明钩子，支持 `PreToolUse`（可拦截工具调用）、`PostToolUse` 与 `TurnEnd` 三个事件，动作支持本机 `command`（通过 `PL_HOOK_PAYLOAD` 环境变量读取 JSON 上下文）或 HTTP `webhook`：
+
+```json
+{
+  "PreToolUse": [
+    {
+      "tool": "shell",
+      "command": "node scripts/check-shell-policy.mjs",
+      "timeoutMs": 10000
+    }
+  ],
+  "PostToolUse": [
+    {
+      "tool": "edit*",
+      "command": "npx prettier --write"
+    }
+  ],
+  "TurnEnd": [
+    {
+      "webhook": "https://hooks.example.com/packleader-notify"
+    }
+  ]
+}
+```
+
+- `tool` 支持精确名称或 `*` 通配（留空默认匹配全部工具）；`PreToolUse` 的 `command` 返回非 0 退出码时拦截本次工具执行并将 stdout/stderr 回传给模型。
+
+### 6. Cron 定时任务调度器（Scheduler）
+
+任务持久化在 `<dataDir>/schedules.json`，由常驻桌面端 / Host 自动按分钟触发（独立创建带 `[定时]` 前缀的会话并推送至侧栏）：
+
+- **管理入口**：桌面端 **通用设置 → 定时任务（Cron）** 可直接查看、启停、新建或删除任务；也可让模型调用 `schedule_list` / `schedule_add` / `schedule_remove`。
+- **标准 5 字段 Cron 写法**：`分 时 日 月 周`（支持 `*`、`*/n`、`a-b`、`a,b,c`，周日支持 `0` 或 `7`）。遵循标准 POSIX/Vixie Cron 语义——**当「日」与「周」同时限定（均非 `*`）时按 OR 触发**（如 `0 9 1 * 1` 表示每月 1 号或每周一 09:00）。
+- **权限模式**：每条定时任务可独立指定 `mode`（默认 `read-only` 安全巡检，避免后台任务卡在 `guarded` 人工审批；信任的自动化任务可显式设为 `full`）。
+
+### 7. 独立 Web 服务模式（`pl serve`）
+
+零第三方依赖内置 RFC 6455 WebSocket 服务端，单端口同时托管 `ui-web/dist` 与 `/ws` 双向桥接，方便在 macOS / Linux 或远程开发机通过浏览器使用完整桌面端 UI：
+
+```bash
+# 先构建一次前端静态资源
+npm run web:build
+
+# 启动 Web 服务（默认监听 127.0.0.1:4399，自动生成一次性随机 Token）
+pl serve --port 4399 --cwd /path/to/repo
+
+# 自定义监听地址与固定 Token（或使用环境变量 PL_SERVE_TOKEN）
+pl serve --host 0.0.0.0 --port 4399 --token my-secret-token
+```
+
+### 8. 桌面端交互特性与 Antigravity CLI 集成
+
+- **Antigravity CLI 无缝衔接**：模型设置 → **CLI 管理** 支持检测本机 `agy`、登录账号与实时额度查看、共享常驻加速服务管理、续接历史会话、120k 上下文自动压缩与手动一键压缩。
 
 - **会话级模型与思考等级隔离**：在某个对话底部切换模型或思考等级（`跟随模型 / 快速 / 标准 / 深入`）只对当前对话生效（存于 `sessions/<id>/meta.json`），不影响其他对话与全局默认配置；悬停模型胶囊可查看当前生效范围。
 - **多会话并发、排队与插话**：可同时在多个会话里运行任务；运行中按 Enter 将消息加入待发送队列，轮次结束后自动发送，也可点击「立即发送」在步骤边界插话。
@@ -228,6 +297,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -Incl
 | `pl "任务"` | 单次执行任务，完成后退出 |
 | `pl` | 交互模式（支持 `/help` `/compact` `/cost` `/mode` `/model` `/undo` `/sessions` `/exit`） |
 | `pl gui [--tray] [--dev]` | 打开桌面窗口（`--tray` 仅进托盘，`--dev` 开 DevTools） |
+| `pl serve [--host H] [--port P] [--token T]` | 启动独立 Web 服务模式（托管完整桌面 UI + Token 鉴权） |
+| `npm run eval` | 运行零依赖 Agent 评测基准（支持 `--category` / `--compare` / `--out-md`） |
 | `pl doctor` | 环境与模型端点自检 |
 | `pl audit [-n N] [--tool X] [--session <id>] [--cost] [--json]` | 查看审计记录与用量成本（`pl audit rebuild` 可从 JSONL 重建） |
 | `pl undo [--turn N] [--session <id>] [--force]` | 按轮次撤销文件改动 |
@@ -238,7 +309,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -Incl
 
 ### 环境变量
 
-`PL_API_KEY`、`PL_BASE_URL`、`PL_MODEL`、`PL_MODE`、`PL_APPROVAL`、`PL_SHELL`、`PACKLEADER_HOME`、`PL_REPL`、`PL_VISION`、`PL_PERF`、`PL_LOGS`（通用别名 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `OPENAI_API_KEY` 仅作最低优先级兜底）。
+`PL_API_KEY`、`PL_BASE_URL`、`PL_MODEL`、`PL_MODE`、`PL_APPROVAL`、`PL_SHELL`、`PACKLEADER_HOME`、`PL_REPL`、`PL_VISION`、`PL_PERF`、`PL_LOGS`、`PL_SERVE_TOKEN`、`TAVILY_API_KEY`、`EXA_API_KEY`、`PL_SEARCH_URL`、`PL_SEARCH_API_KEY`（通用别名 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `OPENAI_API_KEY` 仅作最低优先级兜底）。
 
 ### 数据目录（默认 `~/.packleader`，`PACKLEADER_HOME` 可改）
 

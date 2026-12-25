@@ -159,6 +159,14 @@ export const KNOWN_CLIENT_COMMANDS = [
   'agy-add-dirs',
   'agy-compact',
   'agy-resume-conv',
+  'web-search-status',
+  'web-search-save',
+  'schedule-list',
+  'schedule-add',
+  'schedule-update',
+  'schedule-remove',
+  'schedule-toggle',
+  'schedule-run',
   'provider-add',
   'provider-remove',
   'load-config',
@@ -259,6 +267,14 @@ export const FAST_CLIENT_COMMANDS: ReadonlySet<ClientCommandName> = new Set<Clie
   'agy-add-dirs',
   'agy-path',
   'agy-compact',
+  'web-search-status',
+  'web-search-save',
+  'schedule-list',
+  'schedule-add',
+  'schedule-update',
+  'schedule-remove',
+  'schedule-toggle',
+  'schedule-run',
 ])
 
 /** 客户端发往 Host 的强类型命令联合体（保留扩展属性兼容渐进演进） */
@@ -294,6 +310,14 @@ export type ClientCommand =
   | { cmd: 'agy-add-dirs'; dirs?: string[] }
   | { cmd: 'agy-compact'; conversationId?: string; path?: string }
   | { cmd: 'agy-resume-conv'; conversationId: string; title?: string; providerId?: string; model?: string }
+  | { cmd: 'web-search-status' }
+  | { cmd: 'web-search-save'; tavilyApiKey?: string; exaApiKey?: string; searchUrl?: string; searchApiKey?: string }
+  | { cmd: 'schedule-list' }
+  | { cmd: 'schedule-add'; name: string; cron: string; prompt: string; cwd?: string; mode?: 'read-only' | 'full' | 'guarded'; group?: string; model?: string; providerId?: string; expiresAt?: number }
+  | { cmd: 'schedule-update'; id: string; name?: string; cron?: string; prompt?: string; cwd?: string; mode?: 'read-only' | 'full' | 'guarded'; group?: string; model?: string; providerId?: string; expiresAt?: number | null; enabled?: boolean }
+  | { cmd: 'schedule-remove'; id: string }
+  | { cmd: 'schedule-toggle'; id: string; enabled?: boolean }
+  | { cmd: 'schedule-run'; id: string }
   | { cmd: 'skills-list' }
   | { cmd: 'skills-save'; skills: Record<string, { enabled?: boolean; config?: Record<string, unknown> }> }
   | { cmd: 'kb-import'; paths: string[] }

@@ -157,6 +157,14 @@ async function main(): Promise<void> {
   let globalPermRules = saved.permissionRules
   let budgetCfg = saved.budget
   let routesCfg = saved.routes
+  let webSearchCfg = saved.webSearch
+  const registerWebSearchSecrets = (ws?: typeof webSearchCfg): void => {
+    if (!ws) return
+    if (ws.tavilyApiKey) registerSecret(ws.tavilyApiKey)
+    if (ws.exaApiKey) registerSecret(ws.exaApiKey)
+    if (ws.searchApiKey) registerSecret(ws.searchApiKey)
+  }
+  registerWebSearchSecrets(webSearchCfg)
   registerSecret(opts.apiKey)
   let skillStates: Record<string, SkillState> | undefined = saved.skills
   registerSkillSecrets(skillStates)
@@ -432,6 +440,7 @@ async function main(): Promise<void> {
           subagent: (req) => turnCtrl.runSubagent(req),
           subagentManager,
           scheduler: taskScheduler,
+          webSearch: () => webSearchCfg,
         })
 
   const buildAgent = async (
@@ -548,15 +557,61 @@ async function main(): Promise<void> {
   })
 
   taskScheduler = new TaskScheduler(opts.dataDir, async (task) => {
-    send({ type: 'notice', text: `[定时任务触发] ${task.name}（${task.cron}）` })
+    const schMode: Mode =
+      task.mode === 'full' || task.mode === 'guarded' || task.mode === 'read-only' ? task.mode : 'read-only'
+    send({ type: 'notice', text: `[定时任务触发] ${task.name}（${task.cron}，模式=${schMode}）` })
     if (!hostReady) return
     try {
+      const wantModel = (task.model ?? '').trim()
+      // 指定了模型就锁定到具体供应商：优先任务里存的 providerId（同名模型跨供应商时不歧义），
+      // 其次全局 active 若提供该模型，最后按模型名在全部供应商里找。
+      // 找不到就报错跳过——不能静默落到全局 active 去跑别的模型（曾出现选 deepseek 实际跑成 gemini）
+      let schProvider: Provider | undefined
+      if (wantModel) {
+        const wantPid = (task.providerId ?? '').trim()
+        const act = providerList.find((p) => p.id === activeId)
+        schProvider =
+          (wantPid ? providerList.find((p) => p.id === wantPid) : undefined) ??
+          (act && (act.model === wantModel || act.models?.includes(wantModel)) ? act : undefined) ??
+          providerList.find((p) => p.model === wantModel || p.models?.includes(wantModel))
+        if (!schProvider) {
+          send({
+            type: 'error',
+            message: `定时任务「${task.name}」指定的模型 ${wantModel} 不在任何已配置的供应商里，已跳过本次执行（请编辑该任务重新选择模型）`,
+          })
+          return
+        }
+      }
+      const schCwd = task.cwd && existsSync(task.cwd) ? task.cwd : opts.root
       const schSess = await Session.create(opts.dataDir, {
         ...meta(),
-        cwd: task.cwd || opts.root,
+        cwd: schCwd,
+        mode: schMode,
+        ...(wantModel ? { model: wantModel } : {}),
+        ...(schProvider ? { baseURL: schProvider.baseURL } : {}),
       })
-      await Session.setMeta(opts.dataDir, schSess.id, { title: `[定时] ${task.name}` }).catch(() => {})
+      // 关键：Session.setMeta 只写盘，必须把返回值赋回 schSess.meta。
+      // 否则内存里的会话 meta 没有 model/providerId，sessionLlmConfig 只能回落全局 active（会跑错模型）
+      schSess.meta = await Session.setMeta(opts.dataDir, schSess.id, {
+        title: `[定时] ${task.name}`,
+        ...(task.group ? { group: task.group } : {}),
+        ...(wantModel ? { model: wantModel } : {}),
+        ...(schProvider ? { providerId: schProvider.id } : {}),
+      }).catch(() => ({
+        ...schSess.meta,
+        ...(wantModel ? { model: wantModel } : {}),
+        ...(schProvider ? { providerId: schProvider.id } : {}),
+      }))
       attachReadModel(schSess)
+      // 为定时会话绑定独立策略（默认 read-only 不卡审批，信任任务可设 full），避免沿用宿主 guarded 在后台静默挂起
+      sessionPolicies.set(
+        schSess.id,
+        new Policy(schCwd, schMode, mergePermissionRules(globalPermRules, loadProjectPermissionRules(schCwd))),
+      )
+      // 推送最新会话列表，确保新创建的定时会话立即出现在侧栏中可供查看（guarded 模式下亦可点开审批）
+      void Session.list(opts.dataDir)
+        .then((items) => send({ type: 'sessions', items }))
+        .catch(() => {})
       turnCtrl.startTurn(schSess, task.prompt, [])
     } catch (e) {
       send({ type: 'error', message: `定时任务 ${task.name} 启动失败：${(e as Error).message}` })
@@ -576,6 +631,7 @@ async function main(): Promise<void> {
       subagent: (req) => turnCtrl.runSubagent(req),
       subagentManager,
       scheduler: taskScheduler,
+      webSearch: () => webSearchCfg,
     })
   }
 
@@ -708,18 +764,16 @@ async function main(): Promise<void> {
     }
   }
 
+  // 先把定时任务读进来再发 ready：界面收到 ready 就会发 schedule-list / schedule-run，
+  // 晚一步加载会让列表先闪空、甚至手动触发的 runNow 找不到任务
+  await taskScheduler.load().catch(() => {})
+  if (!process.env.PL_NO_SCHEDULER) taskScheduler.start()
   send(state())
   hostReady = true
   pushCustomCommands(opts.root)
   void loadPlan(opts.dataDir, session.id)
     .then((plan) => {
       if (plan && plan.status === 'draft') send({ type: 'plan', session: session.id, plan })
-    })
-    .catch(() => {})
-  void taskScheduler
-    .load()
-    .then(() => {
-      if (!process.env.PL_NO_SCHEDULER) taskScheduler.start()
     })
     .catch(() => {})
   if (updateCtrl.state.mode !== 'manual' && !process.env.PL_NO_AUTO_UPDATE) {
@@ -873,6 +927,125 @@ async function main(): Promise<void> {
         routes: nextRoutes ?? null,
       })
       send({ type: 'notice', text: '治理与路由配置已保存并立即生效' })
+      return
+    }
+    if (cmd.cmd === 'web-search-status') {
+      send({
+        type: 'web-search-status',
+        tavilyMasked: maskKey(webSearchCfg?.tavilyApiKey ?? ''),
+        exaMasked: maskKey(webSearchCfg?.exaApiKey ?? ''),
+        searchUrl: webSearchCfg?.searchUrl ?? '',
+        searchApiKeyMasked: maskKey(webSearchCfg?.searchApiKey ?? ''),
+        envConfigured: Boolean(
+          process.env.PL_SEARCH_URL?.trim() ||
+            process.env.TAVILY_API_KEY?.trim() ||
+            process.env.EXA_API_KEY?.trim(),
+        ),
+      })
+      return
+    }
+    if (cmd.cmd === 'web-search-save') {
+      const patchWs: Record<string, string | undefined> = {}
+      for (const k of ['tavilyApiKey', 'exaApiKey', 'searchUrl', 'searchApiKey'] as const) {
+        if (typeof cmd[k] === 'string') patchWs[k] = cmd[k] as string
+      }
+      const savedNext = await saveSettings(opts.dataDir, { webSearch: patchWs })
+      webSearchCfg = savedNext.webSearch
+      registerWebSearchSecrets(webSearchCfg)
+      send({
+        type: 'web-search-status',
+        tavilyMasked: maskKey(webSearchCfg?.tavilyApiKey ?? ''),
+        exaMasked: maskKey(webSearchCfg?.exaApiKey ?? ''),
+        searchUrl: webSearchCfg?.searchUrl ?? '',
+        searchApiKeyMasked: maskKey(webSearchCfg?.searchApiKey ?? ''),
+        envConfigured: Boolean(
+          process.env.PL_SEARCH_URL?.trim() ||
+            process.env.TAVILY_API_KEY?.trim() ||
+            process.env.EXA_API_KEY?.trim(),
+        ),
+      })
+      send({ type: 'notice', text: '联网搜索配置已保存并立即生效' })
+      return
+    }
+    if (cmd.cmd === 'schedule-list') {
+      send({ type: 'schedules', items: taskScheduler.list() })
+      return
+    }
+    if (cmd.cmd === 'schedule-add') {
+      try {
+        const name = String(cmd.name ?? '').trim()
+        const cron = String(cmd.cron ?? '').trim()
+        const prompt = String(cmd.prompt ?? '').trim()
+        const cwd = typeof cmd.cwd === 'string' && cmd.cwd.trim() ? cmd.cwd.trim() : opts.root
+        const rawMode = String(cmd.mode ?? '')
+        const mode = rawMode === 'full' || rawMode === 'guarded' || rawMode === 'read-only' ? rawMode : 'read-only'
+        const group = typeof cmd.group === 'string' && cmd.group.trim() ? cmd.group.trim() : undefined
+        const model = typeof cmd.model === 'string' && cmd.model.trim() ? cmd.model.trim() : undefined
+        const providerId =
+          typeof cmd.providerId === 'string' && cmd.providerId.trim() ? cmd.providerId.trim() : undefined
+        const expiresAt = typeof cmd.expiresAt === 'number' && Number.isFinite(cmd.expiresAt) && cmd.expiresAt > 0
+          ? Math.round(cmd.expiresAt)
+          : undefined
+        if (!cron || !prompt) {
+          send({ type: 'error', message: '请填写完整的 Cron 表达式和执行指令' })
+          return
+        }
+        await taskScheduler.add({ name: name || '定时任务', cron, prompt, cwd, mode, group, model, providerId, expiresAt })
+        send({ type: 'schedules', items: taskScheduler.list() })
+        send({ type: 'notice', text: `已添加定时任务「${name || '定时任务'}」（${cron}）` })
+      } catch (e) {
+        send({ type: 'error', message: `添加定时任务失败：${(e as Error).message}` })
+      }
+      return
+    }
+    if (cmd.cmd === 'schedule-update') {
+      try {
+        const id = String(cmd.id ?? '').trim()
+        if (!id) return
+        const rawMode = String(cmd.mode ?? '')
+        const mode = rawMode === 'full' || rawMode === 'guarded' || rawMode === 'read-only' ? rawMode : undefined
+        const updated = await taskScheduler.update(id, {
+          ...(typeof cmd.name === 'string' ? { name: cmd.name } : {}),
+          ...(typeof cmd.cron === 'string' ? { cron: cmd.cron } : {}),
+          ...(typeof cmd.prompt === 'string' ? { prompt: cmd.prompt } : {}),
+          ...(typeof cmd.cwd === 'string' ? { cwd: cmd.cwd } : {}),
+          ...(mode ? { mode } : {}),
+          ...(typeof cmd.group === 'string' ? { group: cmd.group } : {}),
+          ...(typeof cmd.model === 'string' ? { model: cmd.model } : {}),
+          ...(typeof cmd.providerId === 'string' ? { providerId: cmd.providerId } : {}),
+          ...(cmd.expiresAt === null || typeof cmd.expiresAt === 'number'
+            ? { expiresAt: cmd.expiresAt as number | null }
+            : {}),
+          ...(typeof cmd.enabled === 'boolean' ? { enabled: cmd.enabled } : {}),
+        })
+        send({ type: 'schedules', items: taskScheduler.list() })
+        if (updated) send({ type: 'notice', text: `已更新定时任务「${updated.name}」` })
+      } catch (e) {
+        send({ type: 'error', message: `更新定时任务失败：${(e as Error).message}` })
+      }
+      return
+    }
+    if (cmd.cmd === 'schedule-run') {
+      const id = String(cmd.id ?? '').trim()
+      if (id) {
+        void taskScheduler.runNow(id).catch((e) => {
+          send({ type: 'error', message: `手动触发定时任务失败：${(e as Error).message}` })
+        })
+        send({ type: 'schedules', items: taskScheduler.list() })
+      }
+      return
+    }
+    if (cmd.cmd === 'schedule-remove') {
+      const id = String(cmd.id ?? '').trim()
+      if (id) await taskScheduler.remove(id)
+      send({ type: 'schedules', items: taskScheduler.list() })
+      return
+    }
+    if (cmd.cmd === 'schedule-toggle') {
+      const id = String(cmd.id ?? '').trim()
+      const enabled = typeof cmd.enabled === 'boolean' ? cmd.enabled : undefined
+      if (id) await taskScheduler.toggle(id, enabled)
+      send({ type: 'schedules', items: taskScheduler.list() })
       return
     }
     if (await turnCtrl.handleCommand(cmd)) return

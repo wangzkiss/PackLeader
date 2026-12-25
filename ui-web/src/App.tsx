@@ -32,6 +32,7 @@ import { TitleBar } from './components/TitleBar'
 import { GeneralSettingsPanel } from './components/GeneralSettingsPanel'
 import { UpdatePanel } from './components/UpdatePanel'
 import { Sidebar } from './components/Sidebar'
+import { ScheduledTasksView, type ScheduledTaskItem } from './components/ScheduledTasksView'
 import { IndexRail } from './components/IndexRail'
 import { TurnCard } from './components/TurnCard'
 import { LiveTurnCard } from './components/LiveTurnCard'
@@ -138,6 +139,8 @@ export default function App() {
   const [dirLoading, setDirLoading] = useState(false)
   const [generalOpen, setGeneralOpen] = useState(false)
   const [updateOpen, setUpdateOpen] = useState(false)
+  const [schedulesOpen, setSchedulesOpen] = useState(false)
+  const [schedules, setSchedules] = useState<ScheduledTaskItem[]>([])
   const [webPlugins, setWebPlugins] = useState<WebPluginItem[]>(() => loadWebPlugins())
   const [webPluginOpenIds, setWebPluginOpenIds] = useState<string[]>([])
   const [viewerOpen, setViewerOpen] = useState(false)
@@ -305,6 +308,11 @@ export default function App() {
         if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
         return
       }
+      if (e.type === 'schedules') {
+        if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
+        if (Array.isArray(e.items)) setSchedules(e.items as ScheduledTaskItem[])
+        return
+      }
       if (e.type === 'novel-status') {
         if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
         setNovelLoading(false)
@@ -422,6 +430,7 @@ export default function App() {
     })
     void sendCmd({ cmd: 'list-sessions' })
     void sendCmd({ cmd: 'skills-list' })
+    void sendCmd({ cmd: 'schedule-list' })
     void sendCmd({ cmd: 'resync' })
     applyAppearance(loadAppearance())
     return () => {
@@ -788,6 +797,7 @@ export default function App() {
 
   const pickSession = useCallback(
     (id: string) => {
+      setSchedulesOpen(false)
       if (id === state.sessionId) return
       dispatch({ type: 'reset-for-session' })
       void sendCmd({ cmd: 'load-session', id })
@@ -795,6 +805,7 @@ export default function App() {
     [state.sessionId],
   )
   const newChat = useCallback((group?: string) => {
+    setSchedulesOpen(false)
     dispatch({ type: 'reset-for-session' })
     const g = typeof group === 'string' ? group.trim() : ''
     void sendCmd(g ? { cmd: 'new-session', group: g } : { cmd: 'new-session' })
@@ -1276,6 +1287,15 @@ export default function App() {
           onSettings={openSettings}
           onGeneral={() => setGeneralOpen(true)}
           onSkills={onOpenSkills}
+          schedulesOpen={schedulesOpen}
+          scheduleCount={schedules.filter((t) => t.enabled).length}
+          onSchedules={() => {
+            setSchedulesOpen((v) => {
+              const next = !v
+              if (next) void sendCmd({ cmd: 'schedule-list' })
+              return next
+            })
+          }}
           busy={state.running}
           width={sideW}
         />
@@ -1289,6 +1309,16 @@ export default function App() {
           title="拖动调整宽度（双击复位）"
         />
         <main className="main">
+          {schedulesOpen ? (
+            <ScheduledTasksView
+              tasks={schedules}
+              sessions={state.sessions}
+              providers={state.providers}
+              currentCwd={state.cwd}
+              onBackToChat={() => setSchedulesOpen(false)}
+            />
+          ) : (
+            <>
           <div className="transcript">
             <IndexRail
               turns={displayTurns}
@@ -1463,6 +1493,8 @@ export default function App() {
               }
             />
           </div>
+            </>
+          )}
         </main>
         {viewerOpen && (
           <>

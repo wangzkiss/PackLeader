@@ -28,6 +28,7 @@ import { createNovelTools } from './novel.ts'
 import { createToolSearchTool } from './tool-search.ts'
 import { ToolRegistry } from '../core/tools.ts'
 import type { SkillState } from '../core/skills.ts'
+import type { WebSearchSettings } from '../core/settings.ts'
 import type { McpManager } from '../core/mcp.ts'
 
 /** 内置技能工具名 → config.json 中的技能 id，用于未启用技能零 Schema 占位 */
@@ -67,6 +68,8 @@ export function createDefaultTools(opts: {
   subagentManager?: SubagentManager
   /** Cron 定时任务调度器（可选：提供后注册 schedule_* 管理工具） */
   scheduler?: TaskScheduler
+  /** 联网搜索（web_search）持久化配置读取函数（优先级低于环境变量） */
+  webSearch?: () => WebSearchSettings | undefined
 }): ToolRegistry {
   const registry = new ToolRegistry()
   const lspManager = new LspManager(opts.root)
@@ -85,7 +88,7 @@ export function createDefaultTools(opts: {
   for (const t of createShellTools({ cwd: opts.root, timeoutMs: opts.shellTimeoutMs, jobs: jobManager, onJobDone: opts.onJobDone })) registry.register(t)
   if (jobManager) for (const t of createJobTools(jobManager)) registry.register(t)
   for (const t of createRuntimeTools({ root: opts.root })) registry.register(t)
-  for (const t of createWebTools()) registry.register(t)
+  for (const t of createWebTools({ getSearchConfig: opts.webSearch })) registry.register(t)
   for (const t of createScreenshotTools({ dataDir: opts.dataDir })) registry.register(t)
   for (const t of createTodoTools()) registry.register(t)
   for (const t of createPlanTools(opts.dataDir)) registry.register(t)

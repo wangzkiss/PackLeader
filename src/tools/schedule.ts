@@ -20,7 +20,7 @@ export function createScheduleTools(scheduler: TaskScheduler): Tool[] {
       if (!items.length) return { content: '当前没有配置任何定时任务。' }
       const lines = items.map((t) => {
         const last = t.lastRunAt ? new Date(t.lastRunAt).toLocaleString('zh-CN', { hour12: false }) : '尚未触发'
-        return `- [${t.id}] ${t.name} | cron="${t.cron}" | ${t.enabled ? '启用' : '停用'} | cwd=${t.cwd} | 上次=${last}\n  提示词：${t.prompt.slice(0, 120)}`
+        return `- [${t.id}] ${t.name} | cron="${t.cron}" | mode=${t.mode ?? 'read-only'} | ${t.enabled ? '启用' : '停用'} | cwd=${t.cwd} | 上次=${last}\n  提示词：${t.prompt.slice(0, 120)}`
       })
       return { content: `定时任务清单（共 ${items.length} 条）：\n${lines.join('\n')}` }
     },
@@ -36,6 +36,11 @@ export function createScheduleTools(scheduler: TaskScheduler): Tool[] {
         cron: { type: 'string', description: '标准 5 字段 Cron 表达式，如 "0 9 * * 1-5" 或 "*/30 * * * *"' },
         prompt: { type: 'string', description: '定时触发时要执行的完整指令' },
         cwd: { type: 'string', description: '可选：执行工作目录，默认当前工作区' },
+        mode: {
+          type: 'string',
+          enum: ['read-only', 'full', 'guarded'],
+          description: '可选：执行权限档，默认 read-only（安全巡检不会卡审批）；信任的自动修复任务可设 full',
+        },
       },
       required: ['name', 'cron', 'prompt'],
     },
@@ -48,9 +53,11 @@ export function createScheduleTools(scheduler: TaskScheduler): Tool[] {
       const cron = needString(args, 'cron')
       const prompt = needString(args, 'prompt')
       const cwd = optString(args, 'cwd') || ctx.root
-      const created = await scheduler.add({ name, cron, prompt, cwd })
+      const rawMode = optString(args, 'mode')
+      const mode = rawMode === 'full' || rawMode === 'guarded' || rawMode === 'read-only' ? rawMode : 'read-only'
+      const created = await scheduler.add({ name, cron, prompt, cwd, mode })
       return {
-        content: `已创建定时任务 [${created.id}] ${created.name}（cron="${created.cron}"，cwd=${created.cwd}）`,
+        content: `已创建定时任务 [${created.id}] ${created.name}（cron="${created.cron}"，mode=${created.mode}，cwd=${created.cwd}）`,
       }
     },
   }

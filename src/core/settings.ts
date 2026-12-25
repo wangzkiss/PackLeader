@@ -36,6 +36,17 @@ export interface ModelRoutesSettings {
   fallbackProviderIds?: string[]
 }
 
+export interface WebSearchSettings {
+  /** Tavily Search API Key */
+  tavilyApiKey?: string
+  /** Exa Search API Key */
+  exaApiKey?: string
+  /** 自定义搜索端点（如自建 SearXNG URL） */
+  searchUrl?: string
+  /** 自定义搜索端点可选 Bearer Key */
+  searchApiKey?: string
+}
+
 export const UPDATE_MODES = ['auto', 'notify', 'manual'] as const
 export interface UpdateSettings {
   /** 更新源清单地址（指向 latest.json） */
@@ -159,6 +170,8 @@ export interface Settings {
   customPrices?: CustomModelPrice[]
   /** 模型分级路由与备用供应商自动 Fallback */
   routes?: ModelRoutesSettings
+  /** 联网搜索（web_search）API Key 与自定义端点配置（优先级低于同名环境变量） */
+  webSearch?: WebSearchSettings
 }
 
 /** 超时类字段的取值范围（秒）：手改坏了也不会把客户端设成 0 秒或者 100 小时 */
@@ -318,6 +331,15 @@ function coerce(raw: unknown): Settings {
       upd.mode = u.mode as UpdateMode
     }
     if (upd.feedUrl || upd.mode) out.update = upd
+  }
+  if (obj.webSearch && typeof obj.webSearch === 'object' && !Array.isArray(obj.webSearch)) {
+    const w = obj.webSearch as Record<string, unknown>
+    const ws: WebSearchSettings = {}
+    if (typeof w.tavilyApiKey === 'string' && w.tavilyApiKey.trim()) ws.tavilyApiKey = w.tavilyApiKey.trim()
+    if (typeof w.exaApiKey === 'string' && w.exaApiKey.trim()) ws.exaApiKey = w.exaApiKey.trim()
+    if (typeof w.searchUrl === 'string' && w.searchUrl.trim()) ws.searchUrl = w.searchUrl.trim()
+    if (typeof w.searchApiKey === 'string' && w.searchApiKey.trim()) ws.searchApiKey = w.searchApiKey.trim()
+    if (Object.keys(ws).length) out.webSearch = ws
   }
   return out
 }
@@ -657,6 +679,19 @@ export async function saveSettings(
     }
     if (nextUpdate.feedUrl || nextUpdate.mode) merged.update = nextUpdate
     else delete merged.update
+  }
+  // 联网搜索配置：undefined 保持原值，空串清除，非空串覆盖
+  if (patch.webSearch !== undefined) {
+    const nextWs: WebSearchSettings = { ...(merged.webSearch ?? {}) }
+    for (const k of ['tavilyApiKey', 'exaApiKey', 'searchUrl', 'searchApiKey'] as const) {
+      const v = patch.webSearch[k]
+      if (v === undefined) continue
+      const trimmed = v.trim()
+      if (trimmed) nextWs[k] = trimmed
+      else delete nextWs[k]
+    }
+    if (Object.keys(nextWs).length) merged.webSearch = nextWs
+    else delete merged.webSearch
   }
   // 当前供应商：只接列表里存在的 id（界面传错了不至于让下次启动没供应商可用）
   if (patch.activeProvider !== undefined) {

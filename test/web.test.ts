@@ -134,3 +134,61 @@ test('web_fetch: SSRF 防护拒绝内网/回环地址、重定向跳内网与 lo
     else process.env.PL_WEB_ALLOW_PRIVATE = prev
   }
 })
+
+test('web_search: 支持从 settings.webSearch 读取自定义搜索端点与 Key（含持久化与清除）', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { loadSettings, saveSettings } = await import('../src/core/settings.ts')
+  const dir = await mkdtemp(join(tmpdir(), 'pl-web-search-cfg-'))
+  const prevUrl = process.env.PL_SEARCH_URL
+  const prevKey = process.env.PL_SEARCH_API_KEY
+  const prevTavily = process.env.TAVILY_API_KEY
+  const prevExa = process.env.EXA_API_KEY
+  delete process.env.PL_SEARCH_URL
+  delete process.env.PL_SEARCH_API_KEY
+  delete process.env.TAVILY_API_KEY
+  delete process.env.EXA_API_KEY
+
+  let seenAuth = ''
+  const srv = createServer((req, res) => {
+    seenAuth = String(req.headers.authorization ?? '')
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+    res.end(
+      JSON.stringify({
+        results: [{ title: 'PackLeader 文档', url: 'https://example.com/pl', content: '来自本地设置面板的搜索配置' }],
+      }),
+    )
+  })
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r))
+  const port = (srv.address() as { port: number }).port
+  try {
+    await saveSettings(dir, {
+      webSearch: {
+        searchUrl: `http://127.0.0.1:${port}/search`,
+        searchApiKey: 'secret-token-123',
+      },
+    })
+    const loaded = await loadSettings(dir)
+    assert.equal(loaded.webSearch?.searchApiKey, 'secret-token-123')
+
+    const tools = createWebTools({ getSearchConfig: () => loaded.webSearch })
+    const searchTool = tools.find((t) => t.name === 'web_search')!
+    const res = await searchTool.run({} as never, { query: 'PackLeader' })
+    assert.equal(res.exitCode, undefined)
+    assert.equal(seenAuth, 'Bearer secret-token-123')
+    assert.match(res.content, /PackLeader 文档/)
+
+    // 空串清除指定字段
+    await saveSettings(dir, { webSearch: { searchApiKey: '', searchUrl: '' } })
+    const cleared = await loadSettings(dir)
+    assert.equal(cleared.webSearch, undefined)
+  } finally {
+    srv.close()
+    await rm(dir, { recursive: true, force: true })
+    if (prevUrl !== undefined) process.env.PL_SEARCH_URL = prevUrl
+    if (prevKey !== undefined) process.env.PL_SEARCH_API_KEY = prevKey
+    if (prevTavily !== undefined) process.env.TAVILY_API_KEY = prevTavily
+    if (prevExa !== undefined) process.env.EXA_API_KEY = prevExa
+  }
+})

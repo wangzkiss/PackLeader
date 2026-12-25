@@ -626,6 +626,7 @@ async function main(): Promise<void> {
     skills: () => skillStates,
     jobs: jobManager,
     onJobDone: notifyJobDone,
+    webSearch: () => loadSettingsSync(cfg.dataDir).webSearch,
   })
   const llm = new OpenAiClient({
     baseURL: cfg.baseURL,

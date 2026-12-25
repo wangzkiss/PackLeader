@@ -6,6 +6,7 @@ import { lookup } from 'node:dns/promises'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { isIP, type LookupFunction } from 'node:net'
+import type { WebSearchSettings } from '../core/settings.ts'
 import type { Tool } from '../core/tools.ts'
 
 const MAX_BYTES = 200_000
@@ -336,7 +337,7 @@ export async function blockedFetchReason(u: URL, opts: { allowPrivate?: boolean 
   return (await checkFetch(u, opts)).deny
 }
 
-export function createWebTools(): Tool[] {
+export function createWebTools(opts?: { getSearchConfig?: () => WebSearchSettings | undefined }): Tool[] {
   return [
     {
       name: 'web_fetch',
@@ -463,15 +464,16 @@ export function createWebTools(): Tool[] {
         const query = String(args.query ?? '').trim()
         if (!query) return { content: 'query 不能为空', exitCode: 2 }
         const maxResults = Math.max(1, Math.min(10, Number(args.max_results) || 5))
-        const customUrl = process.env.PL_SEARCH_URL?.trim()
-        const customKey = process.env.PL_SEARCH_API_KEY?.trim()
-        const tavilyKey = process.env.TAVILY_API_KEY?.trim()
-        const exaKey = process.env.EXA_API_KEY?.trim()
+        const cfg = opts?.getSearchConfig?.()
+        const customUrl = process.env.PL_SEARCH_URL?.trim() || cfg?.searchUrl?.trim()
+        const customKey = process.env.PL_SEARCH_API_KEY?.trim() || cfg?.searchApiKey?.trim()
+        const tavilyKey = process.env.TAVILY_API_KEY?.trim() || cfg?.tavilyApiKey?.trim()
+        const exaKey = process.env.EXA_API_KEY?.trim() || cfg?.exaApiKey?.trim()
 
         if (!customUrl && !tavilyKey && !exaKey) {
           return {
             content:
-              '尚未配置联网搜索服务。请设置环境变量之一：\n' +
+              '尚未配置联网搜索服务。可在桌面端「通用设置 → 联网搜索」中填写，或设置环境变量之一：\n' +
               '  - TAVILY_API_KEY（Tavily Search）\n' +
               '  - EXA_API_KEY（Exa Search）\n' +
               '  - PL_SEARCH_URL（自建 SearXNG 或自定义 JSON 搜索接口，可选 PL_SEARCH_API_KEY）',

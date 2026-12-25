@@ -392,7 +392,8 @@ async function main(): Promise<void> {
       completion += e.completion
       cacheRead += e.cacheRead
       cacheWrite += e.cacheWrite ?? 0
-      latestPrompt = e.prompt
+      latestPrompt =
+        typeof e.contextTokens === 'number' && e.contextTokens > 0 ? e.contextTokens : e.prompt
       latestCacheRead = e.cacheRead
       latestModel = e.model
       lastUsageSeq = e.seq

@@ -68,17 +68,36 @@ export function wrapExternalTurnRunner(raw: ExternalTurnRunner): ExternalTurnRun
     style: raw.style,
     async runTurn(ctx, userText, files) {
       const turn = ctx.session.nextTurn()
-      const hasExternalHistory = Boolean(
+      const hasExternalThread = Boolean(
         (ctx.session.meta.codexThreadId ?? '').trim() ||
-          (ctx.session.meta.agyConversationId ?? '').trim() ||
-          ctx.session.turnCount > 0,
+          (ctx.session.meta.agyConversationId ?? '').trim(),
       )
+      const hasExternalHistory = hasExternalThread || ctx.session.turnCount > 0
 
-      // 1) 首轮自动桥接 PackLeader 长期记忆/项目上下文（续聊不再重复注入，避免浪费上下文）
+      // 若刚执行过 /compact 重置了外部线程，取最新一条 compaction/summary 作为新线程的前情摘要
+      let compactSummary = ''
+      if (!hasExternalThread) {
+        for (let i = ctx.session.events.length - 1; i >= 0; i--) {
+          const ev = ctx.session.events[i]!
+          if (ev.kind === 'compaction/summary' && ev.summary?.trim()) {
+            compactSummary = ev.summary.trim()
+            break
+          }
+        }
+      }
+
+      // 1) 首轮或重置线程后，自动桥接 PackLeader 长期记忆/项目上下文及前情摘要
       let effectivePrompt = userText
       const memText = (ctx.memoryContext ?? '').trim()
+      const prefixBlocks: string[] = []
       if (memText && !hasExternalHistory) {
-        effectivePrompt = `[PackLeader 长期记忆与项目上下文]\n${memText}\n\n[用户请求]\n${userText}`
+        prefixBlocks.push(`[PackLeader 长期记忆与项目上下文]\n${memText}`)
+      }
+      if (compactSummary) {
+        prefixBlocks.push(`[前序会话压缩摘要]\n${compactSummary}`)
+      }
+      if (prefixBlocks.length) {
+        effectivePrompt = `${prefixBlocks.join('\n\n')}\n\n[用户请求]\n${userText}`
       }
 
       // 2) 非只读模式下，执行前记录 Shadow Git 树快照，使外部 CLI 改动同样支持 pl undo

@@ -795,7 +795,7 @@ const applyEvent = (s: State, e: HostEvent): State => {
           completion: Number(e.totalCompletion ?? s.usage.completion),
           cacheRead: Number(e.totalCacheRead ?? s.usage.cacheRead),
           cacheWrite: Number(e.totalCacheWrite ?? s.usage.cacheWrite),
-          latestPrompt: Number(e.prompt ?? s.usage.latestPrompt),
+          latestPrompt: Number(e.contextTokens ?? e.prompt ?? s.usage.latestPrompt),
           latestCacheRead: Number(e.cacheRead ?? s.usage.latestCacheRead),
           latestModel: String(e.model ?? s.usage.latestModel),
         },

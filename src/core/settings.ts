@@ -434,7 +434,14 @@ export function inferContextWindow(model: string): number | undefined {
     // 4k 以下的多半是别的东西（量化位宽、张量并行数），不当窗口
     if (tokens >= 4000 && tokens <= 100_000_000) hit = tokens
   }
-  return hit
+  if (hit) return hit
+  // 主流模型家族默认窗口推断（用户显式配置 modelContextWindows / contextWindow 始终优先）
+  if (/(?:^|[-_/:])gemini\b/.test(name)) return 1_000_000
+  if (/gpt-4\.1\b/.test(name)) return 1_000_000
+  if (/(?:gpt-5|codex)\b/.test(name)) return 400_000
+  if (/\bclaude\b/.test(name)) return 200_000
+  if (/\b(?:deepseek|qwen)\b/.test(name)) return 128_000
+  return undefined
 }
 
 /**

@@ -75,7 +75,7 @@ export type EventPayload =
        */
       usage?: { prompt: number; completion: number; cacheRead: number; cacheWrite?: number; ms: number; model: string }
     }
-  | { kind: 'llm/usage'; turn: number; step: number; prompt: number; completion: number; cacheRead: number; cacheWrite?: number; ms: number; model: string }
+  | { kind: 'llm/usage'; turn: number; step: number; prompt: number; completion: number; cacheRead: number; cacheWrite?: number; contextTokens?: number; ms: number; model: string }
 
 export interface EventBase {
   seq: number

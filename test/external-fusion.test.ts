@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { Checkpoints } from '../src/core/checkpoint.ts'
 import { Session } from '../src/core/session.ts'
+import { inferContextWindow } from '../src/core/settings.ts'
 import { wrapExternalTurnRunner, type ExternalTurnRunner } from '../src/llm/runner.ts'
 
 const execFileAsync = promisify(execFile)
@@ -209,6 +210,64 @@ test('runner: 外部执行器本轮已运行命令工具时，自动探测 verif
     )
 
     assert.equal(verifyStarted, 0, '外部执行器轮内已跑过 run_command 时不应重复触发外层 autoVerify')
+  } finally {
+    await rm(repo, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('cli-context: 主流模型窗口推断（gemini 1M / gpt-5 400K）与 CLI /compact 后新线程携带前情摘要', async () => {
+  assert.equal(inferContextWindow('gemini-4-neon-medium'), 1_000_000)
+  assert.equal(inferContextWindow('gemini-2.5-pro'), 1_000_000)
+  assert.equal(inferContextWindow('gpt-5.4'), 400_000)
+  assert.equal(inferContextWindow('claude-sonnet-4'), 200_000)
+  assert.equal(inferContextWindow('deepseek-chat'), 128_000)
+  assert.equal(inferContextWindow('qwen2.5-32k'), 32_000)
+
+  const repo = await makeGitRepo()
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-cli-compact-'))
+  try {
+    const session = await Session.create(dataDir, { cwd: repo, model: 'gemini-4-neon-medium', baseURL: 'agy://local', mode: 'guarded', version: '0.1.7' })
+    await session.append({
+      kind: 'compaction/summary',
+      summary: '前序对话精炼摘要：已完成用户认证重构',
+      throughSeq: 1,
+      coveredTurns: 3,
+      beforeChars: 5000,
+      afterChars: 24,
+      mode: 'manual',
+    })
+    const seen: string[] = []
+    const fakeRaw: ExternalTurnRunner = {
+      style: 'agy-cli',
+      async runTurn(ctx, userText) {
+        seen.push(userText)
+        const turn = ctx.session.nextTurn()
+        await ctx.session.append({ kind: 'turn/start', turn })
+        await ctx.session.append({ kind: 'user/message', text: userText })
+        await ctx.session.append({ kind: 'assistant/message', text: 'ok', reasoning: '', toolCalls: [], ms: 10, finish: 'stop' })
+        await ctx.session.append({ kind: 'turn/end', turn, reason: 'done' })
+        return { text: 'ok', steps: 1, toolCalls: 0, reason: 'done' }
+      },
+    }
+    const wrapped = wrapExternalTurnRunner(fakeRaw)
+    await wrapped.runTurn(
+      {
+        dataDir,
+        cwd: repo,
+        session,
+        audit: {} as never,
+        mode: 'guarded',
+        model: 'gemini-4-neon-medium',
+        baseURL: 'agy://local',
+        apiKey: '',
+        verify: null,
+      },
+      '继续写单测',
+    )
+    assert.match(seen[0]!, /前序会话压缩摘要/)
+    assert.match(seen[0]!, /已完成用户认证重构/)
+    assert.match(seen[0]!, /继续写单测/)
   } finally {
     await rm(repo, { recursive: true, force: true })
     await rm(dataDir, { recursive: true, force: true })

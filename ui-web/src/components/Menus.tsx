@@ -202,11 +202,13 @@ export function ContextCard({
   anchor,
   usage,
   contextWindow,
+  isExternalCli,
   onClose,
 }: {
   anchor: Anchor
   usage: Usage
   contextWindow: number | null
+  isExternalCli?: boolean
   onClose: () => void
 }) {
   const win = contextWindow && contextWindow > 0 ? contextWindow : null
@@ -232,7 +234,7 @@ export function ContextCard({
           <>
             <div className="ctx-bar">
               <span style={{ width: `${pct}%` }} />
-              {compactAt < win && (
+              {!isExternalCli && compactAt < win && (
                 <i className="ctx-mark" style={{ left: `${(compactAt / win) * 100}%` }} />
               )}
             </div>
@@ -247,9 +249,11 @@ export function ContextCard({
               <span>{fmtK(Math.max(0, win - used))}</span>
             </div>
             <div className="ctx-line">
-              <span>自动压缩线</span>
+              <span>{isExternalCli ? '上下文管理' : '自动压缩线'}</span>
               <span>
-                {fmtK(compactAt)} · 还差 {fmtK(Math.max(0, compactAt - used))}
+                {isExternalCli
+                  ? '由 CLI 托管 · 可 /compact 重置'
+                  : `${fmtK(compactAt)} · 还差 ${fmtK(Math.max(0, compactAt - used))}`}
               </span>
             </div>
           </>

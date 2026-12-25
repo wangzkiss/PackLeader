@@ -659,6 +659,7 @@ export async function runAgyAcpTurn(
   let reasoningText = ''
   let conversationId = session.meta.agyConversationId ?? ''
   let usage = { prompt: 0, completion: 0, cacheRead: 0, cacheWrite: 0 }
+  let latestContextTokens = 0
   let totalCalls = 0
   let resultError = ''
   let aborted = false
@@ -699,8 +700,14 @@ export async function runAgyAcpTurn(
     }
   }
 
-  const updateUsageFromObj = (u: Record<string, unknown> | undefined) => {
-    if (!u || typeof u !== 'object') return
+  const updateUsageFromObj = (u: Record<string, unknown> | undefined, ctxUsedRaw = 0) => {
+    if (ctxUsedRaw > 0) latestContextTokens = ctxUsedRaw
+    if (!u || typeof u !== 'object') {
+      if (ctxUsedRaw > 0) {
+        renderer?.onUsage?.({ ...usage, contextTokens: latestContextTokens, model: model || 'agy' })
+      }
+      return
+    }
     const input = Number(u.inputTokens ?? u.input_tokens ?? 0) || 0
     const output = Number(u.outputTokens ?? u.output_tokens ?? 0) || 0
     const cacheRead = Number(u.cachedReadTokens ?? u.cache_read_tokens ?? 0) || 0
@@ -714,7 +721,14 @@ export async function runAgyAcpTurn(
         cacheRead: cacheRead || usage.cacheRead,
         cacheWrite: cacheWrite || usage.cacheWrite,
       }
-      renderer?.onUsage?.({ ...usage, model: model || 'agy' })
+      // ACP turnUsage 是整轮多步累计计费用量；上下文窗口水位优先取单步 used，缺失时按本轮步数估算避免虚高爆表
+      const estCtx =
+        latestContextTokens > 0
+          ? latestContextTokens
+          : totalCalls > 0
+            ? Math.round(usage.prompt / Math.max(1, totalCalls + 1))
+            : usage.prompt
+      renderer?.onUsage?.({ ...usage, ...(estCtx > 0 ? { contextTokens: estCtx } : {}), model: model || 'agy' })
     }
   }
 
@@ -808,7 +822,9 @@ export async function runAgyAcpTurn(
       const meta = update._meta as Record<string, unknown> | undefined
       const agyMeta = meta?.antigravity as Record<string, unknown> | undefined
       const turnUsage = agyMeta?.turnUsage as Record<string, unknown> | undefined
-      updateUsageFromObj(turnUsage)
+      const ctxUsed =
+        Number(update.used ?? agyMeta?.contextTokens ?? agyMeta?.currentContextTokens ?? 0) || 0
+      updateUsageFromObj(turnUsage, ctxUsed)
     }
   })
 
@@ -1062,6 +1078,12 @@ export async function runAgyAcpTurn(
   })
 
   if (usage.prompt > 0 || usage.completion > 0) {
+    const finalContextTokens =
+      latestContextTokens > 0
+        ? latestContextTokens
+        : totalCalls > 0
+          ? Math.round(usage.prompt / Math.max(1, totalCalls + 1))
+          : usage.prompt
     await session.append({
       kind: 'llm/usage',
       turn,
@@ -1070,10 +1092,16 @@ export async function runAgyAcpTurn(
       completion: usage.completion,
       cacheRead: usage.cacheRead,
       cacheWrite: usage.cacheWrite,
+      ...(finalContextTokens > 0 ? { contextTokens: finalContextTokens } : {}),
       ms,
       model: model || 'agy',
     })
-    renderer?.onUsage?.({ ...usage, model: model || 'agy', ms })
+    renderer?.onUsage?.({
+      ...usage,
+      ...(finalContextTokens > 0 ? { contextTokens: finalContextTokens } : {}),
+      model: model || 'agy',
+      ms,
+    })
     audit.recordLlmCall({
       sessionId: session.id,
       turn,

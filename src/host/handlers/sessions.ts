@@ -408,6 +408,57 @@ export async function handleSessionCommand(
       send({ type: 'turn-start', session: session.id, turn, text: '/compact（手动压缩上下文）' })
       await session.append({ kind: 'turn/start', turn })
       try {
+        const isExternalCliSession = Boolean(
+          (session.meta.agyConversationId ?? '').trim() ||
+            (session.meta.codexThreadId ?? '').trim() ||
+            /^agy:\/\//i.test(opts.baseURL ?? '') ||
+            /^codex:\/\//i.test(opts.baseURL ?? ''),
+        )
+        if (isExternalCliSession) {
+          // 外部 CLI（Antigravity ACP / Codex CLI）会话上下文托管在远端：
+          // 提炼近期对话摘要落盘 compaction/summary，并清空外部会话 ID，下一轮自动以精炼摘要开启全新轻量线程
+          const snippets: string[] = []
+          let coveredTurns = 0
+          let beforeChars = 0
+          for (const ev of session.events) {
+            if (ev.kind === 'turn/start') coveredTurns++
+            if (ev.kind === 'user/message' && ev.text?.trim()) {
+              beforeChars += ev.text.length
+              snippets.push(`- 用户：${ev.text.trim().replace(/\s+/g, ' ').slice(0, 180)}`)
+            } else if (ev.kind === 'assistant/message' && ev.text?.trim()) {
+              beforeChars += ev.text.length
+              snippets.push(`- 助手：${ev.text.trim().replace(/\s+/g, ' ').slice(0, 260)}`)
+            }
+          }
+          const summary = snippets.length
+            ? `前序对话精炼摘要（已重置外部 CLI 上下文，共 ${coveredTurns} 轮）：\n${snippets.slice(-12).join('\n')}`
+            : '已重置外部 CLI 上下文，准备开启新的轻量对话线程。'
+          const throughSeq = session.events[session.events.length - 1]?.seq ?? 0
+          await session.append({
+            kind: 'compaction/summary',
+            summary,
+            throughSeq,
+            coveredTurns,
+            beforeChars,
+            afterChars: summary.length,
+            mode: 'manual',
+          })
+          session.meta = await Session.setMeta(opts.dataDir, session.id, {
+            agyConversationId: undefined,
+            codexThreadId: undefined,
+          })
+          const usage = sessionUsage(session)
+          const win = contextWindowFor(usage.latestModel)
+          const noticeText = '已重置外部 CLI 上下文线程，下一轮将携带精炼摘要重新开始'
+          const resultText = `**已完成 CLI 会话上下文重置**\n\n- 覆盖范围：${coveredTurns} 轮对话\n- 说明：已清空旧的外部 CLI 远端上下文引用，下一轮发消息将自动携带以下精炼摘要开启新线程。\n\n---\n\n${summary}`
+          await session.append({ kind: 'turn/end', turn, reason: 'done' })
+          send({ type: 'assistant-end', session: session.id, text: resultText })
+          send({ type: 'turn-end', session: session.id, turn, reason: 'done', ms: Date.now() - t0, text: resultText })
+          send({ type: 'usage', session: session.id, ...usage, contextWindow: win })
+          send({ type: 'notice', text: noticeText })
+          return true
+        }
+
         const r = await getAgent().compactNow('manual')
         const usage = sessionUsage(session)
         const win = contextWindowFor(usage.latestModel)

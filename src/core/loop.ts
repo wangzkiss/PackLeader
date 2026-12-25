@@ -52,7 +52,7 @@ export interface Renderer {
   onText?(chunk: string): void
   onAssistantEnd?(text: string): void
   /** ms 是这一次模型调用的耗时（含等待），性能日志用它统计慢调用 */
-  onUsage?(usage: { prompt: number; completion: number; cacheRead: number; cacheWrite: number; model: string; ms?: number }): void
+  onUsage?(usage: { prompt: number; completion: number; cacheRead: number; cacheWrite: number; contextTokens?: number; model: string; ms?: number }): void
   onToolStart?(call: ToolCall): void
   onToolEnd?(call: ToolCall, result: ToolResult): void
   onVerifyStart?(label: string, round: number): void

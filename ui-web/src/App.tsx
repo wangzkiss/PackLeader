@@ -1495,7 +1495,17 @@ export default function App() {
         />
       )}
       {menu?.kind === 'context' && (
-        <ContextCard anchor={{ rect: menu.rect }} usage={state.usage} contextWindow={state.contextWindow} onClose={() => setMenu(null)} />
+        <ContextCard
+          anchor={{ rect: menu.rect }}
+          usage={state.usage}
+          contextWindow={state.contextWindow}
+          isExternalCli={(() => {
+            const p = state.providers.find((x) => x.id === state.activeProvider)
+            const u = (p?.baseURL ?? '').trim().toLowerCase()
+            return p?.api === 'agy-cli' || p?.api === 'codex-cli' || u.startsWith('agy://') || u.startsWith('codex://')
+          })()}
+          onClose={() => setMenu(null)}
+        />
       )}
 
       {settingsOpen && (

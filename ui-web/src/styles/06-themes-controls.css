@@ -161,6 +161,27 @@
 :root[data-theme='light'] .md a {
   color: #1d4ed8;
 }
+:root[data-theme='light'] .md strong.md-word {
+  color: #0f172a;
+}
+:root[data-theme='light'] .md .md-phonetic {
+  background: rgba(29, 78, 216, 0.06);
+  border-color: rgba(29, 78, 216, 0.18);
+  color: #3f4c63;
+}
+:root[data-theme='light'] .md .md-phonetic-play {
+  color: #1d4ed8;
+}
+:root[data-theme='light'] .md .md-phonetic-play.playing {
+  color: #15803d;
+}
+:root[data-theme='light'] .md h1:has(.md-phonetic),
+:root[data-theme='light'] .md h2:has(.md-phonetic),
+:root[data-theme='light'] .md h3:has(.md-phonetic),
+:root[data-theme='light'] .md h4:has(.md-phonetic) {
+  border-left-color: rgba(29, 78, 216, 0.5);
+  background: linear-gradient(90deg, rgba(29, 78, 216, 0.08), rgba(29, 78, 216, 0.01) 70%);
+}
 :root[data-theme='light'] .md a:hover {
   color: #1e40af;
 }

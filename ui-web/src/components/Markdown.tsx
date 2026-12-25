@@ -183,9 +183,194 @@ export function safeMarkdownUrlTransform(url: string): string {
   return defaultUrlTransform(url)
 }
 
+/* ---------------- 英语音标 chip + 试听发音 ---------------- */
+
+/** 行内 code 命中音标时改用这个不可见前缀传递「词 + 音标」，交给 code 组件渲染成可点发音的 chip */
+const PHONETIC_MARK = '\u0001PLPHONETIC\u0001'
+const IPA_SEP = '\u0002'
+
+/** 音标形状：/…/ 包裹，内部不含斜杠与换行 */
+const IPA_RE = /^\/[^/\n]{1,48}\/$/
+/** 至少含一个 IPA 专用字符，避免把 /docs/ 这类路径当音标 */
+const IPA_CHAR_RE = /[ˈˌəɪʊʌɜːθðʃʒŋɒæɑɔɛɡɹɾɫɦɯøœɐɘɵɤ]/
+/** 英文单词（含连字符/撇号） */
+const EN_WORD_RE = /[A-Za-z][A-Za-z'’-]*/g
+
+interface MdastNode {
+  type: string
+  value?: string
+  children?: MdastNode[]
+  data?: { hProperties?: Record<string, unknown> }
+}
+
+function mdastText(node: MdastNode): string {
+  if (typeof node.value === 'string') return node.value
+  return (node.children ?? []).map(mdastText).join('')
+}
+
+/** 音标前面紧挨着的英文单词（通常写在 **bandwidth** 这类加粗里），顺带给那个加粗套上词条样式 */
+function findWordBefore(kids: MdastNode[], idx: number): { word: string; node: MdastNode } | null {
+  for (let i = idx - 1, steps = 0; i >= 0 && steps < 3; i--, steps++) {
+    const sib = kids[i]!
+    if (sib.type === 'break' || sib.type === 'html') continue
+    if (!['text', 'strong', 'emphasis', 'delete'].includes(sib.type)) continue
+    const text = mdastText(sib).trim()
+    if (!text) continue
+    const matches = text.match(EN_WORD_RE)
+    const word = matches?.[matches.length - 1]?.replace(/['’-]+$/, '') ?? ''
+    if (word.length < 2 || word.length > 24) continue
+    // 只有「节点里除了这个词（可带 1. 这类序号、标点）没别的内容」时才算词条，
+    // 避免把整句音标前面的说明文字当成单词
+    const rest = text.replace(word, '').replace(/[\s\d.\-–—:：]/g, '')
+    if (rest) continue
+    return { word, node: sib }
+  }
+  return null
+}
+
+/** remark 插件：把 `**bandwidth** \`/ˈbændwɪdθ/\`` 里的音标标记化，并给单词加 md-word */
+function remarkPhonetics() {
+  return (tree: MdastNode): void => {
+    const visit = (node: MdastNode): void => {
+      const kids = node.children
+      if (!kids) return
+      for (let i = 0; i < kids.length; i++) {
+        const k = kids[i]!
+        if (k.type === 'inlineCode' && typeof k.value === 'string') {
+          const ipa = k.value.trim()
+          if (IPA_RE.test(ipa) && IPA_CHAR_RE.test(ipa)) {
+            const hit = findWordBefore(kids, i)
+            if (hit && hit.node.type === 'strong') {
+              hit.node.data = { ...hit.node.data, hProperties: { ...hit.node.data?.hProperties, className: 'md-word' } }
+            }
+            kids[i] = { type: 'inlineCode', value: `${PHONETIC_MARK}${hit?.word ?? ''}${IPA_SEP}${ipa}` }
+            continue
+          }
+        }
+        visit(k)
+      }
+    }
+    visit(tree)
+  }
+}
+
+let activeWordAudio: HTMLAudioElement | null = null
+
+function stopWordAudio(): void {
+  if (activeWordAudio) {
+    try {
+      activeWordAudio.pause()
+    } catch {
+      /* 忽略 */
+    }
+    activeWordAudio = null
+  }
+  try {
+    window.speechSynthesis?.cancel()
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/** 系统 TTS 兜底（在线词典音频拿不到时） */
+function speakWithTts(word: string, finish: () => void): void {
+  const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
+  if (!synth || typeof SpeechSynthesisUtterance === 'undefined') {
+    finish()
+    return
+  }
+  const u = new SpeechSynthesisUtterance(word)
+  u.lang = 'en-US'
+  u.rate = 0.92
+  const voice = synth.getVoices().find((v) => /^en[-_](US|GB|AU)/i.test(v.lang))
+  if (voice) u.voice = voice
+  u.onend = finish
+  u.onerror = finish
+  synth.speak(u)
+  window.setTimeout(finish, 6000)
+}
+
+/** 朗读英文单词：优先有道在线真人发音（美音），失败回落系统 TTS */
+function speakWord(word: string, finish: () => void): void {
+  stopWordAudio()
+  let done = false
+  let fellBack = false
+  const end = (): void => {
+    if (done) return
+    done = true
+    finish()
+  }
+  const fallback = (): void => {
+    if (done || fellBack) return
+    fellBack = true
+    speakWithTts(word, end)
+  }
+  try {
+    const audio = new Audio(`https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(word)}&type=2`)
+    activeWordAudio = audio
+    audio.onended = () => {
+      if (activeWordAudio === audio) activeWordAudio = null
+      end()
+    }
+    audio.onerror = fallback
+    const p = audio.play()
+    if (p && typeof p.catch === 'function') p.catch(fallback)
+    window.setTimeout(() => {
+      // 极少数情况下 onended/onerror 都不触发，这里兜底把播放态收回去
+      if (!done && activeWordAudio === audio && audio.readyState === 0) fallback()
+    }, 4000)
+  } catch {
+    fallback()
+  }
+}
+
+const SpeakerIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
+    <path d="M8.6 2.9 5.2 5.6H3.1v4.8h2.1l3.4 2.7V2.9Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+    <path
+      d="M10.9 5.7c.8.6 1.2 1.4 1.2 2.3s-.4 1.7-1.2 2.3"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+    />
+  </svg>
+)
+
+/** 音标 chip：显示音标，右侧带喇叭按钮试听单词发音 */
+function PhoneticChip({ word, ipa }: { word: string; ipa: string }) {
+  const [playing, setPlaying] = useState(false)
+  return (
+    <span className="md-phonetic" data-word={word || undefined}>
+      <span className="md-phonetic-ipa">{ipa}</span>
+      {word && (
+        <button
+          type="button"
+          className={`md-phonetic-play${playing ? ' playing' : ''}`}
+          title={`试听发音：${word}`}
+          aria-label={`试听 ${word} 的发音`}
+          onClick={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            if (playing) {
+              stopWordAudio()
+              setPlaying(false)
+              return
+            }
+            setPlaying(true)
+            speakWord(word, () => setPlaying(false))
+          }}
+        >
+          <SpeakerIcon />
+        </button>
+      )}
+    </span>
+  )
+}
+
 /** 提到模块顶层常量，避免每次父组件重渲染时重建数组/对象引用导致整棵 Markdown AST 重解析 */
-const REMARK_PLUGINS = [remarkGfm]
+const REMARK_PLUGINS = [remarkGfm, remarkPhonetics]
 const MD_COMPONENTS: Components = {
+  strong: ({ className, children }) => <strong className={className}>{children}</strong>,
   a: ({ href, children }) => {
     const parsed = href ? parseFileLink(href) : null
     if (parsed) {
@@ -218,6 +403,10 @@ const MD_COMPONENTS: Components = {
     // 代码块内的 <code> 带 language-* class，或包含换行；只对行内代码检测文件/行号引用
     const raw = typeof children === 'string' ? children : Array.isArray(children) && children.every((c) => typeof c === 'string') ? children.join('') : ''
     const trimmed = raw.trim()
+    if (!className && trimmed.startsWith(PHONETIC_MARK)) {
+      const [word = '', ipa = ''] = trimmed.slice(PHONETIC_MARK.length).split(IPA_SEP)
+      return <PhoneticChip word={word} ipa={ipa} />
+    }
     if (!className && trimmed && !raw.includes('\n')) {
       if (CODE_REF_RE.test(trimmed)) {
         const ref = parseCodeRef(trimmed)

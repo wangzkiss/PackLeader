@@ -1236,6 +1236,97 @@
   letter-spacing: -0.04em;
 }
 
+/* ---------------- 英语词条：加粗单词 + 音标 chip + 试听发音 ---------------- */
+.md strong.md-word {
+  color: #f7f9fd;
+  font-weight: 700;
+  font-size: 1.04em;
+  letter-spacing: -0.01em;
+}
+
+.md .md-phonetic {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 1px 3px 1px 9px;
+  margin: 0 2px;
+  border-radius: 999px;
+  background: rgba(143, 166, 255, 0.09);
+  border: 1px solid rgba(143, 166, 255, 0.18);
+  color: #aeb8ca;
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  line-height: 1.55;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  vertical-align: baseline;
+}
+
+.md .md-phonetic-ipa {
+  display: inline-block;
+}
+
+.md .md-phonetic-play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #8fa6ff;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.md .md-phonetic-play:hover {
+  background: rgba(143, 166, 255, 0.18);
+  color: #cfdaff;
+}
+
+.md .md-phonetic-play:active {
+  transform: scale(0.94);
+}
+
+.md .md-phonetic-play.playing {
+  color: #4ade80;
+  animation: md-phonetic-pulse 0.9s ease-in-out infinite;
+}
+
+@keyframes md-phonetic-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+/* 带音标的标题（词条行）做成一条淡色卡片，阅读时更好定位 */
+.md h1:has(.md-phonetic),
+.md h2:has(.md-phonetic),
+.md h3:has(.md-phonetic),
+.md h4:has(.md-phonetic) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border-left: 2px solid rgba(143, 166, 255, 0.55);
+  background: linear-gradient(90deg, rgba(143, 166, 255, 0.1), rgba(143, 166, 255, 0.015) 70%);
+}
+
+.md h1:has(.md-phonetic) .md-phonetic,
+.md h2:has(.md-phonetic) .md-phonetic,
+.md h3:has(.md-phonetic) .md-phonetic,
+.md h4:has(.md-phonetic) .md-phonetic {
+  font-size: 0.8em;
+}
+
 .md pre {
   margin: 10px 0;
   padding: 10px 12px;

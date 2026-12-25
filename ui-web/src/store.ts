@@ -174,6 +174,7 @@ const emptyCodexStatus = (): CodexCliStatus => ({
   installing: false,
   progress: '',
   error: '',
+  updatedAt: 0,
 })
 
 /** 从 localStorage 恢复上次 Codex 检测结果，避免每次进设置都要重新检测 */
@@ -192,6 +193,7 @@ function loadCodexCache(): CodexCliStatus {
       installing: false,
       progress: '',
       error: '',
+      updatedAt: typeof v.updatedAt === 'number' ? v.updatedAt : 0,
     }
   } catch {
     return emptyCodexStatus()
@@ -975,6 +977,7 @@ const applyEvent = (s: State, e: HostEvent): State => {
           installing,
           progress,
           error,
+          updatedAt: installing ? s.codexStatus.updatedAt : Date.now(),
         },
       }
       if (e.justInstalled === true) {

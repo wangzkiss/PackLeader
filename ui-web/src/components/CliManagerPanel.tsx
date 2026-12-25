@@ -271,6 +271,7 @@ export function CliManagerPanel({
           version: codexStatus.version,
           source: codexStatus.source,
           path: codexStatus.path,
+          updatedAt: codexStatus.updatedAt,
         }),
       )
     } catch {
@@ -923,6 +924,11 @@ export function CliManagerPanel({
                       : '尚未检测本机 Codex CLI（点右上角「重新检测」）'}
               </span>
               {codexStatus.path && <span className="cli-path-pill mono" title={codexStatus.path}>{codexStatus.path}</span>}
+              {codexStatus.checked && codexStatus.updatedAt > 0 && !codexStatus.installing && (
+                <span className="cli-tag subtle" title="上次检测时间（点右上角「重新检测」可刷新）">
+                  上次检测 {fmtTime(codexStatus.updatedAt)}
+                </span>
+              )}
             </div>
             {!codexStatus.installed && (
               <button

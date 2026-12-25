@@ -53,6 +53,8 @@ export interface CodexCliStatus {
   installing: boolean
   progress: string
   error: string
+  /** 上次检测完成的时间戳（0 表示还没检测过） */
+  updatedAt: number
 }
 
 export interface Usage {

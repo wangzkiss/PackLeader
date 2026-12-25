@@ -12,7 +12,8 @@ import type { Audit } from '../core/audit.ts'
 import type { Checkpoints } from '../core/checkpoint.ts'
 import type { PendingInsert, Renderer, TurnResult } from '../core/loop.ts'
 import type { ReasoningEffort } from '../core/settings.ts'
-import type { Session } from '../core/session.ts'
+import { Session } from '../core/session.ts'
+import type { SessionEvent } from '../core/events.ts'
 import type { Attachment, Mode } from '../core/types.ts'
 import { detectVerifier, looksPassedDespiteExit, runVerifier } from '../core/verify.ts'
 import { runAgyTurn } from './agy-cli.ts'
@@ -63,38 +64,84 @@ export interface ExternalTurnRunner {
  * 为外部执行器统一包裹 PackLeader 原生融合能力（记忆桥接 + Shadow Git 快照 + 统一验证闭环）。
  * 保持外部执行器自身实现纯净，新增任何外部 CLI 适配器均可自动获得同等能力。
  */
+/**
+ * 把已有会话压成一段精简转写（只取用户/助手文本，跳过自动验证与工具细节），
+ * 给「中途切到另一家供应商」时的空白外部线程做前情。只取 afterSeq 之后的事件，且总量封顶。
+ */
+export function buildHistoryDigest(events: readonly SessionEvent[], afterSeq = 0, maxChars = 6000): string {
+  const lines: string[] = []
+  for (const ev of events) {
+    if (ev.seq <= afterSeq) continue
+    if (ev.kind === 'user/message') {
+      const t = ev.text.replace(/\s+/g, ' ').trim()
+      if (!t || t.startsWith('[自动验证]')) continue
+      lines.push(`用户：${t.slice(0, 400)}`)
+    } else if (ev.kind === 'assistant/message') {
+      const t = ev.text.replace(/\s+/g, ' ').trim()
+      if (t) lines.push(`助手：${t.slice(0, 600)}`)
+    }
+  }
+  // 从最近往前取，超出预算就丢更早的
+  const picked: string[] = []
+  let used = 0
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (used + lines[i]!.length > maxChars) break
+    picked.unshift(lines[i]!)
+    used += lines[i]!.length
+  }
+  return picked.join('\n')
+}
+
 export function wrapExternalTurnRunner(raw: ExternalTurnRunner): ExternalTurnRunner {
   return {
     style: raw.style,
     async runTurn(ctx, userText, files) {
       const turn = ctx.session.nextTurn()
-      const hasExternalThread = Boolean(
-        (ctx.session.meta.codexThreadId ?? '').trim() ||
-          (ctx.session.meta.agyConversationId ?? '').trim(),
-      )
-      const hasExternalHistory = hasExternalThread || ctx.session.turnCount > 0
+      // 只认「本执行器自己」的远端线程 ID：agy 的 conversationId 对 codex 毫无意义（反之亦然）
+      const ownThreadId =
+        raw.style === 'codex-cli'
+          ? (ctx.session.meta.codexThreadId ?? '').trim()
+          : raw.style === 'agy-cli'
+            ? (ctx.session.meta.agyConversationId ?? '').trim()
+            : ''
+      const handledBySameRunner = (ctx.session.meta.externalStyle ?? '') === raw.style
+      // 已有本执行器线程，或此前的轮次就是它处理的（无线程 ID 的执行器 / 刚 /compact 重置过）→ 属于续聊
+      const hasExternalThread = Boolean(ownThreadId)
+      const continuing = hasExternalThread || handledBySameRunner
 
-      // 若刚执行过 /compact 重置了外部线程，取最新一条 compaction/summary 作为新线程的前情摘要
+      // 取最新一条 compaction/summary：/compact 重置外部线程后，新线程需要它作为前情
       let compactSummary = ''
+      let compactThroughSeq = 0
       if (!hasExternalThread) {
         for (let i = ctx.session.events.length - 1; i >= 0; i--) {
           const ev = ctx.session.events[i]!
           if (ev.kind === 'compaction/summary' && ev.summary?.trim()) {
             compactSummary = ev.summary.trim()
+            compactThroughSeq = ev.throughSeq
             break
           }
         }
       }
 
-      // 1) 首轮或重置线程后，自动桥接 PackLeader 长期记忆/项目上下文及前情摘要
+      // 中途切换供应商（HTTP → CLI、codex ↔ agy）：新的外部线程是空白的，
+      // 必须把此前对话的精简转写带过去，否则 CLI 完全不知道前面聊过什么
+      let switchDigest = ''
+      if (!hasExternalThread && !handledBySameRunner && ctx.session.turnCount > 0) {
+        switchDigest = buildHistoryDigest(ctx.session.events, compactThroughSeq)
+      }
+
+      // 1) 新线程首轮（含切换、重置）自动桥接 PackLeader 长期记忆/项目上下文及前情
       let effectivePrompt = userText
       const memText = (ctx.memoryContext ?? '').trim()
       const prefixBlocks: string[] = []
-      if (memText && !hasExternalHistory) {
+      if (memText && !continuing) {
         prefixBlocks.push(`[PackLeader 长期记忆与项目上下文]\n${memText}`)
       }
       if (compactSummary) {
         prefixBlocks.push(`[前序会话压缩摘要]\n${compactSummary}`)
+      }
+      if (switchDigest) {
+        prefixBlocks.push(`[此前对话记录（用户中途切换了模型供应商，以下为精简转写）]\n${switchDigest}`)
       }
       if (prefixBlocks.length) {
         effectivePrompt = `${prefixBlocks.join('\n\n')}\n\n[用户请求]\n${userText}`
@@ -115,6 +162,12 @@ export function wrapExternalTurnRunner(raw: ExternalTurnRunner): ExternalTurnRun
 
       const beforeEventCount = ctx.session.events.length
       const result = await raw.runTurn(ctx, effectivePrompt, files)
+
+      // 记录本会话最近由哪种执行器处理，下次切换供应商时据此判断是否需要带上历史转写
+      if (ctx.session.meta.externalStyle !== raw.style) {
+        ctx.session.meta = { ...ctx.session.meta, externalStyle: raw.style }
+        await Session.setMeta(ctx.dataDir, ctx.session.id, { externalStyle: raw.style }).catch(() => undefined)
+      }
 
       // 2.5) 同步会话元数据与标题到 audit.sqlite，确保用量看板能关联到真实中文标题
       try {

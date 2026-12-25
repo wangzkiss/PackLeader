@@ -68,6 +68,8 @@ export interface SessionMeta {
   codexThreadId?: string
   /** 若使用本机 Antigravity CLI (agy)，记录对应的 conversation_id 供多轮 resume */
   agyConversationId?: string
+  /** 最近一轮由哪种外部执行器（codex-cli / agy-cli）处理；用于识别「HTTP ↔ CLI / CLI ↔ CLI」中途切换供应商 */
+  externalStyle?: string
   /** 分叉来源会话 id（从历史轮次 fork 时记录） */
   parentSession?: string
   /** 从来源会话的第几轮分叉 */
@@ -605,6 +607,11 @@ export class Session {
       const cid = patch.agyConversationId.trim()
       if (cid) next.agyConversationId = cid
       else delete next.agyConversationId
+    }
+    if (patch.externalStyle !== undefined) {
+      const st = patch.externalStyle.trim()
+      if (st) next.externalStyle = st
+      else delete next.externalStyle
     }
     await mkdir(dir, { recursive: true })
     await writeFile(join(dir, 'meta.json'), `${JSON.stringify(next, null, 2)}\n`, 'utf8')

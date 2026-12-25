@@ -443,9 +443,10 @@ export async function handleSessionCommand(
             afterChars: summary.length,
             mode: 'manual',
           })
+          // 注意：setMeta 只处理 !== undefined 的字段，清空必须传空串
           session.meta = await Session.setMeta(opts.dataDir, session.id, {
-            agyConversationId: undefined,
-            codexThreadId: undefined,
+            agyConversationId: '',
+            codexThreadId: '',
           })
           const usage = sessionUsage(session)
           const win = contextWindowFor(usage.latestModel)

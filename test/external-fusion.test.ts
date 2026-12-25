@@ -216,6 +216,64 @@ test('runner: 外部执行器本轮已运行命令工具时，自动探测 verif
   }
 })
 
+test('switch-provider: HTTP→CLI、agy→codex 中途切换时新外部线程携带历史转写，续聊不重复，/compact 能真正清空线程 ID', async () => {
+  const repo = await makeGitRepo()
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-switch-provider-'))
+  try {
+    const session = await Session.create(dataDir, { cwd: repo, model: 'deepseek-chat', baseURL: 'https://api.deepseek.com/v1', mode: 'guarded', version: '0.1.7' })
+    // 模拟此前由原生 HTTP 供应商完成的一轮，且残留了 agy 的会话 ID（codex 用不上）
+    await session.append({ kind: 'turn/start', turn: 1 })
+    await session.append({ kind: 'user/message', text: '请把登录模块改成 JWT' })
+    await session.append({ kind: 'assistant/message', text: '已改好 auth.ts，改用 JWT 签发', reasoning: '', toolCalls: [], ms: 10, finish: 'stop' })
+    await session.append({ kind: 'turn/end', turn: 1, reason: 'done' })
+    session.meta = await Session.setMeta(dataDir, session.id, { agyConversationId: 'agy-old-conv' })
+
+    const seen: string[] = []
+    const fakeCodex: ExternalTurnRunner = {
+      style: 'codex-cli',
+      async runTurn(ctx, userText) {
+        seen.push(userText)
+        const turn = ctx.session.nextTurn()
+        await ctx.session.append({ kind: 'turn/start', turn })
+        await ctx.session.append({ kind: 'user/message', text: userText })
+        await ctx.session.append({ kind: 'assistant/message', text: 'ok', reasoning: '', toolCalls: [], ms: 10, finish: 'stop' })
+        await ctx.session.append({ kind: 'turn/end', turn, reason: 'done' })
+        return { text: 'ok', steps: 1, toolCalls: 0, reason: 'done' }
+      },
+    }
+    const wrapped = wrapExternalTurnRunner(fakeCodex)
+    const baseCtx = {
+      dataDir,
+      cwd: repo,
+      session,
+      audit: {} as never,
+      mode: 'guarded' as const,
+      model: 'gpt-5.4',
+      baseURL: 'codex://local',
+      apiKey: '',
+      verify: null,
+    }
+    await wrapped.runTurn(baseCtx, '再补一个刷新令牌接口')
+    assert.match(seen[0]!, /此前对话记录/)
+    assert.match(seen[0]!, /请把登录模块改成 JWT/)
+    assert.match(seen[0]!, /已改好 auth\.ts/)
+    assert.match(seen[0]!, /再补一个刷新令牌接口/)
+    assert.equal(session.meta.externalStyle, 'codex-cli')
+
+    // 同一执行器的续聊：不应再重复带历史
+    await wrapped.runTurn(baseCtx, '谢谢')
+    assert.equal(seen[1], '谢谢')
+
+    // setMeta 传空串必须真正清掉线程 ID（传 undefined 是不会清的，/compact 重置依赖它）
+    session.meta = await Session.setMeta(dataDir, session.id, { agyConversationId: '', codexThreadId: '' })
+    assert.equal(session.meta.agyConversationId, undefined)
+    assert.equal(session.meta.codexThreadId, undefined)
+  } finally {
+    await rm(repo, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})
+
 test('cli-context: 主流模型窗口推断（gemini 1M / gpt-5 400K）与 CLI /compact 后新线程携带前情摘要', async () => {
   assert.equal(inferContextWindow('gemini-4-neon-medium'), 1_000_000)
   assert.equal(inferContextWindow('gemini-2.5-pro'), 1_000_000)

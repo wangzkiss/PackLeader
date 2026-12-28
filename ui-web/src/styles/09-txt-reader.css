@@ -633,8 +633,8 @@
   bottom: 20px;
   z-index: 95;
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
   padding: 8px 12px;
   border-radius: 12px;
   background: var(--popover, #1c2029);
@@ -644,10 +644,103 @@
   font-size: 12.5px;
 }
 
+.tr-mini-fallback.has-lyric {
+  width: 420px;
+  max-width: calc(100vw - 32px);
+  overflow: hidden;
+}
+
+.tr-mini-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .tr-mini-title {
   max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  margin-right: auto;
+}
+
+.tr-mini-lyric-btn {
+  height: 24px;
+  min-width: 28px;
+  padding: 0 5px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2, #b4bcca);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.tr-mini-lyric-btn:hover {
+  background: var(--step, #242936);
+  border-color: var(--border, #363e4f);
+  color: var(--text);
+}
+
+.tr-mini-lyric-btn.active {
+  background: rgba(96, 165, 250, 0.16);
+  border-color: rgba(79, 143, 247, 0.72);
+  color: #93c5fd;
+}
+
+.tr-mini-lyric {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 9px;
+  margin: 4px -12px -8px -12px;
+  padding: 10px 14px 12px 13px;
+  background: linear-gradient(180deg, rgba(16, 19, 25, 0.92), rgba(12, 14, 19, 0.98));
+  font-size: 13px;
+  line-height: 1.55;
+  color: #eef2fa;
+}
+
+.tr-mini-lyric::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 12px;
+  height: 1px;
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.tr-mini-lyric.paused {
+  color: #98a2b6;
+}
+
+.tr-mini-lyric-bar {
+  width: 3px;
+  flex: none;
+  margin: 2px 0;
+  border-radius: 99px;
+  background: #4b5568;
+}
+
+.tr-mini-lyric.playing .tr-mini-lyric-bar {
+  background: #60a5fa;
+  animation: lyricPulse 1.8s ease-in-out infinite;
+}
+
+.tr-mini-lyric.loading .tr-mini-lyric-bar {
+  background: #93c5fd;
+  animation: lyricPulse 1.2s ease-in-out infinite;
+}
+
+.tr-mini-lyric-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
 }
 

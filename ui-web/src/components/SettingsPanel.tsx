@@ -83,7 +83,7 @@ const tokensToK = (tokens: number | undefined): string => {
   return String(Number((tokens / 1000).toFixed(6)))
 }
 
-/** 把用户填的 k 数折成正整数 token；空串返回 0（留空＝按名字推断/默认 200k）；非法返回 -1 */
+/** 把用户填的 k 数折成正整数 token；空串返回 0（留空＝默认 200k）；非法返回 -1 */
 const parseCtxK = (raw: string): number => {
   const s = raw.trim().replace(/[kK]$/, '')
   if (!s) return 0
@@ -92,20 +92,8 @@ const parseCtxK = (raw: string): number => {
   return Math.round(n * 1000)
 }
 
-/** 和后端 settings.ts inferContextWindow 一致：按模型名推断 k 数，仅作 placeholder 提示 */
-const inferKLabel = (model: string): string => {
-  const name = (model ?? '').trim().toLowerCase()
-  if (!name) return '留空 = 默认 200'
-  const unit = /(\d+(?:\.\d+)?)\s*([km])(?![a-z0-9])/g
-  let hit: number | undefined
-  for (let m = unit.exec(name); m; m = unit.exec(name)) {
-    const n = Number(m[1])
-    if (!Number.isFinite(n) || n <= 0) continue
-    const tokens = Math.round(n * (m[2] === 'm' ? 1_000_000 : 1_000))
-    if (tokens >= 4000 && tokens <= 100_000_000) hit = tokens
-  }
-  return hit ? `留空 = 推断 ${tokensToK(hit)}k` : '留空 = 默认 200'
-}
+/** 和后端 settings.ts contextWindowOf 一致：留空统一默认 200k */
+const DEFAULT_CTX_PLACEHOLDER = '留空 = 默认 200'
 
 export function SettingsPanel({
   providers,
@@ -1166,8 +1154,8 @@ export function SettingsPanel({
                       <input
                         className="ctx-input mono"
                         value={row.k}
-                        placeholder={inferKLabel(row.model)}
-                        title="此模型的上下文窗口，单位 k（例如 200 表示 200k）：留空按模型名推断，推断不出按 200k"
+                        placeholder={DEFAULT_CTX_PLACEHOLDER}
+                        title="此模型的上下文窗口，单位 k（例如 200 表示 200k）：留空默认 200k"
                         onChange={(e) => updateRow(row.uid, { k: e.target.value })}
                         onBlur={handleFieldBlur}
                       />

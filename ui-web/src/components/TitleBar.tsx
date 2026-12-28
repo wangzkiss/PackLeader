@@ -152,7 +152,7 @@ export function TitleBar({
           </button>
         )}
         {onNovel && (
-          <button className="win-btn gear-btn" title="长篇网文工程看板" onClick={onNovel}>
+          <button className="win-btn gear-btn" title="写作看板" onClick={onNovel}>
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
               <path
                 d="M2.5 3.2A1.2 1.2 0 0 1 3.7 2h3.1c.7 0 1.2.4 1.2 1.1V13c0-.6-.5-1-1.2-1H3.7a1.2 1.2 0 0 1-1.2-1.2V3.2Zm11 0A1.2 1.2 0 0 0 12.3 2H9.2C8.5 2 8 2.4 8 3.1V13c0-.6.5-1 1.2-1h3.1a1.2 1.2 0 0 0 1.2-1.2V3.2Z"

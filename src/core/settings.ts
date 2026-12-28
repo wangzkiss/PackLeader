@@ -470,18 +470,13 @@ export function inferContextWindow(model: string): number | undefined {
  * 某个模型在这家供应商下的上下文上限。取值顺序：
  *   1) 用户在模型表里给这个模型填的（modelContextWindows）
  *   2) 这家老的「一家一个上限」（contextWindow，老 config.json 里可能还有）
- *   3) 按模型名推断（…-128k / …-1m 这类命名）
- *   4) 全局默认 200k
- * 界面上那个「已用 / 上限」的百分比靠它；第 3、4 步存在的理由：兼容 API 的响应里
- * 没有窗口这项，让用户给每个模型手填一遍不现实，按名字猜一个总比显示「未设置」有用。
+ *   3) 留空则统一默认 200k（DEFAULT_CONTEXT_WINDOW），与设置面板「留空 = 默认 200」保持一致
  */
 export function contextWindowOf(p: Provider | undefined, model: string): number | undefined {
   if (!p) return undefined
   const hit = model ? p.modelContextWindows?.[model] : undefined
   if (typeof hit === 'number' && hit > 0) return hit
   if (typeof p.contextWindow === 'number' && p.contextWindow > 0) return p.contextWindow
-  const guess = inferContextWindow(model)
-  if (guess) return guess
   return DEFAULT_CONTEXT_WINDOW
 }
 

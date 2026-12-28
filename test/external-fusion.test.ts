@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { Checkpoints } from '../src/core/checkpoint.ts'
 import { Session } from '../src/core/session.ts'
-import { inferContextWindow } from '../src/core/settings.ts'
+import { contextWindowOf, inferContextWindow } from '../src/core/settings.ts'
 import { wrapExternalTurnRunner, type ExternalTurnRunner } from '../src/llm/runner.ts'
 
 const execFileAsync = promisify(execFile)
@@ -278,13 +278,16 @@ test('switch-provider: HTTP→CLI、agy→codex 中途切换时新外部线程�
   }
 })
 
-test('cli-context: 主流模型窗口推断（gemini 1M / gpt-5 400K）与 CLI /compact 后新线程携带前情摘要', async () => {
+test('cli-context: 留空统一默认 200k 与 CLI /compact 后新线程携带前情摘要', async () => {
+  const agyProvider = { id: 'agy', name: 'Antigravity CLI', baseURL: 'agy://local', apiKey: '', model: 'gemini-4-neon-medium' }
+  assert.equal(contextWindowOf(agyProvider, 'gemini-4-neon-medium'), 200_000)
+  assert.equal(contextWindowOf(agyProvider, 'gpt-5.4'), 200_000)
+  assert.equal(contextWindowOf(agyProvider, 'deepseek-chat'), 200_000)
+  assert.equal(
+    contextWindowOf({ ...agyProvider, modelContextWindows: { 'gemini-4-neon-medium': 1_000_000 } }, 'gemini-4-neon-medium'),
+    1_000_000,
+  )
   assert.equal(inferContextWindow('gemini-4-neon-medium'), 1_000_000)
-  assert.equal(inferContextWindow('gemini-2.5-pro'), 1_000_000)
-  assert.equal(inferContextWindow('gpt-5.4'), 400_000)
-  assert.equal(inferContextWindow('claude-sonnet-4'), 200_000)
-  assert.equal(inferContextWindow('deepseek-chat'), 128_000)
-  assert.equal(inferContextWindow('qwen2.5-32k'), 32_000)
 
   const repo = await makeGitRepo()
   const dataDir = await mkdtemp(join(tmpdir(), 'pl-cli-compact-'))

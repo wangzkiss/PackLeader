@@ -140,6 +140,7 @@ export function setDeskZoom(factor: number): boolean {
 export interface MiniPlayerPayload {
   visible: boolean
   status?: string
+  lyric?: string
   playing?: boolean
   loading?: boolean
   canPrev?: boolean

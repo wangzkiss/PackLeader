@@ -267,6 +267,24 @@ export function NovelPanel({
   const autoBridgeTriedRef = useRef<boolean>(false)
   const [installingTts, setInstallingTts] = useState<boolean>(false)
   const [ttsMenu, setTtsMenu] = useState<'voice' | 'rate' | null>(null)
+  const [miniShowLyric, setMiniShowLyric] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('pl.novel.miniLyric') === '1'
+    } catch {
+      return false
+    }
+  })
+  const toggleMiniLyric = useCallback(() => {
+    setMiniShowLyric((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('pl.novel.miniLyric', next ? '1' : '0')
+      } catch {
+        /* ignore */
+      }
+      return next
+    })
+  }, [])
   const [miniPos, setMiniPos] = useState<{ x: number; y: number } | null>(() => {
     try {
       const raw = localStorage.getItem('pl.novel.miniPos')
@@ -1049,6 +1067,11 @@ export function NovelPanel({
   const miniStatusText = `${
     ttsState === 'loading' ? '缓冲中' : ttsState === 'paused' ? '已暂停' : '播放中'
   }${totalParas > 0 && ttsParaIdx >= 0 ? ` · ${ttsParaIdx + 1}/${totalParas}` : ''}`
+  const currentLyricText = (
+    (ttsParaIdx >= 0 ? parsed?.paragraphs[ttsParaIdx]?.text : '') || ''
+  )
+    .replace(/\s+/g, ' ')
+    .trim()
 
   // 桌面壳模式下，把后台迷你播放器交给原生置顶悬浮窗（支持拖到整个桌面任意位置、主窗口最小化仍可见）
   useEffect(() => {
@@ -1060,6 +1083,7 @@ export function NovelPanel({
     syncMiniPlayer({
       visible: true,
       status: miniStatusText,
+      lyric: currentLyricText,
       playing: ttsState === 'playing',
       loading: ttsState === 'loading',
       canPrev: Boolean(prevChapter),
@@ -1067,7 +1091,7 @@ export function NovelPanel({
       progress: ttsProgressPct,
       rate: ttsRate,
     })
-  }, [useNativeMini, minimized, miniStatusText, ttsState, prevChapter, nextChapter, ttsProgressPct, ttsRate])
+  }, [useNativeMini, minimized, miniStatusText, currentLyricText, ttsState, prevChapter, nextChapter, ttsProgressPct, ttsRate])
 
   useEffect(() => {
     if (!useNativeMini) return
@@ -1135,102 +1159,131 @@ export function NovelPanel({
     return (
       <div
         ref={miniRef}
-        className={`novel-mini-player${miniDragging ? ' dragging' : ''}`}
+        className={`novel-mini-player${miniDragging ? ' dragging' : ''}${miniShowLyric ? ' has-lyric' : ''}`}
         style={miniStyle}
         role="region"
         aria-label="后台音频控制条"
         onPointerDown={onMiniPointerDown}
       >
-        <div
-          className="novel-mini-main"
-          title="拖动移动位置；双击展开"
-          onDoubleClick={restoreToImmersive}
-        >
-          <span className={`novel-mini-eq${ttsState === 'playing' ? ' playing' : ''}`} aria-hidden>
-            <i />
-            <i />
-            <i />
-          </span>
-          <div className="novel-mini-info">
-            <div className="novel-mini-sub mono">
-              {ttsState === 'loading'
-                ? '缓冲中'
-                : ttsState === 'paused'
-                  ? '已暂停'
-                  : '播放中'}
-              {totalParas > 0 && ttsParaIdx >= 0 ? ` · ${ttsParaIdx + 1}/${totalParas}` : ''}
+        <div className="novel-mini-top">
+          <div
+            className="novel-mini-main"
+            title="拖动移动位置；双击展开"
+            onDoubleClick={restoreToImmersive}
+          >
+            <span className={`novel-mini-eq${ttsState === 'playing' ? ' playing' : ''}`} aria-hidden>
+              <i />
+              <i />
+              <i />
+            </span>
+            <div className="novel-mini-info">
+              <div className="novel-mini-sub mono">
+                {ttsState === 'loading'
+                  ? '缓冲中'
+                  : ttsState === 'paused'
+                    ? '已暂停'
+                    : '播放中'}
+                {totalParas > 0 && ttsParaIdx >= 0 ? ` · ${ttsParaIdx + 1}/${totalParas}` : ''}
+              </div>
             </div>
+          </div>
+
+          <div className="novel-mini-controls">
+            <button
+              type="button"
+              className="novel-mini-btn"
+              disabled={!prevChapter}
+              title="上一节"
+              onClick={() => {
+                if (!prevChapter) return
+                autoStartNextRef.current = ttsState === 'playing' || ttsState === 'loading'
+                selectChapter(prevChapter, true)
+              }}
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              className="novel-mini-btn primary"
+              title={ttsState === 'playing' ? '暂停' : '继续'}
+              onClick={togglePlayPause}
+            >
+              {ttsState === 'playing' ? '⏸' : '▶'}
+            </button>
+            <button
+              type="button"
+              className="novel-mini-btn"
+              disabled={!nextChapter}
+              title="下一节"
+              onClick={() => {
+                if (!nextChapter) return
+                autoStartNextRef.current = ttsState === 'playing' || ttsState === 'loading'
+                selectChapter(nextChapter, true)
+              }}
+            >
+              ›
+            </button>
+            <select
+              className="novel-mini-rate"
+              value={ttsRate}
+              title="选择朗读速度"
+              aria-label="选择朗读速度"
+              onChange={(e) => handleRateChange(Number(e.target.value))}
+            >
+              {TTS_RATES.map((r) => (
+                <option key={r} value={r}>
+                  {r.toFixed(1)}x
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className={`novel-mini-btn lyric-btn${miniShowLyric ? ' active' : ''}`}
+              title={miniShowLyric ? '隐藏播放字幕' : '显示播放字幕'}
+              aria-label={miniShowLyric ? '隐藏播放字幕' : '显示播放字幕'}
+              aria-pressed={miniShowLyric}
+              onClick={toggleMiniLyric}
+            >
+              <svg width="16" height="15" viewBox="0 0 16 15" fill="none" aria-hidden>
+                <rect x="1.2" y="1.2" width="13.6" height="9.6" rx="2.4" stroke="currentColor" strokeWidth="1.35" />
+                <line x1="4.2" y1="4.7" x2="11.8" y2="4.7" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+                <line x1="4.2" y1="7.7" x2="9.3" y2="7.7" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+                {miniShowLyric && <circle cx="8" cy="13.4" r="1.4" fill="#60A5FA" />}
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="novel-mini-btn"
+              title="展开"
+              onClick={restoreToImmersive}
+            >
+              ⤢
+            </button>
+            <button
+              type="button"
+              className="novel-mini-btn close"
+              title="停止并关闭"
+              onClick={() => {
+                stopTts()
+                onClose()
+              }}
+            >
+              ×
+            </button>
           </div>
         </div>
 
-        <div className="novel-mini-controls">
-          <button
-            type="button"
-            className="novel-mini-btn"
-            disabled={!prevChapter}
-            title="上一节"
-            onClick={() => {
-              if (!prevChapter) return
-              autoStartNextRef.current = ttsState === 'playing' || ttsState === 'loading'
-              selectChapter(prevChapter, true)
-            }}
+        {miniShowLyric && (
+          <div
+            className={`novel-mini-lyric${ttsState === 'playing' ? ' playing' : ttsState === 'loading' ? ' loading' : ' paused'}`}
+            title={currentLyricText || undefined}
           >
-            ‹
-          </button>
-          <button
-            type="button"
-            className="novel-mini-btn primary"
-            title={ttsState === 'playing' ? '暂停' : '继续'}
-            onClick={togglePlayPause}
-          >
-            {ttsState === 'playing' ? '⏸' : '▶'}
-          </button>
-          <button
-            type="button"
-            className="novel-mini-btn"
-            disabled={!nextChapter}
-            title="下一节"
-            onClick={() => {
-              if (!nextChapter) return
-              autoStartNextRef.current = ttsState === 'playing' || ttsState === 'loading'
-              selectChapter(nextChapter, true)
-            }}
-          >
-            ›
-          </button>
-          <select
-            className="novel-mini-rate"
-            value={ttsRate}
-            title="选择朗读速度"
-            aria-label="选择朗读速度"
-            onChange={(e) => handleRateChange(Number(e.target.value))}
-          >
-            {TTS_RATES.map((r) => (
-              <option key={r} value={r}>
-                {r.toFixed(1)}x
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="novel-mini-btn"
-            title="展开"
-            onClick={restoreToImmersive}
-          >
-            ⤢
-          </button>
-          <button
-            type="button"
-            className="novel-mini-btn close"
-            title="停止并关闭"
-            onClick={() => {
-              stopTts()
-              onClose()
-            }}
-          >
-            ×
-          </button>
-        </div>
+            <span className="novel-mini-lyric-bar" aria-hidden />
+            <span className="novel-mini-lyric-text">
+              {currentLyricText || (ttsState === 'loading' ? '正在合成语音…' : '暂无正在朗读的内容')}
+            </span>
+          </div>
+        )}
 
         <div className="novel-mini-progress">
           <div className="novel-mini-progress-fill" style={{ width: `${ttsProgressPct}%` }} />
@@ -1250,7 +1303,7 @@ export function NovelPanel({
       <div className={`settings novel-modal${immersive ? ' immersive' : ''}`} onClick={(e) => e.stopPropagation()}>
         <div className="settings-title">
           <span className="novel-modal-heading">
-            {activeBook ? `本地阅读 · 《${activeBook.title}》` : '长篇网文工程看板'}
+            {activeBook ? `本地阅读 · 《${activeBook.title}》` : '写作看板'}
             {immersive && selectedChapter && (
               <span className="novel-heading-sub">
                 · {activeBook ? selectedChapter.title : `第 ${selectedChapter.num} 章 ${selectedChapter.title}`}

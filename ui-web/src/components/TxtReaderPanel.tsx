@@ -586,9 +586,29 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
     return () => window.clearInterval(timer)
   }, [sleepEndAt, ttsState, stopTts])
 
+  const [miniShowLyric, setMiniShowLyric] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('pl.novel.miniLyric') === '1'
+    } catch {
+      return false
+    }
+  })
+  const toggleMiniLyric = useCallback(() => {
+    setMiniShowLyric((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('pl.novel.miniLyric', next ? '1' : '0')
+      } catch {
+        /* ignore */
+      }
+      return next
+    })
+  }, [])
+
   // 桌面原生悬浮迷你播放器同步
   const showMini = minimized && Boolean(activeBook) && (ttsState !== 'idle' || ttsOpen)
   const useNativeMini = hasBridge()
+  const currentLyricText = ((ttsParaIdx >= 0 ? paragraphs[ttsParaIdx] : '') || '').replace(/\s+/g, ' ').trim()
 
   useEffect(() => {
     if (!useNativeMini) return
@@ -605,6 +625,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
     syncMiniPlayer({
       visible: true,
       status: statusText,
+      lyric: currentLyricText,
       playing: ttsState === 'playing',
       loading: ttsState === 'loading',
       canPrev: ttsParaIdx > 0,
@@ -612,7 +633,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
       progress: paragraphs.length > 0 ? Math.round(((Math.max(0, ttsParaIdx) + 1) / paragraphs.length) * 100) : 0,
       rate: ttsRate,
     })
-  }, [useNativeMini, showMini, ttsState, ttsParaIdx, paragraphs.length, ttsRate])
+  }, [useNativeMini, showMini, ttsState, ttsParaIdx, paragraphs.length, currentLyricText, ttsRate])
 
   const applyTtsRate = useCallback((next: number) => {
     if (!Number.isFinite(next) || next < 0.5 || next > 3.0) return
@@ -737,26 +758,54 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
   if (!open || minimized) {
     if (showMini && !useNativeMini) {
       return (
-        <div className="tr-mini-fallback">
-          <span className="tr-mini-title">
-            {ttsState === 'paused' ? '已暂停' : '播放中'} · {Math.max(1, ttsParaIdx + 1)}/{paragraphs.length}
-          </span>
-          <button type="button" onClick={togglePlayPause}>{ttsState === 'playing' ? '⏸' : '▶'}</button>
-          <select
-            className="tr-mini-rate-select"
-            value={ttsRate}
-            title="选择朗读速度"
-            aria-label="选择朗读速度"
-            onChange={(e) => applyTtsRate(Number(e.target.value))}
-          >
-            {TTS_RATES.map((r) => (
-              <option key={r} value={r}>
-                {r.toFixed(1)}x
-              </option>
-            ))}
-          </select>
-          <button type="button" onClick={() => { setMinimized(false); onOpen() }} title="展开阅读器">⤢</button>
-          <button type="button" onClick={() => { stopTts(true); setTtsOpen(false); setMinimized(false) }} title="停止并关闭">×</button>
+        <div className={`tr-mini-fallback${miniShowLyric ? ' has-lyric' : ''}`}>
+          <div className="tr-mini-top">
+            <span className="tr-mini-title">
+              {ttsState === 'paused' ? '已暂停' : '播放中'} · {Math.max(1, ttsParaIdx + 1)}/{paragraphs.length}
+            </span>
+            <button type="button" onClick={togglePlayPause}>{ttsState === 'playing' ? '⏸' : '▶'}</button>
+            <select
+              className="tr-mini-rate-select"
+              value={ttsRate}
+              title="选择朗读速度"
+              aria-label="选择朗读速度"
+              onChange={(e) => applyTtsRate(Number(e.target.value))}
+            >
+              {TTS_RATES.map((r) => (
+                <option key={r} value={r}>
+                  {r.toFixed(1)}x
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className={`tr-mini-lyric-btn${miniShowLyric ? ' active' : ''}`}
+              title={miniShowLyric ? '隐藏播放字幕' : '显示播放字幕'}
+              aria-label={miniShowLyric ? '隐藏播放字幕' : '显示播放字幕'}
+              aria-pressed={miniShowLyric}
+              onClick={toggleMiniLyric}
+            >
+              <svg width="16" height="15" viewBox="0 0 16 15" fill="none" aria-hidden>
+                <rect x="1.2" y="1.2" width="13.6" height="9.6" rx="2.4" stroke="currentColor" strokeWidth="1.35" />
+                <line x1="4.2" y1="4.7" x2="11.8" y2="4.7" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+                <line x1="4.2" y1="7.7" x2="9.3" y2="7.7" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+                {miniShowLyric && <circle cx="8" cy="13.4" r="1.4" fill="#60A5FA" />}
+              </svg>
+            </button>
+            <button type="button" onClick={() => { setMinimized(false); onOpen() }} title="展开阅读器">⤢</button>
+            <button type="button" onClick={() => { stopTts(true); setTtsOpen(false); setMinimized(false) }} title="停止并关闭">×</button>
+          </div>
+          {miniShowLyric && (
+            <div
+              className={`tr-mini-lyric${ttsState === 'playing' ? ' playing' : ttsState === 'loading' ? ' loading' : ' paused'}`}
+              title={currentLyricText || undefined}
+            >
+              <span className="tr-mini-lyric-bar" aria-hidden />
+              <span className="tr-mini-lyric-text">
+                {currentLyricText || (ttsState === 'loading' ? '正在合成语音…' : '暂无正在朗读的内容')}
+              </span>
+            </div>
+          )}
         </div>
       )
     }

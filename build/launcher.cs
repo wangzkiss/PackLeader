@@ -593,11 +593,34 @@ static class Program
     /// 找到就还原+置前；找不到（比如它正收在托盘里、窗口 Hidden）就退回广播
     /// 一个自定义消息，界面那边在 Loaded 时挂了钩子，会自己 Show 出来。
     /// </summary>
+    static IntPtr ReadDeskHwnd()
+    {
+        try
+        {
+            string p = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "PackLeader",
+                "desk-hwnd.txt"
+            );
+            if (!File.Exists(p)) return IntPtr.Zero;
+            long raw;
+            if (long.TryParse(File.ReadAllText(p, Encoding.ASCII).Trim(), out raw) && raw != 0)
+            {
+                IntPtr h = new IntPtr(raw);
+                if (IsWindow(h)) return h;
+            }
+        }
+        catch { }
+        return IntPtr.Zero;
+    }
+
     static void ActivateRunningInstance(bool silentForMd)
     {
         try
         {
-            IntPtr h = FindByClassPrefix(WPF_CLASS_PREFIX);
+            // 优先使用 desk.cs 登记的精确 HWND，避免 FindWindowEx 误命中名为 "PackLeader" 的资源管理器文件夹窗口
+            IntPtr h = ReadDeskHwnd();
+            if (h == IntPtr.Zero) h = FindByClassPrefix(WPF_CLASS_PREFIX);
             if (h == IntPtr.Zero) h = FindWindowEx(IntPtr.Zero, IntPtr.Zero, null, WindowTitle);
             uint message = RegisterWindowMessage(ActivateMessage);
             if (silentForMd)
@@ -659,6 +682,7 @@ static class Program
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int cmd);

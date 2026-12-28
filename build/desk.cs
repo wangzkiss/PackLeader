@@ -147,6 +147,7 @@ namespace PackLeader
         private bool _webReady;
         private bool _restoreOnReady;
         private string _pendingOpenFile;
+        private FileSystemWatcher _openWatcher;
         private System.Windows.Forms.Timer _revealFallback;
         private WebPluginManager _webPlugins;
 
@@ -192,6 +193,88 @@ namespace PackLeader
         {
             base.OnHandleCreated(e);
             Perf.Point("handle-created");
+            WriteDeskHwnd();
+            StartPendingOpenWatcher();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            try
+            {
+                if (_openWatcher != null)
+                {
+                    _openWatcher.EnableRaisingEvents = false;
+                    _openWatcher.Dispose();
+                    _openWatcher = null;
+                }
+            }
+            catch { }
+            ClearDeskHwnd();
+            base.OnFormClosed(e);
+        }
+
+        private static string DeskHwndFile()
+        {
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "PackLeader",
+                "desk-hwnd.txt"
+            );
+        }
+
+        private void WriteDeskHwnd()
+        {
+            try
+            {
+                string p = DeskHwndFile();
+                Directory.CreateDirectory(Path.GetDirectoryName(p));
+                File.WriteAllText(p, Handle.ToInt64().ToString(), Encoding.ASCII);
+            }
+            catch { }
+        }
+
+        private void ClearDeskHwnd()
+        {
+            try
+            {
+                string p = DeskHwndFile();
+                if (!File.Exists(p)) return;
+                string cur = File.ReadAllText(p, Encoding.ASCII).Trim();
+                if (cur == Handle.ToInt64().ToString()) File.Delete(p);
+            }
+            catch { }
+        }
+
+        private void StartPendingOpenWatcher()
+        {
+            if (_openWatcher != null) return;
+            try
+            {
+                string dir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "PackLeader"
+                );
+                Directory.CreateDirectory(dir);
+                FileSystemWatcher w = new FileSystemWatcher(dir, "pending-open.txt");
+                w.NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime | NotifyFilters.Size;
+                FileSystemEventHandler onHit = delegate(object s, FileSystemEventArgs ev)
+                {
+                    try
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                        {
+                            BeginInvoke((Action)delegate { ConsumePendingOpenFile(); });
+                        }
+                    }
+                    catch { }
+                };
+                w.Created += onHit;
+                w.Changed += onHit;
+                w.Renamed += delegate(object s, RenamedEventArgs ev) { onHit(s, ev); };
+                w.EnableRaisingEvents = true;
+                _openWatcher = w;
+            }
+            catch { }
         }
 
         protected override void OnLoad(EventArgs e)

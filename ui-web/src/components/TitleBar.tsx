@@ -35,6 +35,8 @@ export function TitleBar({
   onUsage,
   onNovel,
   onTxtReader,
+  onProxy,
+  proxyRunning,
   webPlugins,
   webPluginOpenIds,
   onToggleWebPlugin,
@@ -54,6 +56,8 @@ export function TitleBar({
   onUsage: () => void
   onNovel?: () => void
   onTxtReader?: () => void
+  onProxy?: () => void
+  proxyRunning?: boolean
   webPlugins?: WebPluginItem[]
   webPluginOpenIds?: string[]
   onToggleWebPlugin?: (item: WebPluginItem) => void
@@ -175,6 +179,20 @@ export function TitleBar({
                 strokeLinejoin="round"
               />
             </svg>
+          </button>
+        )}
+        {onProxy && (
+          <button
+            className="win-btn gear-btn tb-proxy-btn"
+            title={proxyRunning ? '网络代理运行中（点击打开 Clash / Mihomo 控制台）' : '网络代理（Clash / Mihomo）'}
+            onClick={onProxy}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+              <circle cx="8" cy="8" r="5.6" stroke="currentColor" strokeWidth="1.35" />
+              <ellipse cx="8" cy="8" rx="2.7" ry="5.6" stroke="currentColor" strokeWidth="1.2" />
+              <path d="M2.6 8h10.8" stroke="currentColor" strokeWidth="1.2" />
+            </svg>
+            {proxyRunning && <span className="tb-proxy-dot" aria-hidden />}
           </button>
         )}
         <div className="wp-trigger-wrap" ref={wpWrapRef}>

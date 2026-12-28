@@ -33,6 +33,7 @@ import { GeneralSettingsPanel } from './components/GeneralSettingsPanel'
 import { UpdatePanel } from './components/UpdatePanel'
 import { Sidebar } from './components/Sidebar'
 import { ScheduledTasksView, type ScheduledTaskItem } from './components/ScheduledTasksView'
+import { ProxyModal, type ProxyStatusView } from './components/ProxyModal'
 import { IndexRail } from './components/IndexRail'
 import { TurnCard } from './components/TurnCard'
 import { LiveTurnCard } from './components/LiveTurnCard'
@@ -141,6 +142,8 @@ export default function App() {
   const [updateOpen, setUpdateOpen] = useState(false)
   const [schedulesOpen, setSchedulesOpen] = useState(false)
   const [schedules, setSchedules] = useState<ScheduledTaskItem[]>([])
+  const [proxyOpen, setProxyOpen] = useState(false)
+  const [proxyStatus, setProxyStatus] = useState<ProxyStatusView | null>(null)
   const [webPlugins, setWebPlugins] = useState<WebPluginItem[]>(() => loadWebPlugins())
   const [webPluginOpenIds, setWebPluginOpenIds] = useState<string[]>([])
   const [viewerOpen, setViewerOpen] = useState(false)
@@ -312,6 +315,11 @@ export default function App() {
       if (e.type === 'schedules') {
         if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
         if (Array.isArray(e.items)) setSchedules(e.items as ScheduledTaskItem[])
+        return
+      }
+      if (e.type === 'proxy-status') {
+        if (typeof e.seq === 'number' && e.seq > 0) dispatch({ type: 'sync-seq', seq: e.seq })
+        if (e.status && typeof e.status === 'object') setProxyStatus(e.status as ProxyStatusView)
         return
       }
       if (e.type === 'novel-status') {
@@ -1263,6 +1271,15 @@ export default function App() {
             ? () => setTxtReaderOpen(true)
             : undefined
         }
+        onProxy={
+          state.skills.some((sk) => sk.id === 'clash-proxy' && sk.enabled)
+            ? () => {
+                setProxyOpen(true)
+                void sendCmd({ cmd: 'proxy-status', withTraffic: true })
+              }
+            : undefined
+        }
+        proxyRunning={Boolean(proxyStatus?.running)}
         webPlugins={webPlugins}
         webPluginOpenIds={webPluginOpenIds}
         onToggleWebPlugin={(item) => openWebPlugin(item, 'toggle')}
@@ -1702,6 +1719,12 @@ export default function App() {
             })
           }
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      {proxyOpen && (
+        <ProxyModal
+          initialStatus={proxyStatus}
+          onClose={() => setProxyOpen(false)}
         />
       )}
       {generalOpen && (

@@ -20,7 +20,9 @@ import type { Tool, ToolContext } from './core/tools.ts'
 import { APP_VERSION } from './core/version.ts'
 import { createMemoryTools } from './tools/memory.ts'
 import { createNovelTools } from './tools/novel.ts'
+import { createProxyTools } from './tools/proxy.ts'
 import { createScheduleTools } from './tools/schedule.ts'
+import { ProxyManager } from './core/proxy-manager.ts'
 import { createSkillTools } from './tools/skills.ts'
 import { createWebTools } from './tools/web.ts'
 
@@ -36,6 +38,7 @@ const SKILL_TOOL_TO_ID: Record<string, string> = {
   pc_cleanup: 'pc-cleanup',
   novel: 'novel',
   novel_write: 'novel',
+  proxy: 'clash-proxy',
 }
 
 /** 构造启动内置插件 MCP Server 的 Node 命令与参数 */
@@ -134,6 +137,11 @@ export async function collectBuiltinPluginTools(opts: {
   }
   for (const t of createNovelTools({ root: opts.cwd, states: () => settings.skills })) {
     if (enabled(t.name)) tools.push(t)
+  }
+  if (enabled('proxy')) {
+    const pm = new ProxyManager(opts.dataDir)
+    await pm.load()
+    for (const t of createProxyTools(pm)) tools.push(t)
   }
 
   const memory = new MemoryStore(opts.dataDir, opts.cwd)

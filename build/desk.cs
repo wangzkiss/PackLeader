@@ -210,7 +210,44 @@ namespace PackLeader
             }
             catch { }
             ClearDeskHwnd();
+            RestoreSysProxyBackupIfAny();
             base.OnFormClosed(e);
+        }
+
+        [DllImport("wininet.dll", SetLastError = true)]
+        private static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
+
+        private static void RestoreSysProxyBackupIfAny()
+        {
+            try
+            {
+                string backup = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "PackLeader",
+                    "proxy",
+                    "sysproxy-backup.json"
+                );
+                if (!File.Exists(backup)) return;
+                string raw = File.ReadAllText(backup, Encoding.UTF8);
+                int prevEnable = raw.IndexOf("\"proxyEnable\": 1", StringComparison.OrdinalIgnoreCase) >= 0
+                    || raw.IndexOf("\"proxyEnable\":1", StringComparison.OrdinalIgnoreCase) >= 0 ? 1 : 0;
+                using (Microsoft.Win32.RegistryKey rk = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Internet Settings", true))
+                {
+                    if (rk != null)
+                    {
+                        rk.SetValue("ProxyEnable", prevEnable, Microsoft.Win32.RegistryValueKind.DWord);
+                        if (prevEnable == 0)
+                        {
+                            try { rk.DeleteValue("ProxyServer", false); } catch { }
+                        }
+                    }
+                }
+                InternetSetOption(IntPtr.Zero, 39, IntPtr.Zero, 0);
+                InternetSetOption(IntPtr.Zero, 37, IntPtr.Zero, 0);
+                try { File.Delete(backup); } catch { }
+            }
+            catch { }
         }
 
         private static string DeskHwndFile()
@@ -999,6 +1036,8 @@ namespace PackLeader
             psi.StandardOutputEncoding = Encoding.UTF8;
             psi.StandardErrorEncoding = Encoding.UTF8;
             psi.EnvironmentVariables["PL_PERF"] = Environment.GetEnvironmentVariable("PL_PERF") ?? "basic";
+            // 允许 Node.js 原生 fetch 随 ProxyManager 动态读写 HTTP_PROXY / HTTPS_PROXY / NO_PROXY
+            psi.EnvironmentVariables["NODE_USE_ENV_PROXY"] = "1";
 
             try
             {

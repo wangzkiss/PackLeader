@@ -1,0 +1,1066 @@
+/**
+ * PackLeader 内置网络代理管理器（Clash / Mihomo 兼容内核）：
+ *   - 支持双运行模式：
+ *       1) managed（默认）：按需从更新服务器下载 mihomo.exe 到 %LOCALAPPDATA%\PackLeader\proxy\，
+ *          Host 托管进程生命周期，随机 secret + 仅监听 127.0.0.1；
+ *       2) external：桥接本机已运行的 FlClash / Clash External Controller，不重复起内核。
+ *   - 流量接管双开关：
+ *       1) proxyPackLeader（默认开启）：动态设置 process.env.HTTP_PROXY/HTTPS_PROXY + NO_PROXY 内网白名单，
+ *          配合 Node --use-env-proxy 让海外大模型与 CLI 走代理，内网技能 100% 直连，零断网风险；
+ *       2) systemProxy（可选）：操作 Windows HKCU Internet Settings 注册表 + InternetSetOption，
+ *          开启前备份原配置，退出/崩溃/重启三道保险自动还原。
+ */
+
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { createWriteStream } from 'node:fs'
+import { mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { dirname, join, resolve } from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { promisify } from 'node:util'
+import { killProcessTree } from './proc.ts'
+import { registerSecret } from './redact.ts'
+import { DEFAULT_UPDATE_FEED_URL } from './updater.ts'
+
+const execFileAsync = promisify(execFile)
+
+export type ProxyDriver = 'managed' | 'external'
+export type ProxyMode = 'rule' | 'global' | 'direct'
+
+export interface SubscriptionInfo {
+  upload: number
+  download: number
+  total: number
+  expire: number
+}
+
+export interface ProxyProfile {
+  id: string
+  name: string
+  type: 'url' | 'file'
+  url?: string
+  file: string
+  updatedAt: number
+  info?: SubscriptionInfo
+  selectedMap?: Record<string, string>
+}
+
+export interface ProxyConfig {
+  driver: ProxyDriver
+  mode: ProxyMode
+  mixedPort: number
+  corePath?: string
+  externalControllerUrl?: string
+  externalSecret?: string
+  externalProxyUrl?: string
+  proxyPackLeader: boolean
+  systemProxy: boolean
+  noProxy: string
+  customRules: string[]
+  activeProfileId?: string
+  profiles: ProxyProfile[]
+}
+
+export interface ProxyNodeInfo {
+  name: string
+  type: string
+  delay?: number
+}
+
+export interface ProxyGroupInfo {
+  name: string
+  type: string
+  now: string
+  all: ProxyNodeInfo[]
+}
+
+export interface ProxyConnectionItem {
+  id: string
+  host: string
+  network: string
+  rule: string
+  chains: string[]
+  upload: number
+  download: number
+  start: string
+}
+
+export interface ProxyStatusPayload {
+  running: boolean
+  driver: ProxyDriver
+  mode: ProxyMode
+  coreInstalled: boolean
+  corePath: string
+  mixedPort: number
+  controllerUrl: string
+  proxyUrl: string
+  proxyPackLeader: boolean
+  systemProxy: boolean
+  noProxy: string
+  customRules: string[]
+  externalControllerUrl: string
+  externalSecretSet: boolean
+  externalProxyUrl: string
+  activeProfileId: string
+  profiles: Array<Omit<ProxyProfile, 'url'> & { hasUrl: boolean; urlMasked?: string }>
+  traffic?: { up: number; down: number }
+  logs: string[]
+  lastError?: string
+}
+
+export const DEFAULT_NO_PROXY =
+  '127.0.0.1,localhost,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,*.everhomes.com,47.119.57.113'
+
+export const MIHOMO_ASSET_FILENAME = 'mihomo_windows_amd64.zip'
+
+const DEFAULT_CONFIG: ProxyConfig = {
+  driver: 'managed',
+  mode: 'rule',
+  mixedPort: 17890,
+  proxyPackLeader: true,
+  systemProxy: false,
+  noProxy: DEFAULT_NO_PROXY,
+  customRules: [],
+  profiles: [],
+}
+
+/** 根据更新服务器地址推导 Mihomo 内核下载链接（支持 PL_MIHOMO_URL 覆盖） */
+export function resolveMihomoDownloadUrl(feedUrl?: string): string {
+  const envUrl = process.env.PL_MIHOMO_URL?.trim()
+  if (envUrl) return envUrl
+  const base = (feedUrl || DEFAULT_UPDATE_FEED_URL).trim()
+  try {
+    return new URL(MIHOMO_ASSET_FILENAME, base).toString()
+  } catch {
+    return `http://47.119.57.113:9000/packleader/${MIHOMO_ASSET_FILENAME}`
+  }
+}
+
+/** 解析订阅响应头 Subscription-Userinfo（兼容 upload/download/total/expire） */
+export function parseSubscriptionUserinfo(header: string | null | undefined): SubscriptionInfo | undefined {
+  if (!header) return undefined
+  const map: Record<string, number> = {}
+  for (const seg of header.split(';')) {
+    const idx = seg.indexOf('=')
+    if (idx <= 0) continue
+    const k = seg.slice(0, idx).trim().toLowerCase()
+    const raw = seg.slice(idx + 1).trim()
+    const n = Number(raw)
+    if (Number.isFinite(n) && n >= 0) map[k] = Math.trunc(n)
+  }
+  if (!('upload' in map) && !('download' in map) && !('total' in map) && !('expire' in map)) return undefined
+  return {
+    upload: map.upload ?? 0,
+    download: map.download ?? 0,
+    total: map.total ?? 0,
+    expire: map.expire ?? 0,
+  }
+}
+
+/** 掩码脱敏订阅链接（保留主机名，遮盖路径 token/query） */
+export function maskSubscriptionUrl(url?: string): string {
+  if (!url) return ''
+  try {
+    const u = new URL(url)
+    return `${u.protocol}//${u.host}/…`
+  } catch {
+    return url.length > 24 ? `${url.slice(0, 16)}…` : '***'
+  }
+}
+
+const OVERRIDE_TOP_KEYS = new Set([
+  'port',
+  'socks-port',
+  'redir-port',
+  'tproxy-port',
+  'mixed-port',
+  'allow-lan',
+  'bind-address',
+  'mode',
+  'external-controller',
+  'external-controller-tls',
+  'external-controller-unix',
+  'external-controller-pipe',
+  'secret',
+])
+
+/**
+ * 零依赖安全合成 Mihomo runtime.yaml：
+ *   - 剥离原订阅里可能劫持端口/LAN/控制器的顶层键；
+ *   - 注入受控的 127.0.0.1 mixed-port / external-controller / 随机 secret / mode；
+ *   - 将用户自定义前置规则插入 `rules:` 顶部，完整保留原 YAML 复杂锚点与策略组。
+ */
+export function buildRuntimeYaml(
+  rawYaml: string,
+  opts: {
+    mixedPort: number
+    controllerAddr: string
+    secret: string
+    mode: ProxyMode
+    customRules?: string[]
+  },
+): string {
+  const cleanRaw = rawYaml.replace(/^\uFEFF/, '')
+  const lines = cleanRaw.split(/\r?\n/)
+  const out: string[] = []
+  let skippingBlock = false
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    const topMatch = /^([A-Za-z0-9_-]+)\s*:/.exec(line)
+    if (topMatch) {
+      const key = topMatch[1]!.toLowerCase()
+      if (OVERRIDE_TOP_KEYS.has(key)) {
+        skippingBlock = true
+        continue
+      }
+      skippingBlock = false
+    } else if (skippingBlock) {
+      if (line.trim() === '' || /^\s+/.test(line)) continue
+      skippingBlock = false
+    }
+    out.push(line)
+  }
+
+  const header = [
+    '# Generated by PackLeader ProxyManager (do not edit manually)',
+    `mixed-port: ${opts.mixedPort}`,
+    'allow-lan: false',
+    'bind-address: 127.0.0.1',
+    `mode: ${opts.mode}`,
+    `external-controller: ${opts.controllerAddr}`,
+    `secret: ${JSON.stringify(opts.secret)}`,
+    '',
+  ]
+
+  const rules = (opts.customRules ?? []).map((r) => r.trim()).filter((r) => r && !r.startsWith('#'))
+  if (rules.length > 0) {
+    const ruleLines = rules.map((r) => (r.startsWith('-') ? `  ${r}` : `  - ${r}`))
+    const rulesIdx = out.findIndex((l) => /^rules\s*:\s*(#.*)?$/i.test(l.trimEnd()))
+    if (rulesIdx >= 0) {
+      out.splice(rulesIdx + 1, 0, ...ruleLines)
+    } else {
+      out.push('', 'rules:', ...ruleLines, '  - MATCH,DIRECT')
+    }
+  }
+
+  return `${header.join('\n')}${out.join('\n')}\n`
+}
+
+/** 构造注入给 Node / CLI 子进程的环境变量补丁 */
+export function buildProxyEnvPatch(
+  proxyUrl: string | null,
+  noProxy: string,
+): { HTTP_PROXY?: string; HTTPS_PROXY?: string; ALL_PROXY?: string; NO_PROXY?: string } {
+  if (!proxyUrl) return {}
+  return {
+    HTTP_PROXY: proxyUrl,
+    HTTPS_PROXY: proxyUrl,
+    ALL_PROXY: proxyUrl,
+    NO_PROXY: noProxy || DEFAULT_NO_PROXY,
+  }
+}
+
+function localProxyDir(): string {
+  const base = process.env.LOCALAPPDATA?.trim() || join(process.env.USERPROFILE || process.cwd(), 'AppData', 'Local')
+  return join(base, 'PackLeader', 'proxy')
+}
+
+export function sysProxyBackupFile(): string {
+  return join(localProxyDir(), 'sysproxy-backup.json')
+}
+
+async function isPortFree(port: number): Promise<boolean> {
+  return new Promise((ok) => {
+    const srv = createServer()
+    srv.unref()
+    srv.once('error', () => ok(false))
+    srv.listen(port, '127.0.0.1', () => {
+      srv.close(() => ok(true))
+    })
+  })
+}
+
+async function pickFreePort(preferred: number): Promise<number> {
+  for (let p = preferred; p < preferred + 20; p++) {
+    if (await isPortFree(p)) return p
+  }
+  return new Promise((ok, fail) => {
+    const srv = createServer()
+    srv.unref()
+    srv.once('error', fail)
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address()
+      const port = typeof addr === 'object' && addr ? addr.port : preferred
+      srv.close(() => ok(port))
+    })
+  })
+}
+
+/** 构造 Windows ProxyOverride 字符串（分号分隔） */
+function toWindowsProxyOverride(noProxy: string): string {
+  const items = noProxy
+    .split(/[,;\s]+/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .map((x) => x.replace(/\/(8|12|16|24)$/, '.*').replace(/\.0\.\*$/, '.*'))
+  if (!items.includes('<local>')) items.push('<local>')
+  return [...new Set(items)].join(';')
+}
+
+async function applyWindowsSystemProxy(enable: boolean, proxyHostPort?: string, noProxy?: string): Promise<void> {
+  if (process.platform !== 'win32') return
+  const backupPath = sysProxyBackupFile()
+  await mkdir(dirname(backupPath), { recursive: true })
+  const regKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
+
+  if (enable && proxyHostPort) {
+    // 首次接管前备份用户原系统代理设置
+    if (!existsSync(backupPath)) {
+      const readPs = [
+        `$p = Get-ItemProperty -Path '${regKey}' -ErrorAction SilentlyContinue`,
+        '[pscustomobject]@{ proxyEnable = [int]($p.ProxyEnable); proxyServer = [string]($p.ProxyServer); proxyOverride = [string]($p.ProxyOverride) } | ConvertTo-Json -Compress',
+      ].join('; ')
+      try {
+        const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', readPs], {
+          windowsHide: true,
+          timeout: 8_000,
+        })
+        const parsed = JSON.parse(stdout.trim() || '{}') as Record<string, unknown>
+        await writeFile(
+          backupPath,
+          JSON.stringify({ ...parsed, managedServer: proxyHostPort, savedAt: Date.now() }, null, 2),
+          'utf8',
+        )
+      } catch {
+        /* 备份失败也继续写一个默认关闭的兜底记录 */
+        await writeFile(
+          backupPath,
+          JSON.stringify({ proxyEnable: 0, proxyServer: '', proxyOverride: '', managedServer: proxyHostPort, savedAt: Date.now() }, null, 2),
+          'utf8',
+        )
+      }
+    }
+    const ov = toWindowsProxyOverride(noProxy || DEFAULT_NO_PROXY).replace(/'/g, "''")
+    const srv = proxyHostPort.replace(/'/g, "''")
+    const ps = [
+      `Set-ItemProperty -Path '${regKey}' -Name ProxyEnable -Value 1 -Type DWord`,
+      `Set-ItemProperty -Path '${regKey}' -Name ProxyServer -Value '${srv}'`,
+      `Set-ItemProperty -Path '${regKey}' -Name ProxyOverride -Value '${ov}'`,
+      `Add-Type -Namespace PLWinInet -Name Native -MemberDefinition '[System.Runtime.InteropServices.DllImport("wininet.dll")] public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);'`,
+      '[PLWinInet.Native]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null',
+      '[PLWinInet.Native]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null',
+    ].join('; ')
+    await execFileAsync('powershell.exe', ['-NoProfile', '-Command', ps], { windowsHide: true, timeout: 10_000 })
+    return
+  }
+
+  // 关闭/还原系统代理
+  let prevEnable = 0
+  let prevServer = ''
+  let prevOverride = ''
+  if (existsSync(backupPath)) {
+    try {
+      const b = JSON.parse(await readFile(backupPath, 'utf8')) as Record<string, unknown>
+      prevEnable = Number(b.proxyEnable) ? 1 : 0
+      prevServer = String(b.proxyServer ?? '')
+      prevOverride = String(b.proxyOverride ?? '')
+    } catch {
+      /* ignore */
+    }
+    await unlink(backupPath).catch(() => {})
+  }
+  const ps = [
+    `Set-ItemProperty -Path '${regKey}' -Name ProxyEnable -Value ${prevEnable} -Type DWord`,
+    prevServer
+      ? `Set-ItemProperty -Path '${regKey}' -Name ProxyServer -Value '${prevServer.replace(/'/g, "''")}'`
+      : `Remove-ItemProperty -Path '${regKey}' -Name ProxyServer -ErrorAction SilentlyContinue`,
+    prevOverride
+      ? `Set-ItemProperty -Path '${regKey}' -Name ProxyOverride -Value '${prevOverride.replace(/'/g, "''")}'`
+      : `Remove-ItemProperty -Path '${regKey}' -Name ProxyOverride -ErrorAction SilentlyContinue`,
+    `Add-Type -Namespace PLWinInet -Name Native -MemberDefinition '[System.Runtime.InteropServices.DllImport("wininet.dll")] public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);'`,
+    '[PLWinInet.Native]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null',
+    '[PLWinInet.Native]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null',
+  ].join('; ')
+  await execFileAsync('powershell.exe', ['-NoProfile', '-Command', ps], { windowsHide: true, timeout: 10_000 }).catch(() => {})
+}
+
+export class ProxyManager {
+  readonly dataDir: string
+  readonly proxyDataDir: string
+  readonly profilesDir: string
+  readonly stateFile: string
+
+  private cfg: ProxyConfig = { ...DEFAULT_CONFIG, customRules: [], profiles: [] }
+  private child: ChildProcess | null = null
+  private running = false
+  private activeMixedPort = 17890
+  private activeControllerUrl = ''
+  private activeSecret = ''
+  private logs: string[] = []
+  private lastError = ''
+  private envBackup: { HTTP_PROXY?: string; HTTPS_PROXY?: string; ALL_PROXY?: string; NO_PROXY?: string } | null = null
+  private sysProxyApplied = false
+
+  constructor(dataDir: string) {
+    this.dataDir = resolve(dataDir)
+    this.proxyDataDir = join(this.dataDir, 'proxy')
+    this.profilesDir = join(this.proxyDataDir, 'profiles')
+    this.stateFile = join(this.proxyDataDir, 'state.json')
+  }
+
+  private pushLog(line: string): void {
+    const clean = line.trim()
+    if (!clean) return
+    this.logs.push(`[${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] ${clean}`)
+    if (this.logs.length > 120) this.logs.splice(0, this.logs.length - 120)
+  }
+
+  private registerSecrets(): void {
+    if (this.cfg.externalSecret) registerSecret(this.cfg.externalSecret)
+    for (const p of this.cfg.profiles) {
+      if (p.url) registerSecret(p.url)
+    }
+  }
+
+  async load(): Promise<void> {
+    try {
+      const raw = JSON.parse(await readFile(this.stateFile, 'utf8')) as Partial<ProxyConfig>
+      this.cfg = {
+        ...DEFAULT_CONFIG,
+        ...raw,
+        driver: raw.driver === 'external' ? 'external' : 'managed',
+        mode: raw.mode === 'global' || raw.mode === 'direct' ? raw.mode : 'rule',
+        mixedPort: typeof raw.mixedPort === 'number' && raw.mixedPort > 1024 && raw.mixedPort < 65535 ? raw.mixedPort : 17890,
+        proxyPackLeader: raw.proxyPackLeader !== false,
+        systemProxy: raw.systemProxy === true,
+        noProxy: typeof raw.noProxy === 'string' && raw.noProxy.trim() ? raw.noProxy.trim() : DEFAULT_NO_PROXY,
+        customRules: Array.isArray(raw.customRules) ? raw.customRules.map(String).filter(Boolean) : [],
+        profiles: Array.isArray(raw.profiles) ? raw.profiles : [],
+      }
+      this.registerSecrets()
+    } catch {
+      this.cfg = { ...DEFAULT_CONFIG, customRules: [], profiles: [] }
+    }
+    await this.recoverStaleSystemProxy()
+  }
+
+  private async save(): Promise<void> {
+    await mkdir(this.proxyDataDir, { recursive: true })
+    await writeFile(this.stateFile, `${JSON.stringify(this.cfg, null, 2)}\n`, 'utf8')
+    this.registerSecrets()
+  }
+
+  /** 启动自愈：若上次异常退出残留了指向死端口的系统代理备份，自动还原防止断网 */
+  async recoverStaleSystemProxy(): Promise<void> {
+    if (process.platform !== 'win32') return
+    const backupPath = sysProxyBackupFile()
+    if (!existsSync(backupPath)) return
+    try {
+      const b = JSON.parse(await readFile(backupPath, 'utf8')) as { managedServer?: string }
+      const portStr = String(b.managedServer ?? '').split(':')[1]
+      const port = Number(portStr)
+      if (!port || (await isPortFree(port))) {
+        await applyWindowsSystemProxy(false)
+      }
+    } catch {
+      await applyWindowsSystemProxy(false)
+    }
+  }
+
+  resolveCoreBinary(): string {
+    const custom = (this.cfg.corePath ?? '').trim()
+    if (custom && existsSync(custom)) return custom
+    const managed = join(localProxyDir(), process.platform === 'win32' ? 'mihomo.exe' : 'mihomo')
+    if (existsSync(managed)) return managed
+    return ''
+  }
+
+  async installCore(feedUrl?: string): Promise<{ ok: boolean; path?: string; message: string }> {
+    const existing = this.resolveCoreBinary()
+    if (existing) return { ok: true, path: existing, message: `已就绪：${existing}` }
+    const url = resolveMihomoDownloadUrl(feedUrl)
+    const dir = localProxyDir()
+    await mkdir(dir, { recursive: true })
+    const tmpZip = join(dir, `mihomo-dl-${Date.now()}.zip`)
+    const targetExe = join(dir, 'mihomo.exe')
+    this.pushLog(`开始下载 Mihomo 内核：${url}`)
+    try {
+      const resp = await fetch(url, { signal: AbortSignal.timeout(120_000) })
+      if (!resp.ok || !resp.body) {
+        return {
+          ok: false,
+          message: `下载内核失败（HTTP ${resp.status}）。请确认更新服务器已放置 ${MIHOMO_ASSET_FILENAME}，或手动指定本机 mihomo.exe 路径。`,
+        }
+      }
+      await pipeline(Readable.fromWeb(resp.body as never), createWriteStream(tmpZip))
+      if (/\.exe(\?|$)/i.test(url)) {
+        await rename(tmpZip, targetExe)
+      } else {
+        const extractDir = join(dir, `extract-${Date.now()}`)
+        await mkdir(extractDir, { recursive: true })
+        try {
+          await execFileAsync(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-Command',
+              `Expand-Archive -LiteralPath '${tmpZip.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`,
+            ],
+            { windowsHide: true, timeout: 60_000 },
+          )
+          const findExe = async (d: string): Promise<string | null> => {
+            for (const entry of await readdir(d, { withFileTypes: true })) {
+              const p = join(d, entry.name)
+              if (entry.isDirectory()) {
+                const nested = await findExe(p)
+                if (nested) return nested
+              } else if (/^mihomo.*\.exe$/i.test(entry.name)) {
+                return p
+              }
+            }
+            return null
+          }
+          const found = await findExe(extractDir)
+          if (!found) return { ok: false, message: '压缩包中未找到 mihomo.exe' }
+          await rename(found, targetExe)
+        } finally {
+          await rm(extractDir, { recursive: true, force: true }).catch(() => {})
+          await unlink(tmpZip).catch(() => {})
+        }
+      }
+      this.pushLog(`内核安装完成：${targetExe}`)
+      return { ok: true, path: targetExe, message: 'Mihomo 内核下载并就绪' }
+    } catch (e) {
+      await unlink(tmpZip).catch(() => {})
+      const msg = `下载 Mihomo 内核失败：${(e as Error).message}`
+      this.lastError = msg
+      this.pushLog(msg)
+      return { ok: false, message: msg }
+    }
+  }
+
+  private currentProxyUrl(): string {
+    if (!this.running) return ''
+    if (this.cfg.driver === 'external') {
+      return (this.cfg.externalProxyUrl ?? '').trim() || `http://127.0.0.1:${this.cfg.mixedPort}`
+    }
+    return `http://127.0.0.1:${this.activeMixedPort}`
+  }
+
+  private applyEnvProxy(): void {
+    const want = this.running && this.cfg.proxyPackLeader
+    if (want) {
+      if (!this.envBackup) {
+        this.envBackup = {
+          HTTP_PROXY: process.env.HTTP_PROXY,
+          HTTPS_PROXY: process.env.HTTPS_PROXY,
+          ALL_PROXY: process.env.ALL_PROXY,
+          NO_PROXY: process.env.NO_PROXY,
+        }
+      }
+      const patch = buildProxyEnvPatch(this.currentProxyUrl(), this.cfg.noProxy)
+      if (patch.HTTP_PROXY) process.env.HTTP_PROXY = patch.HTTP_PROXY
+      if (patch.HTTPS_PROXY) process.env.HTTPS_PROXY = patch.HTTPS_PROXY
+      if (patch.ALL_PROXY) process.env.ALL_PROXY = patch.ALL_PROXY
+      if (patch.NO_PROXY) process.env.NO_PROXY = patch.NO_PROXY
+    } else if (this.envBackup) {
+      for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'] as const) {
+        const prev = this.envBackup[k]
+        if (prev === undefined) delete process.env[k]
+        else process.env[k] = prev
+      }
+      this.envBackup = null
+    }
+  }
+
+  private async syncSystemProxy(): Promise<void> {
+    const want = this.running && this.cfg.systemProxy
+    if (want) {
+      const u = this.currentProxyUrl().replace(/^https?:\/\//i, '')
+      await applyWindowsSystemProxy(true, u, this.cfg.noProxy)
+      this.sysProxyApplied = true
+    } else if (this.sysProxyApplied) {
+      await applyWindowsSystemProxy(false)
+      this.sysProxyApplied = false
+    }
+  }
+
+  private controllerHeaders(): Record<string, string> {
+    const h: Record<string, string> = { 'content-type': 'application/json' }
+    if (this.activeSecret) h.authorization = `Bearer ${this.activeSecret}`
+    return h
+  }
+
+  private async apiFetch<T = unknown>(path: string, init?: RequestInit, timeoutMs = 8_000): Promise<T> {
+    if (!this.activeControllerUrl) throw new Error('代理控制器未就绪')
+    const url = `${this.activeControllerUrl.replace(/\/+$/, '')}${path}`
+    // 控制器在 127.0.0.1，直接请求不受代理影响（且 127.0.0.1 在 NO_PROXY 中）
+    const resp = await fetch(url, {
+      ...init,
+      headers: { ...this.controllerHeaders(), ...(init?.headers as Record<string, string> | undefined) },
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!resp.ok) {
+      const body = await resp.text().catch(() => '')
+      throw new Error(`Controller HTTP ${resp.status}${body ? `: ${body.slice(0, 120)}` : ''}`)
+    }
+    const text = await resp.text()
+    return (text ? JSON.parse(text) : undefined) as T
+  }
+
+  async start(feedUrl?: string): Promise<ProxyStatusPayload> {
+    if (this.running) return this.status()
+    this.lastError = ''
+
+    if (this.cfg.driver === 'external') {
+      const ctrl = (this.cfg.externalControllerUrl ?? '').trim()
+      if (!ctrl) throw new Error('请先填写外部 Clash Controller 地址（如 http://127.0.0.1:9090）')
+      this.activeControllerUrl = /^https?:\/\//i.test(ctrl) ? ctrl : `http://${ctrl}`
+      this.activeSecret = (this.cfg.externalSecret ?? '').trim()
+      await this.apiFetch('/version', undefined, 5_000)
+      this.running = true
+      this.applyEnvProxy()
+      await this.syncSystemProxy()
+      this.pushLog(`已连接外部代理控制器：${this.activeControllerUrl}`)
+      return this.status()
+    }
+
+    // 托管模式：检查内核 → 合成 runtime.yaml → 启动子进程 → 等待控制器就绪
+    let coreBin = this.resolveCoreBinary()
+    if (!coreBin) {
+      const dl = await this.installCore(feedUrl)
+      if (!dl.ok || !dl.path) throw new Error(dl.message)
+      coreBin = dl.path
+    }
+    const profile =
+      this.cfg.profiles.find((p) => p.id === this.cfg.activeProfileId) ?? this.cfg.profiles[0]
+    if (!profile || !existsSync(profile.file)) {
+      throw new Error('尚未添加或选中有效订阅配置，请先在「订阅与规则」中导入订阅')
+    }
+    this.cfg.activeProfileId = profile.id
+
+    const mixedPort = await pickFreePort(this.cfg.mixedPort || 17890)
+    const ctrlPort = await pickFreePort(mixedPort + 1000)
+    const secret = randomBytes(16).toString('hex')
+    const rawYaml = await readFile(profile.file, 'utf8')
+    const runtimeYaml = buildRuntimeYaml(rawYaml, {
+      mixedPort,
+      controllerAddr: `127.0.0.1:${ctrlPort}`,
+      secret,
+      mode: this.cfg.mode,
+      customRules: this.cfg.customRules,
+    })
+    await mkdir(this.proxyDataDir, { recursive: true })
+    const runtimePath = join(this.proxyDataDir, 'runtime.yaml')
+    await writeFile(runtimePath, runtimeYaml, 'utf8')
+
+    const child = spawn(coreBin, ['-d', this.proxyDataDir, '-f', runtimePath], {
+      cwd: this.proxyDataDir,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    this.child = child
+    this.activeMixedPort = mixedPort
+    this.activeControllerUrl = `http://127.0.0.1:${ctrlPort}`
+    this.activeSecret = secret
+
+    child.stdout?.on('data', (b: Buffer) => {
+      for (const l of b.toString('utf8').split(/\r?\n/)) this.pushLog(l)
+    })
+    child.stderr?.on('data', (b: Buffer) => {
+      for (const l of b.toString('utf8').split(/\r?\n/)) this.pushLog(l)
+    })
+    child.once('exit', (code) => {
+      if (this.child === child) {
+        this.child = null
+        const wasRunning = this.running
+        this.running = false
+        this.applyEnvProxy()
+        void this.syncSystemProxy()
+        if (wasRunning && code && code !== 0) {
+          this.lastError = `代理内核异常退出（exit=${code}）`
+          this.pushLog(this.lastError)
+        }
+      }
+    })
+
+    // 轮询等待 Controller 就绪（最长 6 秒）
+    const deadline = Date.now() + 6_000
+    let ready = false
+    while (Date.now() < deadline) {
+      if (!this.child || this.child.exitCode !== null) break
+      try {
+        await this.apiFetch('/version', undefined, 800)
+        ready = true
+        break
+      } catch {
+        await new Promise((r) => setTimeout(r, 200))
+      }
+    }
+    if (!ready) {
+      await this.stop()
+      const tail = this.logs.slice(-4).join(' | ')
+      throw new Error(`Mihomo 内核启动超时或配置校验失败${tail ? `：${tail}` : ''}`)
+    }
+
+    this.running = true
+    this.applyEnvProxy()
+    await this.syncSystemProxy()
+    this.pushLog(`代理已启动（端口 127.0.0.1:${mixedPort}，模式 ${this.cfg.mode}）`)
+
+    // 恢复上次记住的策略组节点选择
+    if (profile.selectedMap) {
+      for (const [group, node] of Object.entries(profile.selectedMap)) {
+        await this.apiFetch(`/proxies/${encodeURIComponent(group)}`, {
+          method: 'PUT',
+          body: JSON.stringify({ name: node }),
+        }).catch(() => undefined)
+      }
+    }
+
+    await this.save()
+    return this.status()
+  }
+
+  async stop(): Promise<ProxyStatusPayload> {
+    this.running = false
+    this.applyEnvProxy()
+    await this.syncSystemProxy()
+    if (this.child) {
+      const c = this.child
+      this.child = null
+      killProcessTree(c)
+    }
+    this.activeControllerUrl = ''
+    this.activeSecret = ''
+    this.pushLog('代理已停止')
+    return this.status()
+  }
+
+  async updateSettings(patch: {
+    driver?: ProxyDriver
+    mode?: ProxyMode
+    mixedPort?: number
+    corePath?: string
+    externalControllerUrl?: string
+    externalSecret?: string
+    externalProxyUrl?: string
+    proxyPackLeader?: boolean
+    systemProxy?: boolean
+    noProxy?: string
+    customRules?: string[]
+  }): Promise<ProxyStatusPayload> {
+    let needRestart = false
+    if (patch.driver === 'managed' || patch.driver === 'external') {
+      if (this.cfg.driver !== patch.driver) needRestart = this.running
+      this.cfg.driver = patch.driver
+    }
+    if (patch.mode === 'rule' || patch.mode === 'global' || patch.mode === 'direct') {
+      this.cfg.mode = patch.mode
+      if (this.running) {
+        await this.apiFetch('/configs', { method: 'PATCH', body: JSON.stringify({ mode: patch.mode }) }).catch(() => {})
+      }
+    }
+    if (typeof patch.mixedPort === 'number' && patch.mixedPort > 1024 && patch.mixedPort < 65535) {
+      if (this.cfg.mixedPort !== patch.mixedPort) needRestart = this.running
+      this.cfg.mixedPort = Math.round(patch.mixedPort)
+    }
+    if (typeof patch.corePath === 'string') {
+      const p = patch.corePath.trim()
+      if (p) this.cfg.corePath = p
+      else delete this.cfg.corePath
+    }
+    if (typeof patch.externalControllerUrl === 'string') this.cfg.externalControllerUrl = patch.externalControllerUrl.trim()
+    if (typeof patch.externalSecret === 'string' && patch.externalSecret.trim()) {
+      this.cfg.externalSecret = patch.externalSecret.trim()
+    }
+    if (typeof patch.externalProxyUrl === 'string') this.cfg.externalProxyUrl = patch.externalProxyUrl.trim()
+    if (typeof patch.proxyPackLeader === 'boolean') this.cfg.proxyPackLeader = patch.proxyPackLeader
+    if (typeof patch.systemProxy === 'boolean') this.cfg.systemProxy = patch.systemProxy
+    if (typeof patch.noProxy === 'string') this.cfg.noProxy = patch.noProxy.trim() || DEFAULT_NO_PROXY
+    if (Array.isArray(patch.customRules)) {
+      this.cfg.customRules = patch.customRules.map((r) => String(r).trim()).filter(Boolean)
+      if (this.running && this.cfg.driver === 'managed') needRestart = true
+    }
+
+    await this.save()
+    if (needRestart) {
+      await this.stop()
+      await this.start()
+    } else {
+      this.applyEnvProxy()
+      await this.syncSystemProxy()
+    }
+    return this.status()
+  }
+
+  async addProfileFromUrl(name: string, url: string): Promise<ProxyProfile> {
+    const cleanUrl = url.trim()
+    if (!/^https?:\/\//i.test(cleanUrl)) throw new Error('订阅链接必须以 http:// 或 https:// 开头')
+    registerSecret(cleanUrl)
+    const resp = await fetch(cleanUrl, {
+      headers: { 'user-agent': 'clash-verge/v2.0.0 mihomo' },
+      signal: AbortSignal.timeout(25_000),
+    })
+    if (!resp.ok) throw new Error(`拉取订阅失败（HTTP ${resp.status}）`)
+    const text = await resp.text()
+    if (!text.trim() || (!text.includes('proxies') && !text.includes('proxy-groups') && !text.includes('proxy-providers'))) {
+      throw new Error('订阅内容不是有效的 Clash/Mihomo YAML 配置（未检测到 proxies 字段）')
+    }
+    const info = parseSubscriptionUserinfo(resp.headers.get('subscription-userinfo'))
+    const id = `pf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    await mkdir(this.profilesDir, { recursive: true })
+    const file = join(this.profilesDir, `${id}.yaml`)
+    await writeFile(file, text, 'utf8')
+    const profile: ProxyProfile = {
+      id,
+      name: name.trim() || new URL(cleanUrl).hostname,
+      type: 'url',
+      url: cleanUrl,
+      file,
+      updatedAt: Date.now(),
+      ...(info ? { info } : {}),
+    }
+    this.cfg.profiles.push(profile)
+    if (!this.cfg.activeProfileId) this.cfg.activeProfileId = id
+    await this.save()
+    return profile
+  }
+
+  async addProfileFromContent(name: string, yamlContent: string): Promise<ProxyProfile> {
+    if (!yamlContent.trim()) throw new Error('YAML 配置内容不能为空')
+    const id = `pf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    await mkdir(this.profilesDir, { recursive: true })
+    const file = join(this.profilesDir, `${id}.yaml`)
+    await writeFile(file, yamlContent, 'utf8')
+    const profile: ProxyProfile = {
+      id,
+      name: name.trim() || '本地配置',
+      type: 'file',
+      file,
+      updatedAt: Date.now(),
+    }
+    this.cfg.profiles.push(profile)
+    if (!this.cfg.activeProfileId) this.cfg.activeProfileId = id
+    await this.save()
+    return profile
+  }
+
+  async updateProfile(id: string): Promise<ProxyProfile> {
+    const p = this.cfg.profiles.find((x) => x.id === id)
+    if (!p) throw new Error('未找到指定订阅')
+    if (p.type !== 'url' || !p.url) throw new Error('本地导入的配置不支持远程更新')
+    const resp = await fetch(p.url, {
+      headers: { 'user-agent': 'clash-verge/v2.0.0 mihomo' },
+      signal: AbortSignal.timeout(25_000),
+    })
+    if (!resp.ok) throw new Error(`更新订阅失败（HTTP ${resp.status}）`)
+    const text = await resp.text()
+    await writeFile(p.file, text, 'utf8')
+    p.updatedAt = Date.now()
+    const info = parseSubscriptionUserinfo(resp.headers.get('subscription-userinfo'))
+    if (info) p.info = info
+    await this.save()
+    if (this.running && this.cfg.driver === 'managed' && this.cfg.activeProfileId === id) {
+      await this.stop()
+      await this.start()
+    }
+    return p
+  }
+
+  async selectProfile(id: string): Promise<ProxyStatusPayload> {
+    if (!this.cfg.profiles.some((p) => p.id === id)) throw new Error('未找到指定订阅')
+    this.cfg.activeProfileId = id
+    await this.save()
+    if (this.running && this.cfg.driver === 'managed') {
+      await this.stop()
+      await this.start()
+    }
+    return this.status()
+  }
+
+  async removeProfile(id: string): Promise<ProxyStatusPayload> {
+    const idx = this.cfg.profiles.findIndex((p) => p.id === id)
+    if (idx < 0) return this.status()
+    const [removed] = this.cfg.profiles.splice(idx, 1)
+    if (removed?.file) await unlink(removed.file).catch(() => {})
+    if (this.cfg.activeProfileId === id) {
+      this.cfg.activeProfileId = this.cfg.profiles[0]?.id
+    }
+    await this.save()
+    return this.status()
+  }
+
+  async getProxyGroups(): Promise<ProxyGroupInfo[]> {
+    if (!this.running) return []
+    const data = await this.apiFetch<{ proxies?: Record<string, Record<string, unknown>> }>('/proxies')
+    const all = data?.proxies ?? {}
+    const groups: ProxyGroupInfo[] = []
+    for (const [name, item] of Object.entries(all)) {
+      if (!Array.isArray(item.all) || !item.all.length) continue
+      const type = String(item.type ?? '')
+      if (name === 'GLOBAL' && this.cfg.mode !== 'global') continue
+      const nodes: ProxyNodeInfo[] = (item.all as unknown[]).map((n) => {
+        const nodeName = String(n)
+        const target = all[nodeName]
+        const hist = Array.isArray(target?.history) ? (target.history as Array<{ delay?: number }>) : []
+        const lastDelay = hist.length ? Number(hist[hist.length - 1]?.delay ?? 0) : undefined
+        return {
+          name: nodeName,
+          type: String(target?.type ?? ''),
+          ...(lastDelay !== undefined && lastDelay > 0 ? { delay: lastDelay } : {}),
+        }
+      })
+      groups.push({ name, type, now: String(item.now ?? ''), all: nodes })
+    }
+    return groups
+  }
+
+  async selectProxyNode(group: string, node: string): Promise<void> {
+    await this.apiFetch(`/proxies/${encodeURIComponent(group)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ name: node }),
+    })
+    const active = this.cfg.profiles.find((p) => p.id === this.cfg.activeProfileId)
+    if (active) {
+      active.selectedMap = { ...(active.selectedMap ?? {}), [group]: node }
+      await this.save()
+    }
+  }
+
+  async testGroupDelay(
+    group: string,
+    testUrl = 'https://www.gstatic.com/generate_204',
+    timeoutMs = 5_000,
+  ): Promise<Record<string, number>> {
+    if (!this.running) return {}
+    try {
+      const res = await this.apiFetch<Record<string, number>>(
+        `/group/${encodeURIComponent(group)}/delay?url=${encodeURIComponent(testUrl)}&timeout=${timeoutMs}`,
+        undefined,
+        timeoutMs + 3_000,
+      )
+      if (res && typeof res === 'object') return res
+    } catch {
+      /* 回退逐节点并发测速（兼容旧版控制器） */
+    }
+    const groups = await this.getProxyGroups()
+    const target = groups.find((g) => g.name === group)
+    if (!target) return {}
+    const out: Record<string, number> = {}
+    await Promise.all(
+      target.all.slice(0, 40).map(async (n) => {
+        try {
+          const r = await this.apiFetch<{ delay?: number }>(
+            `/proxies/${encodeURIComponent(n.name)}/delay?url=${encodeURIComponent(testUrl)}&timeout=${timeoutMs}`,
+            undefined,
+            timeoutMs + 2_000,
+          )
+          if (typeof r?.delay === 'number' && r.delay > 0) out[n.name] = r.delay
+        } catch {
+          out[n.name] = 0
+        }
+      }),
+    )
+    return out
+  }
+
+  async getConnections(): Promise<{ uploadTotal: number; downloadTotal: number; connections: ProxyConnectionItem[] }> {
+    if (!this.running) return { uploadTotal: 0, downloadTotal: 0, connections: [] }
+    const data = await this.apiFetch<{
+      uploadTotal?: number
+      downloadTotal?: number
+      connections?: Array<Record<string, unknown>>
+    }>('/connections')
+    const list: ProxyConnectionItem[] = (data?.connections ?? []).slice(0, 80).map((c) => {
+      const meta = (c.metadata && typeof c.metadata === 'object' ? c.metadata : {}) as Record<string, unknown>
+      const host = String(meta.host || meta.destinationIP || '')
+      const port = meta.destinationPort ? `:${String(meta.destinationPort)}` : ''
+      return {
+        id: String(c.id ?? ''),
+        host: `${host}${port}`,
+        network: String(meta.network ?? ''),
+        rule: [String(c.rule ?? ''), String(c.rulePayload ?? '')].filter(Boolean).join(': '),
+        chains: Array.isArray(c.chains) ? (c.chains as unknown[]).map(String) : [],
+        upload: Number(c.upload ?? 0),
+        download: Number(c.download ?? 0),
+        start: String(c.start ?? ''),
+      }
+    })
+    return {
+      uploadTotal: Number(data?.uploadTotal ?? 0),
+      downloadTotal: Number(data?.downloadTotal ?? 0),
+      connections: list,
+    }
+  }
+
+  async closeConnections(id?: string): Promise<void> {
+    if (!this.running) return
+    const path = id ? `/connections/${encodeURIComponent(id)}` : '/connections'
+    await this.apiFetch(path, { method: 'DELETE' }).catch(() => {})
+  }
+
+  async sampleTraffic(): Promise<{ up: number; down: number } | undefined> {
+    if (!this.running || !this.activeControllerUrl) return undefined
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 1_500)
+    try {
+      const url = `${this.activeControllerUrl.replace(/\/+$/, '')}/traffic`
+      const resp = await fetch(url, { headers: this.controllerHeaders(), signal: ac.signal })
+      if (!resp.ok || !resp.body) return undefined
+      const reader = resp.body.getReader()
+      const { value } = await reader.read()
+      ac.abort()
+      if (!value) return undefined
+      const line = Buffer.from(value).toString('utf8').split(/\r?\n/).find((l) => l.trim().startsWith('{'))
+      if (!line) return undefined
+      const parsed = JSON.parse(line) as { up?: number; down?: number }
+      return { up: Number(parsed.up ?? 0), down: Number(parsed.down ?? 0) }
+    } catch {
+      return undefined
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async status(withTraffic = false): Promise<ProxyStatusPayload> {
+    const corePath = this.resolveCoreBinary()
+    const traffic = withTraffic && this.running ? await this.sampleTraffic() : undefined
+    return {
+      running: this.running,
+      driver: this.cfg.driver,
+      mode: this.cfg.mode,
+      coreInstalled: Boolean(corePath),
+      corePath,
+      mixedPort: this.running && this.cfg.driver === 'managed' ? this.activeMixedPort : this.cfg.mixedPort,
+      controllerUrl: this.activeControllerUrl,
+      proxyUrl: this.currentProxyUrl(),
+      proxyPackLeader: this.cfg.proxyPackLeader,
+      systemProxy: this.cfg.systemProxy,
+      noProxy: this.cfg.noProxy,
+      customRules: [...this.cfg.customRules],
+      externalControllerUrl: this.cfg.externalControllerUrl ?? '',
+      externalSecretSet: Boolean(this.cfg.externalSecret),
+      externalProxyUrl: this.cfg.externalProxyUrl ?? '',
+      activeProfileId: this.cfg.activeProfileId ?? '',
+      profiles: this.cfg.profiles.map((p) => ({
+        id: p.id,
+        name: p.name,
+        type: p.type,
+        file: p.file,
+        updatedAt: p.updatedAt,
+        ...(p.info ? { info: p.info } : {}),
+        ...(p.selectedMap ? { selectedMap: p.selectedMap } : {}),
+        hasUrl: Boolean(p.url),
+        ...(p.url ? { urlMasked: maskSubscriptionUrl(p.url) } : {}),
+      })),
+      ...(traffic ? { traffic } : {}),
+      logs: this.logs.slice(-60),
+      ...(this.lastError ? { lastError: this.lastError } : {}),
+    }
+  }
+}

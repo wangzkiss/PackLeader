@@ -167,6 +167,20 @@ export const KNOWN_CLIENT_COMMANDS = [
   'schedule-remove',
   'schedule-toggle',
   'schedule-run',
+  'proxy-status',
+  'proxy-install-core',
+  'proxy-start',
+  'proxy-stop',
+  'proxy-settings',
+  'proxy-groups',
+  'proxy-select',
+  'proxy-delay',
+  'proxy-profile-add',
+  'proxy-profile-update',
+  'proxy-profile-select',
+  'proxy-profile-remove',
+  'proxy-connections',
+  'proxy-connections-close',
   'provider-add',
   'provider-remove',
   'load-config',
@@ -275,6 +289,20 @@ export const FAST_CLIENT_COMMANDS: ReadonlySet<ClientCommandName> = new Set<Clie
   'schedule-remove',
   'schedule-toggle',
   'schedule-run',
+  'proxy-status',
+  'proxy-install-core',
+  'proxy-start',
+  'proxy-stop',
+  'proxy-settings',
+  'proxy-groups',
+  'proxy-select',
+  'proxy-delay',
+  'proxy-profile-add',
+  'proxy-profile-update',
+  'proxy-profile-select',
+  'proxy-profile-remove',
+  'proxy-connections',
+  'proxy-connections-close',
 ])
 
 /** 客户端发往 Host 的强类型命令联合体（保留扩展属性兼容渐进演进） */
@@ -318,6 +346,20 @@ export type ClientCommand =
   | { cmd: 'schedule-remove'; id: string }
   | { cmd: 'schedule-toggle'; id: string; enabled?: boolean }
   | { cmd: 'schedule-run'; id: string }
+  | { cmd: 'proxy-status'; withTraffic?: boolean }
+  | { cmd: 'proxy-install-core' }
+  | { cmd: 'proxy-start' }
+  | { cmd: 'proxy-stop' }
+  | { cmd: 'proxy-settings'; driver?: 'managed' | 'external'; mode?: 'rule' | 'global' | 'direct'; mixedPort?: number; corePath?: string; externalControllerUrl?: string; externalSecret?: string; externalProxyUrl?: string; proxyPackLeader?: boolean; systemProxy?: boolean; noProxy?: string; customRules?: string[] }
+  | { cmd: 'proxy-groups' }
+  | { cmd: 'proxy-select'; group: string; node: string }
+  | { cmd: 'proxy-delay'; group: string }
+  | { cmd: 'proxy-profile-add'; name: string; url?: string; content?: string }
+  | { cmd: 'proxy-profile-update'; id: string }
+  | { cmd: 'proxy-profile-select'; id: string }
+  | { cmd: 'proxy-profile-remove'; id: string }
+  | { cmd: 'proxy-connections' }
+  | { cmd: 'proxy-connections-close'; id?: string }
   | { cmd: 'skills-list' }
   | { cmd: 'skills-save'; skills: Record<string, { enabled?: boolean; config?: Record<string, unknown> }> }
   | { cmd: 'kb-import'; paths: string[] }

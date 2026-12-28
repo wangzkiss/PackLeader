@@ -17,6 +17,7 @@ import { Agent, type PendingInsert, type Renderer } from './core/loop.ts'
 import { estimateMessagesTokens, estimateTextTokens } from './core/compact.ts'
 import { Policy, cleanPermissionRules, loadProjectPermissionRules, mergePermissionRules } from './core/policy.ts'
 import { HookRunner, loadHooksConfig } from './core/hooks.ts'
+import { ProxyManager } from './core/proxy-manager.ts'
 import { TaskScheduler } from './core/scheduler.ts'
 import { setCustomModelPrices } from './core/usage.ts'
 import { Session } from './core/session.ts'
@@ -69,6 +70,7 @@ import { createUpdateController } from './host/handlers/update.ts'
 import { handleBookTtsCommand } from './host/handlers/books.ts'
 import { handleNovelCommand } from './host/handlers/novel.ts'
 import { handlePluginsCommand } from './host/handlers/plugins.ts'
+import { handleProxyCommand } from './host/handlers/proxy.ts'
 import { createConfigCommandHandler } from './host/handlers/config.ts'
 import {
   collectSessionFileContext,
@@ -424,6 +426,8 @@ async function main(): Promise<void> {
   let turnCtrl!: ReturnType<typeof createTurnController>
   let subagentManager!: SubagentManager
   let taskScheduler!: TaskScheduler
+  const proxyManager = new ProxyManager(opts.dataDir)
+  await proxyManager.load()
 
   const createToolsForRoot = (rootDir: string, mem: MemoryStore) =>
     rootDir === opts.root && tools
@@ -440,6 +444,7 @@ async function main(): Promise<void> {
           subagent: (req) => turnCtrl.runSubagent(req),
           subagentManager,
           scheduler: taskScheduler,
+          proxyManager,
           webSearch: () => webSearchCfg,
         })
 
@@ -656,6 +661,7 @@ async function main(): Promise<void> {
       subagent: (req) => turnCtrl.runSubagent(req),
       subagentManager,
       scheduler: taskScheduler,
+      proxyManager,
       webSearch: () => webSearchCfg,
     })
   }
@@ -1076,6 +1082,7 @@ async function main(): Promise<void> {
     if (await turnCtrl.handleCommand(cmd)) return
     if (await handleConfigCmd(cmd)) return
     if (await handleAgyCommand(cmd, send, { addDirs: agyAddDirs, agyPath })) return
+    if (await handleProxyCommand(cmd, { proxyManager, getFeedUrl: () => saved.update?.feedUrl, send })) return
     if (
       await handlePluginsCommand(cmd, {
         dataDir: opts.dataDir,
@@ -1200,6 +1207,7 @@ async function main(): Promise<void> {
   clearInterval(lagTimer)
   clearInterval(resTimer)
   taskScheduler.stop()
+  await proxyManager.stop().catch(() => {})
   await mcpManager.closeAll().catch(() => {})
   audit.close()
   readModel?.close()

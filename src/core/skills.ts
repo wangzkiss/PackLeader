@@ -272,6 +272,18 @@ export const SKILL_DEFS: SkillDef[] = [
     fields: [],
   },
   {
+    id: 'clash-proxy',
+    title: '网络代理（Clash / Mihomo）',
+    summary: '内置 Clash/Mihomo 代理插件：订阅管理、节点测速与切换、规则覆写、实时连接监控；支持仅代理 PackLeader 与 CLI（内网自动直连）或开启 Windows 系统代理。',
+    tool: 'proxy',
+    files: [],
+    entry: '',
+    fields: [],
+    contextHint: () =>
+      '- proxy：内置网络代理插件已启用。查询代理状态/策略组/节点测速/活跃连接直接调用 proxy(action=status|groups|test_delay|connections)；' +
+      '切换节点(select)、切换模式(set_mode)或添加分流规则(add_rule)须先征得用户同意后带 allowMutating=true。',
+  },
+  {
     id: 'pc-cleanup',
     title: 'Windows 一键清理与优化',
     summary: '清理本机浏览记录/垃圾文件/开发缓存/释放内存，并提供可一键还原的系统响应与电源配置优化（支持预览与 UAC 提权）。',

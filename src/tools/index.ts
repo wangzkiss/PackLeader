@@ -14,6 +14,8 @@ import { createJobTools } from './jobtools.ts'
 import { createWebTools } from './web.ts'
 import { createSubagentControlTools, createSubagentTool, type SubagentRunner } from './subagent.ts'
 import { createScheduleTools } from './schedule.ts'
+import { createProxyTools } from './proxy.ts'
+import type { ProxyManager } from '../core/proxy-manager.ts'
 import type { SubagentManager } from '../core/subagent-manager.ts'
 import type { TaskScheduler } from '../core/scheduler.ts'
 import { createTodoTools } from './todo.ts'
@@ -43,6 +45,7 @@ const SKILL_TOOL_TO_ID: Record<string, string> = {
   pc_cleanup: 'pc-cleanup',
   novel: 'novel',
   novel_write: 'novel',
+  proxy: 'clash-proxy',
 }
 
 export function createDefaultTools(opts: {
@@ -68,6 +71,8 @@ export function createDefaultTools(opts: {
   subagentManager?: SubagentManager
   /** Cron 定时任务调度器（可选：提供后注册 schedule_* 管理工具） */
   scheduler?: TaskScheduler
+  /** 内置网络代理管理器（可选：启用 clash-proxy 插件后注册 proxy 工具） */
+  proxyManager?: ProxyManager
   /** 联网搜索（web_search）持久化配置读取函数（优先级低于环境变量） */
   webSearch?: () => WebSearchSettings | undefined
 }): ToolRegistry {
@@ -112,6 +117,9 @@ export function createDefaultTools(opts: {
     }
     for (const t of createSkillTools({ dataDir: opts.dataDir, states: opts.skills })) registry.register(bindSkillToggle(t))
     for (const t of createNovelTools({ root: opts.root, states: opts.skills })) registry.register(bindSkillToggle(t))
+    if (opts.proxyManager) {
+      for (const t of createProxyTools(opts.proxyManager)) registry.register(bindSkillToggle(t))
+    }
   }
   // 外部 MCP 工具：来自已连接的 MCP 服务
   if (opts.mcp) {

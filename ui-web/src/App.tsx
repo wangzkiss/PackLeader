@@ -146,6 +146,7 @@ export default function App() {
   const [viewerOpen, setViewerOpen] = useState(false)
   const viewerOpenRef = useRef(false)
   viewerOpenRef.current = viewerOpen
+  const [viewerLayout, setViewerLayout] = useState<'split' | 'viewer-full' | 'chat-full'>('split')
   const [viewerFile, setViewerFile] = useState<ViewedFile | null>(null)
   const viewerFileRef = useRef<ViewedFile | null>(null)
   viewerFileRef.current = viewerFile
@@ -421,10 +422,12 @@ export default function App() {
         const dockPath = typeof m.path === 'string' ? m.path.trim() : ''
         if (dockPath) {
           setViewerOpen(true)
+          setViewerLayout(/\.(?:md|markdown)$/i.test(dockPath) ? 'viewer-full' : 'split')
           setViewerLoading(true)
           void sendCmd({ cmd: 'fs-read', path: dockPath, requestId: ++reqRef.current })
         } else {
           setViewerOpen(true)
+          setViewerLayout('split')
         }
       }
     })
@@ -798,6 +801,7 @@ export default function App() {
   const pickSession = useCallback(
     (id: string) => {
       setSchedulesOpen(false)
+      setViewerLayout((prev) => (prev === 'viewer-full' ? 'split' : prev))
       if (id === state.sessionId) return
       dispatch({ type: 'reset-for-session' })
       void sendCmd({ cmd: 'load-session', id })
@@ -806,6 +810,7 @@ export default function App() {
   )
   const newChat = useCallback((group?: string) => {
     setSchedulesOpen(false)
+    setViewerLayout((prev) => (prev === 'viewer-full' ? 'split' : prev))
     dispatch({ type: 'reset-for-session' })
     const g = typeof group === 'string' ? group.trim() : ''
     void sendCmd(g ? { cmd: 'new-session', group: g } : { cmd: 'new-session' })
@@ -1133,16 +1138,23 @@ export default function App() {
     void sendCmd({ cmd: 'fs-tree', dir, requestId: ++reqRef.current })
   }, [])
 
-  const openViewerFile = useCallback((path: string, line?: number, endLine?: number) => {
+  const openViewerFile = useCallback((path: string, line?: number, endLine?: number, options?: { preserveLayout?: boolean }) => {
     const hl = line && line > 0 ? { start: line, end: Math.max(line, endLine ?? line) } : null
     const isMdPath = /\.(?:md|markdown)$/i.test(path.trim())
-    const useDetached = hasWebView() && (detachedViewerOpenRef.current || isMdPath)
+    const useDetached = hasWebView() && detachedViewerOpenRef.current
     if (useDetached) {
       detachedViewerOpenRef.current = true
       setDetachedViewerOpen(true)
       openDetachedViewer({ cwd: state.cwd, file: null, highlight: hl })
     } else {
       setViewerOpen(true)
+      if (!options?.preserveLayout) {
+        if (isMdPath) {
+          setViewerLayout('viewer-full')
+        } else {
+          setViewerLayout((prev) => (prev === 'chat-full' ? 'split' : prev))
+        }
+      }
     }
     setViewerLoading(true)
     setViewerSaving(false)
@@ -1258,12 +1270,20 @@ export default function App() {
           queryWebPluginState()
           setGeneralOpen(true)
         }}
-        viewerOpen={viewerOpen}
+        viewerOpen={viewerOpen && viewerLayout !== 'chat-full'}
         onToggleViewer={() => {
+          if (viewerOpen && viewerLayout === 'chat-full') {
+            setViewerLayout('split')
+            if (state.cwd && !treeCache[state.cwd]) requestFsDir(state.cwd)
+            return
+          }
           setViewerOpen((v) => {
             const next = !v
-            if (next && state.cwd && !treeCache[state.cwd]) {
-              requestFsDir(state.cwd)
+            if (next) {
+              setViewerLayout('split')
+              if (state.cwd && !treeCache[state.cwd]) {
+                requestFsDir(state.cwd)
+              }
             }
             return next
           })
@@ -1308,7 +1328,7 @@ export default function App() {
           }}
           title="拖动调整宽度（双击复位）"
         />
-        <main className="main">
+        <main className={`main${viewerOpen && viewerLayout === 'viewer-full' ? ' main-hidden' : ''}`}>
           {schedulesOpen ? (
             <ScheduledTasksView
               tasks={schedules}
@@ -1499,8 +1519,56 @@ export default function App() {
         </main>
         {viewerOpen && (
           <>
-            <div className="fv-splitter" onMouseDown={startViewerResize} title="拖动调整代码查看器宽度" />
-            <div className="fv-wrap" style={{ width: viewerW }}>
+            <div
+              className={`fv-splitter is-${viewerLayout}`}
+              onMouseDown={viewerLayout === 'split' ? startViewerResize : undefined}
+              title={viewerLayout === 'split' ? '拖动调整代码查看器宽度' : undefined}
+            >
+              <div className="fv-split-controls" onMouseDown={(e) => e.stopPropagation()}>
+                {viewerLayout !== 'viewer-full' && (
+                  <button
+                    type="button"
+                    className="fv-split-btn"
+                    title={viewerLayout === 'chat-full' ? '向左展开：恢复分屏' : '向左展开：文件目录占满'}
+                    aria-label={viewerLayout === 'chat-full' ? '向左展开：恢复分屏' : '向左展开：文件目录占满'}
+                    onClick={() => setViewerLayout((prev) => (prev === 'chat-full' ? 'split' : 'viewer-full'))}
+                  >
+                    <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden>
+                      <path
+                        d="M7.5 2.5L4 6l3.5 3.5"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </button>
+                )}
+                {viewerLayout !== 'chat-full' && (
+                  <button
+                    type="button"
+                    className="fv-split-btn"
+                    title={viewerLayout === 'viewer-full' ? '向右展开：恢复分屏' : '向右展开：聊天窗口占满'}
+                    aria-label={viewerLayout === 'viewer-full' ? '向右展开：恢复分屏' : '向右展开：聊天窗口占满'}
+                    onClick={() => setViewerLayout((prev) => (prev === 'viewer-full' ? 'split' : 'chat-full'))}
+                  >
+                    <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden>
+                      <path
+                        d="M4.5 2.5L8 6l-3.5 3.5"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </button>
+                )}
+              </div>
+            </div>
+            <div
+              className={`fv-wrap${viewerLayout === 'viewer-full' ? ' fv-wrap-full' : ''}${viewerLayout === 'chat-full' ? ' fv-wrap-hidden' : ''}`}
+              style={viewerLayout === 'split' ? { width: viewerW } : undefined}
+            >
               <FileViewerPane
                 cwd={state.cwd}
                 file={viewerFile}
@@ -1518,9 +1586,14 @@ export default function App() {
                 onSetCwd={(dir) => void sendCmd({ cmd: 'cwd', dir })}
                 onDetach={hasWebView() ? detachViewer : undefined}
                 onRefresh={() => {
-                  if (viewerFile?.path) openViewerFile(viewerFile.path, viewerHighlight?.start, viewerHighlight?.end)
+                  if (viewerFile?.path) {
+                    openViewerFile(viewerFile.path, viewerHighlight?.start, viewerHighlight?.end, { preserveLayout: true })
+                  }
                 }}
-                onClose={() => setViewerOpen(false)}
+                onClose={() => {
+                  setViewerOpen(false)
+                  setViewerLayout('split')
+                }}
               />
             </div>
           </>

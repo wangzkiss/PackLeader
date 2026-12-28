@@ -11,15 +11,86 @@
   filter: brightness(1.15);
 }
 
+.main.main-hidden {
+  display: none;
+}
+
 .fv-splitter {
-  width: 4px;
-  flex: 0 0 4px;
+  position: relative;
+  z-index: 20;
+  width: 6px;
+  flex: 0 0 6px;
   cursor: col-resize;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+.fv-splitter::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
   background: var(--divider);
   transition: background 0.15s ease;
 }
-.fv-splitter:hover {
+.fv-splitter.is-split:hover::after {
   background: var(--accent, #3b82f6);
+}
+.fv-splitter.is-viewer-full,
+.fv-splitter.is-chat-full {
+  cursor: default;
+}
+
+.fv-split-controls {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px 2px;
+  border-radius: 999px;
+  background: var(--raised, #13151a);
+  border: 1px solid var(--border-2, rgba(255, 255, 255, 0.14));
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  z-index: 2;
+}
+
+.fv-splitter.is-viewer-full .fv-split-controls {
+  left: 2px;
+  transform: translate(0, -50%);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.fv-splitter.is-chat-full .fv-split-controls {
+  left: auto;
+  right: 2px;
+  transform: translate(0, -50%);
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.fv-split-btn {
+  width: 16px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  color: var(--dim);
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.fv-split-btn:hover {
+  background: var(--btn-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text);
 }
 
 .fv-wrap {
@@ -29,6 +100,16 @@
   display: flex;
   overflow: hidden;
   background: var(--window);
+}
+
+.fv-wrap.fv-wrap-full {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+
+.fv-wrap.fv-wrap-hidden {
+  display: none;
 }
 
 .fv-pane {

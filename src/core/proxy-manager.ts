@@ -861,6 +861,7 @@ export class ProxyManager {
   private cfg: ProxyConfig = { ...DEFAULT_CONFIG, customRules: [], profiles: [] }
   private child: ChildProcess | null = null
   private elevatedPid: number | null = null
+  private elevatedStopFile = ''
   private running = false
   private activeMixedPort = 17890
   private activeControllerUrl = ''
@@ -1292,40 +1293,69 @@ export class ProxyManager {
     this.activeControllerUrl = `http://127.0.0.1:${ctrlPort}`
     this.activeSecret = secret
 
-    const coreLogPath = join(this.proxyDataDir, 'core.log')
-    const coreErrPath = join(this.proxyDataDir, 'core.err.log')
+    const runId = `${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`
+    const coreLogPath = join(this.proxyDataDir, `core-${runId}.log`)
+    const coreErrPath = join(this.proxyDataDir, `core-${runId}.err.log`)
     const corePidPath = join(this.proxyDataDir, 'core.pid')
+    const stopSigPath = join(this.proxyDataDir, `stop-${runId}.sig`)
     let useElevatedLog = false
 
     if (process.platform === 'win32' && this.cfg.tunMode && !isAdmin) {
-      // Windows 虚拟网卡（Wintun）需要管理员权限：通过 UAC 提权启动 mihomo.exe，重定向日志到 core.log 并记录真实 PID
+      // Windows 虚拟网卡（Wintun）需要管理员权限：
+      // 1) 通过提权脚本先清理残留的旧 mihomo.exe（避免端口/cache.db/Wintun 网卡与日志文件锁冲突）；
+      // 2) 使用每次启动独立的日志文件捕获 stdout/stderr；
+      // 3) 提权侧留驻轻量看门狗，监听 stop 信号文件或宿主进程退出，实现无需二次 UAC 的彻底停止与防僵尸清理。
       this.pushLog('正在请求 Windows 管理员权限以开启虚拟网卡（TUN 模式）…')
-      await unlink(coreLogPath).catch(() => {})
-      await unlink(coreErrPath).catch(() => {})
-      await unlink(corePidPath).catch(() => {})
-
       const esc = (s: string) => s.replace(/'/g, "''")
-      const innerPs = [
+      const runnerPath = join(this.proxyDataDir, 'elevated-run.ps1')
+      const runnerScript = [
+        "$ErrorActionPreference = 'SilentlyContinue'",
+        `$dir = '${esc(this.proxyDataDir)}'`,
+        `$cfg = '${esc(runtimePath)}'`,
+        `$bin = '${esc(coreBin)}'`,
+        `$log = '${esc(coreLogPath)}'`,
+        `$err = '${esc(coreErrPath)}'`,
+        `$pidFile = '${esc(corePidPath)}'`,
+        `$stopSig = '${esc(stopSigPath)}'`,
+        `$runId = '${runId}'`,
+        `$hostPid = ${process.pid}`,
+        "Get-CimInstance Win32_Process -Filter \"Name='mihomo.exe'\" | Where-Object { $_.CommandLine -like \"*$dir*\" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
+        'Start-Sleep -Milliseconds 300',
+        "Get-ChildItem -Path $dir -Filter 'core-*.log' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue",
+        "Get-ChildItem -Path $dir -Filter 'stop-*.sig' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue",
         "$ErrorActionPreference = 'Stop'",
-        `$argStr = '-d "' + '${esc(this.proxyDataDir)}' + '" -f "' + '${esc(runtimePath)}' + '"'`,
-        `$p = Start-Process -FilePath '${esc(coreBin)}' -ArgumentList $argStr -WorkingDirectory '${esc(this.proxyDataDir)}' -WindowStyle Hidden -RedirectStandardOutput '${esc(coreLogPath)}' -RedirectStandardError '${esc(coreErrPath)}' -PassThru`,
-        `Set-Content -Path '${esc(corePidPath)}' -Value $p.Id -Encoding ASCII`,
-      ].join('; ')
-      const encoded = Buffer.from(innerPs, 'utf16le').toString('base64')
-      const launcherPs = `Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile -WindowStyle Hidden -EncodedCommand ${encoded}' -Verb RunAs -WindowStyle Hidden -Wait`
+        "$argStr = '-d \"' + $dir + '\" -f \"' + $cfg + '\"'",
+        '$p = Start-Process -FilePath $bin -ArgumentList $argStr -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError $err -PassThru',
+        'Set-Content -Path $pidFile -Value ($runId + ":" + $p.Id) -Encoding ASCII',
+        'while (-not $p.HasExited) {',
+        '  Start-Sleep -Milliseconds 400',
+        '  $hostAlive = $null -ne (Get-Process -Id $hostPid -ErrorAction SilentlyContinue)',
+        '  if ((Test-Path -LiteralPath $stopSig) -or (-not $hostAlive)) {',
+        '    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue',
+        '    Remove-Item -LiteralPath $stopSig -Force -ErrorAction SilentlyContinue',
+        '    break',
+        '  }',
+        '}',
+      ].join('\r\n')
+      await writeFile(runnerPath, `\uFEFF${runnerScript}\r\n`, 'utf8')
+
+      const launcherArgs = `-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${runnerPath.replace(/"/g, '\\"')}"`
+      const launcherPs = `Start-Process -FilePath 'powershell.exe' -ArgumentList '${esc(launcherArgs)}' -Verb RunAs -WindowStyle Hidden`
       try {
         await execFileAsync('powershell.exe', ['-NoProfile', '-Command', launcherPs], {
           windowsHide: true,
           timeout: 35_000,
         })
-        const pidText = await readFile(corePidPath, 'utf8').catch(() => '')
-        const pid = Number(pidText.trim())
-        this.elevatedPid = Number.isInteger(pid) && pid > 0 ? pid : null
+        this.elevatedPid = null
+        this.elevatedStopFile = stopSigPath
         useElevatedLog = true
       } catch (e) {
         this.activeControllerUrl = ''
         this.activeSecret = ''
-        throw new Error(`虚拟网卡需要管理员权限，UAC 授权已取消或失败：${(e as Error).message}`)
+        this.elevatedStopFile = ''
+        const rawMsg = String((e as { stderr?: string }).stderr || (e as Error).message || '')
+        const cleanMsg = /cancel|取消/i.test(rawMsg) ? '用户取消了管理员权限授权' : rawMsg.split(/\r?\n/).find((l) => l.trim()) || rawMsg
+        throw new Error(`虚拟网卡需要管理员权限，UAC 授权已取消或失败：${cleanMsg}`)
       }
     } else {
       const child = spawn(coreBin, ['-d', this.proxyDataDir, '-f', runtimePath], {
@@ -1360,8 +1390,16 @@ export class ProxyManager {
     let ready = false
     let readLogLines = 0
     let readErrLines = 0
-    const syncElevatedLogs = async (): Promise<boolean> => {
+    const syncElevatedState = async (): Promise<boolean> => {
       if (!useElevatedLog) return false
+      if (!this.elevatedPid) {
+        const pidText = await readFile(corePidPath, 'utf8').catch(() => '')
+        const prefix = `${runId}:`
+        if (pidText.trim().startsWith(prefix)) {
+          const pid = Number(pidText.trim().slice(prefix.length))
+          if (Number.isInteger(pid) && pid > 0) this.elevatedPid = pid
+        }
+      }
       let sawFatal = false
       for (const [p, isErr] of [
         [coreLogPath, false],
@@ -1384,10 +1422,10 @@ export class ProxyManager {
 
     while (Date.now() < deadline) {
       if (this.child && this.child.exitCode !== null) break
-      const sawFatal = await syncElevatedLogs()
+      const sawFatal = await syncElevatedState()
       if (sawFatal) break
       if (useElevatedLog && this.elevatedPid && !isPidAlive(this.elevatedPid)) {
-        await syncElevatedLogs()
+        await syncElevatedState()
         break
       }
       try {
@@ -1399,7 +1437,7 @@ export class ProxyManager {
       }
     }
     if (!ready) {
-      await syncElevatedLogs()
+      await syncElevatedState()
       const errLogs = this.logs.filter((l) => /level=(error|fatal)|error|failed|denied|conflict/i.test(l))
       const tail = (errLogs.length ? errLogs.slice(-3) : this.logs.slice(-4)).join(' | ')
       await this.stop()
@@ -1443,13 +1481,25 @@ export class ProxyManager {
       this.child = null
       killProcessTree(c)
     }
-    if (this.elevatedPid) {
-      const pid = this.elevatedPid
-      this.elevatedPid = null
+    const stopSig = this.elevatedStopFile
+    this.elevatedStopFile = ''
+    const pid = this.elevatedPid
+    this.elevatedPid = null
+    if (stopSig) {
+      // 通知提权看门狗立刻终止管理员权限的 mihomo.exe（无需二次 UAC）
+      await writeFile(stopSig, 'stop\n', 'utf8').catch(() => {})
+      if (pid) {
+        const waitUntil = Date.now() + 1_500
+        while (Date.now() < waitUntil && isPidAlive(pid)) {
+          await new Promise((r) => setTimeout(r, 150))
+        }
+      }
+    }
+    if (pid && isPidAlive(pid)) {
       try {
         process.kill(pid)
       } catch {
-        /* 非管理员进程无法直接强杀提权 PID，但前面已通过 Controller 关闭 TUN 虚拟网卡，不会影响网络 */
+        /* 兜底忽略 */
       }
     }
     this.activeControllerUrl = ''

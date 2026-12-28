@@ -191,6 +191,8 @@ const IPA_SEP = '\u0002'
 
 /** 音标形状：/…/ 包裹，内部不含斜杠与换行 */
 const IPA_RE = /^\/[^/\n]{1,48}\/$/
+/** 普通文本中的行内音标：排除 URL/路径粘连，仍需命中 IPA_CHAR_RE */
+const INLINE_IPA_RE = /(?<![A-Za-z0-9_:])\/([^/\n]{1,48})\//g
 /** 至少含一个 IPA 专用字符，避免把 /docs/ 这类路径当音标 */
 const IPA_CHAR_RE = /[ˈˌəɪʊʌɜːθðʃʒŋɒæɑɔɛɡɹɾɫɦɯøœɐɘɵɤ]/
 /** 英文单词（含连字符/撇号） */
@@ -228,7 +230,7 @@ function findWordBefore(kids: MdastNode[], idx: number): { word: string; node: M
   return null
 }
 
-/** remark 插件：把 `**bandwidth** \`/ˈbændwɪdθ/\`` 里的音标标记化，并给单词加 md-word */
+/** remark 插件：把行内代码或普通文本中的 `/ˈbændwɪdθ/` 音标标记化，并给紧邻词条加 md-word */
 function remarkPhonetics() {
   return (tree: MdastNode): void => {
     const visit = (node: MdastNode): void => {
@@ -244,6 +246,43 @@ function remarkPhonetics() {
               hit.node.data = { ...hit.node.data, hProperties: { ...hit.node.data?.hProperties, className: 'md-word' } }
             }
             kids[i] = { type: 'inlineCode', value: `${PHONETIC_MARK}${hit?.word ?? ''}${IPA_SEP}${ipa}` }
+            continue
+          }
+        }
+        if (k.type === 'text' && typeof k.value === 'string' && k.value.includes('/')) {
+          const raw = k.value
+          INLINE_IPA_RE.lastIndex = 0
+          const parts: MdastNode[] = []
+          let last = 0
+          let matched = false
+          for (let m = INLINE_IPA_RE.exec(raw); m; m = INLINE_IPA_RE.exec(raw)) {
+            const inner = m[1] ?? ''
+            if (!IPA_CHAR_RE.test(inner)) continue
+            matched = true
+            if (m.index > last) {
+              parts.push({ type: 'text', value: raw.slice(last, m.index) })
+            }
+            parts.push({ type: 'inlineCode', value: `${PHONETIC_MARK}${IPA_SEP}${m[0]}` })
+            last = m.index + m[0].length
+          }
+          if (matched) {
+            if (last < raw.length) {
+              parts.push({ type: 'text', value: raw.slice(last) })
+            }
+            kids.splice(i, 1, ...parts)
+            // 逐个为刚拆出的音标节点补齐前面的英文单词
+            for (let j = i; j < i + parts.length; j++) {
+              const p = kids[j]!
+              if (p.type === 'inlineCode' && typeof p.value === 'string' && p.value.startsWith(`${PHONETIC_MARK}${IPA_SEP}`)) {
+                const ipa = p.value.slice(PHONETIC_MARK.length + IPA_SEP.length)
+                const hit = findWordBefore(kids, j)
+                if (hit && hit.node.type === 'strong') {
+                  hit.node.data = { ...hit.node.data, hProperties: { ...hit.node.data?.hProperties, className: 'md-word' } }
+                }
+                p.value = `${PHONETIC_MARK}${hit?.word ?? ''}${IPA_SEP}${ipa}`
+              }
+            }
+            i += parts.length - 1
             continue
           }
         }

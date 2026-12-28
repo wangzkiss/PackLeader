@@ -26,6 +26,20 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+const INJECTED_PREFIX_RE = /^\[(?:PackLeader 长期记忆与项目上下文|前序会话压缩摘要|此前对话记录（)/
+const USER_REQ_SEP = '\n\n[用户请求]\n'
+
+/** 兼容历史旧会话：将早期落盘在 user/message 中的记忆注入前缀与真实用户提问拆开 */
+function splitInjectedContext(text: string): { injected: string; body: string } {
+  if (!INJECTED_PREFIX_RE.test(text)) return { injected: '', body: text }
+  const idx = text.lastIndexOf(USER_REQ_SEP)
+  if (idx < 0) return { injected: '', body: text }
+  return {
+    injected: text.slice(0, idx).trim(),
+    body: text.slice(idx + USER_REQ_SEP.length),
+  }
+}
+
 export function UserBubble({
   text,
   files,
@@ -48,8 +62,10 @@ export function UserBubble({
   disabled?: boolean
 }) {
   const cleanText = stripAttachmentBlock(text)
-  const trimmed = cleanText.trim()
+  const { injected, body } = splitInjectedContext(cleanText)
+  const trimmed = body.trim()
   const [copied, setCopied] = useState(false)
+  const [ctxOpen, setCtxOpen] = useState(false)
   const timerRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -164,7 +180,45 @@ export function UserBubble({
         </div>
       )}
       <div className="user-bubble">
-        {trimmed && <div className="user-text">{cleanText}</div>}
+        {injected && (
+          <div style={{ marginBottom: trimmed ? 6 : 0 }}>
+            <button
+              type="button"
+              onClick={() => setCtxOpen((v) => !v)}
+              style={{
+                border: 'none',
+                background: 'rgba(255,255,255,0.06)',
+                color: 'var(--fg-muted, rgba(255,255,255,0.65))',
+                fontSize: 11.5,
+                padding: '2px 8px',
+                borderRadius: 6,
+                cursor: 'pointer',
+              }}
+            >
+              {ctxOpen ? '▾' : '▸'} 已注入项目记忆与上下文（{injected.length} 字）
+            </button>
+            {ctxOpen && (
+              <pre
+                style={{
+                  margin: '6px 0 0',
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  background: 'rgba(0,0,0,0.22)',
+                  fontSize: 11.5,
+                  lineHeight: 1.5,
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                  color: 'var(--fg-muted, rgba(255,255,255,0.72))',
+                  maxHeight: 240,
+                  overflowY: 'auto',
+                }}
+              >
+                {injected}
+              </pre>
+            )}
+          </div>
+        )}
+        {trimmed && <div className="user-text">{body}</div>}
         <UserMessageAttachments files={files} fileUrls={fileUrls} onPreview={onPreview} />
       </div>
     </div>

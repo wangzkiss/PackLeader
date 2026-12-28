@@ -103,6 +103,8 @@ export interface AgyRunOptions {
   approver?: Approver
   insertQueue?: PendingInsert[]
   signal?: AbortSignal
+  /** 仅用于展示和落盘的原始用户输入（与拼入记忆上下文后的 prompt 分离） */
+  displayText?: string
   /** 通信协议：默认使用 `acp`（支持双向审批与实时插话），可显式回退 `stream-json` */
   transport?: 'acp' | 'stream-json'
   /** 仅测试注入用：跳过真实 detectAgyCli，直接运行指定命令 */
@@ -585,8 +587,9 @@ export async function runAgyTurn(
       if (!bin) {
         const msg = '本机未检测到 Antigravity CLI (agy)：请先安装并登录 agy，或在「CLI 管理」中指定 agy.exe 路径'
         const turn = opts.session.nextTurn()
+        const visibleUserText = opts.displayText ?? userText
         await opts.session.append({ kind: 'turn/start', turn })
-        await opts.session.append({ kind: 'user/message', text: userText, ...(files?.length ? { files } : {}) })
+        await opts.session.append({ kind: 'user/message', text: visibleUserText, ...(files?.length ? { files } : {}) })
         await opts.session.append({ kind: 'turn/end', turn, reason: 'error', error: msg })
         throw new Error(msg)
       }
@@ -612,6 +615,7 @@ export async function runAgyTurn(
         approver: opts.approver,
         insertQueue: opts.insertQueue,
         signal: opts.signal,
+        displayText: opts.displayText,
       },
       userText,
       files,
@@ -635,10 +639,11 @@ export async function runAgyTurn(
   } = opts
   const turn = session.nextTurn()
   const startedAt = Date.now()
+  const visibleUserText = opts.displayText ?? userText
 
   await session.append({ kind: 'turn/start', turn })
-  await session.append({ kind: 'user/message', text: userText, ...(files?.length ? { files } : {}) })
-  renderer?.onTurnStart?.(turn, userText, files)
+  await session.append({ kind: 'user/message', text: visibleUserText, ...(files?.length ? { files } : {}) })
+  renderer?.onTurnStart?.(turn, visibleUserText, files)
 
   let command: string
   let prefixArgs: string[] = []

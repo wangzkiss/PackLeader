@@ -59,6 +59,8 @@ export interface CodexAppServerTurnOptions {
   insertQueue?: PendingInsert[]
   idleSecs?: number
   requestSecs?: number
+  /** 仅用于展示和落盘的原始用户输入（与拼入记忆上下文后的 prompt 分离） */
+  displayText?: string
 }
 
 interface PendingRpc {
@@ -494,13 +496,14 @@ export async function runCodexAppServerTurn(
 
   const turn = session.nextTurn()
   const startedAt = Date.now()
+  const visibleUserText = opts.displayText ?? userText
   const built = buildCodexAppServerArgs({ baseURL, apiKey, reasoning })
   const approvalPolicy = codexApprovalPolicyOf(mode)
   const sandbox = codexAppServerSandboxOf(mode)
 
   await session.append({ kind: 'turn/start', turn })
-  await session.append({ kind: 'user/message', text: userText, ...(files?.length ? { files } : {}) })
-  renderer?.onTurnStart?.(turn, userText, files)
+  await session.append({ kind: 'user/message', text: visibleUserText, ...(files?.length ? { files } : {}) })
+  renderer?.onTurnStart?.(turn, visibleUserText, files)
 
   const step = 1
   await session.append({ kind: 'step/start', turn, step })

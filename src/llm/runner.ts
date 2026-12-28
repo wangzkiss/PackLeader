@@ -39,6 +39,8 @@ export interface ExternalTurnContext {
   addDirs?: string[]
   /** 桥接注入的 PackLeader 项目记忆/全局偏好摘要（仅首轮注入，不污染续聊轮次） */
   memoryContext?: string
+  /** 仅用于会话日志与前端气泡展示的用户原始文本（与注入记忆后的 effectivePrompt 分离） */
+  displayText?: string
   /** 验证闭环配置：undefined 自动探测，null 关闭，{ label } 显式指定 */
   verify?: { label: string } | null
   /** 验证超时（毫秒），默认 180s */
@@ -161,7 +163,9 @@ export function wrapExternalTurnRunner(raw: ExternalTurnRunner): ExternalTurnRun
           : null
 
       const beforeEventCount = ctx.session.events.length
-      const result = await raw.runTurn(ctx, effectivePrompt, files)
+      const runCtx: ExternalTurnContext =
+        prefixBlocks.length > 0 ? { ...ctx, displayText: ctx.displayText ?? userText } : ctx
+      const result = await raw.runTurn(runCtx, effectivePrompt, files)
 
       // 记录本会话最近由哪种执行器处理，下次切换供应商时据此判断是否需要带上历史转写
       if (ctx.session.meta.externalStyle !== raw.style) {

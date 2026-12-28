@@ -57,6 +57,8 @@ export interface AgyAcpTurnOptions {
   approver?: Approver
   insertQueue?: PendingInsert[]
   signal?: AbortSignal
+  /** 仅用于展示和落盘的原始用户输入（与拼入记忆上下文后的 prompt 分离） */
+  displayText?: string
   /** 本轮上下文达到该 token 数后在会话空闲时自动执行 `agy conversations compact --yes <id>`（默认 120_000，设 0 关闭） */
   autoCompactThreshold?: number
 }
@@ -651,10 +653,11 @@ export async function runAgyAcpTurn(
 
   const turn = session.nextTurn()
   const startedAt = Date.now()
+  const visibleUserText = opts.displayText ?? userText
 
   await session.append({ kind: 'turn/start', turn })
-  await session.append({ kind: 'user/message', text: userText, ...(files?.length ? { files } : {}) })
-  renderer?.onTurnStart?.(turn, userText, files)
+  await session.append({ kind: 'user/message', text: visibleUserText, ...(files?.length ? { files } : {}) })
+  renderer?.onTurnStart?.(turn, visibleUserText, files)
 
   let currentStep = 1
   let lastMessageId = ''

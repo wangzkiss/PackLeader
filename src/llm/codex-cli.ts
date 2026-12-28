@@ -77,6 +77,8 @@ export interface CodexRunOptions {
   idleSecs?: number
   /** 单次请求整体超时（秒） */
   requestSecs?: number
+  /** 仅用于展示和落盘的原始用户输入（与拼入记忆上下文后的 prompt 分离） */
+  displayText?: string
   /** 传输协议选择：auto（默认优先 App-Server）、app-server、exec（旧版单向 JSONL） */
   transport?: 'auto' | 'app-server' | 'exec'
   /** 仅测试注入用：跳过真实 detectCodexCli，直接运行指定命令 */
@@ -477,9 +479,10 @@ export async function runCodexTurn(
     if (!status.installed || !status.execCommand) {
       const turn = session.nextTurn()
       const msg = '本机未检测到 Codex CLI：请打开「模型设置」点击「一键下载安装 Codex CLI」，或先执行 npm install -g @openai/codex'
+      const visibleUserText = opts.displayText ?? userText
       await session.append({ kind: 'turn/start', turn })
-      await session.append({ kind: 'user/message', text: userText, ...(files?.length ? { files } : {}) })
-      renderer?.onTurnStart?.(turn, userText, files)
+      await session.append({ kind: 'user/message', text: visibleUserText, ...(files?.length ? { files } : {}) })
+      renderer?.onTurnStart?.(turn, visibleUserText, files)
       await session.append({ kind: 'turn/end', turn, reason: 'error', error: msg })
       throw new Error(msg)
     }
@@ -520,6 +523,7 @@ export async function runCodexTurn(
         insertQueue: opts.insertQueue,
         idleSecs: opts.idleSecs,
         requestSecs: opts.requestSecs,
+        displayText: opts.displayText,
       },
       userText,
       files,
@@ -528,10 +532,11 @@ export async function runCodexTurn(
 
   const turn = session.nextTurn()
   const startedAt = Date.now()
+  const visibleUserText = opts.displayText ?? userText
 
   await session.append({ kind: 'turn/start', turn })
-  await session.append({ kind: 'user/message', text: userText, ...(files?.length ? { files } : {}) })
-  renderer?.onTurnStart?.(turn, userText, files)
+  await session.append({ kind: 'user/message', text: visibleUserText, ...(files?.length ? { files } : {}) })
+  renderer?.onTurnStart?.(turn, visibleUserText, files)
 
   const imagePaths =
     vision === false

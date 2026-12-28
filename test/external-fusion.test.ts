@@ -97,15 +97,17 @@ test('runner: wrapExternalTurnRunner 桥接首轮记忆、Shadow Git 快照与�
     const session = await Session.create(dataDir, { cwd: repo, model: 'mock', baseURL: 'agy://local', mode: 'guarded', version: '0.1.7' })
     const ckpt = new Checkpoints(join(dataDir, 'ckpt'))
     const promptsSeen: string[] = []
+    const displayTextsSeen: Array<string | undefined> = []
     const verifyEvents: Array<{ phase: string; ok?: boolean; label?: string }> = []
 
     const fakeRaw: ExternalTurnRunner = {
       style: 'agy-cli',
       async runTurn(ctx, userText) {
         promptsSeen.push(userText)
+        displayTextsSeen.push(ctx.displayText)
         const turn = ctx.session.nextTurn()
         await ctx.session.append({ kind: 'turn/start', turn })
-        await ctx.session.append({ kind: 'user/message', text: userText })
+        await ctx.session.append({ kind: 'user/message', text: ctx.displayText ?? userText })
         if (turn === 1) {
           await writeFile(join(ctx.cwd, 'a.txt'), 'updated-in-turn-1\n', 'utf8')
         }
@@ -134,10 +136,12 @@ test('runner: wrapExternalTurnRunner 桥接首轮记忆、Shadow Git 快照与�
       },
     }
 
-    // 第 1 轮：应注入记忆上下文 + 建 Shadow Git 快照 + 改动文件触发 verify
+    // 第 1 轮：应注入记忆上下文 + 建 Shadow Git 快照 + 改动文件触发 verify；displayText 保持纯净原文
     await wrapped.runTurn(baseCtx, '帮我改一下 a.txt')
     assert.match(promptsSeen[0]!, /PackLeader 长期记忆与项目上下文/)
     assert.match(promptsSeen[0]!, /项目约定：所有模块用 ESM/)
+    assert.equal(displayTextsSeen[0], '帮我改一下 a.txt')
+    assert.equal(session.title(), '帮我改一下 a.txt')
     assert.equal(verifyEvents.length, 2)
     assert.equal(verifyEvents[1]!.ok, true)
     assert.ok(session.events.some((e) => e.kind === 'verify/end' && e.ok === true))

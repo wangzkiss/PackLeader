@@ -970,6 +970,8 @@ export class Agent {
     let totalCalls = 0
     let mimicRetryUsed = false
     let pendingMimicCorrection = false
+    let emptyMaxTokensRetryUsed = false
+    let pendingEmptyMaxTokensCorrection = false
 
     // 验证闭环用的状态
     const maxVerifyRounds = this.opts.maxVerifyRounds ?? 1
@@ -1040,9 +1042,18 @@ export class Agent {
                 '[系统] 你刚才的回复被错误写成了「[已压缩 … 字符]」占位符。请直接输出完整的最终结论与修复建议，不要使用任何省略或「[已压缩]」字样。',
             })
           }
+          if (pendingEmptyMaxTokensCorrection) {
+            pendingEmptyMaxTokensCorrection = false
+            msgs.push({
+              role: 'user',
+              content:
+                '[系统] 你刚才的思考过程耗尽了单次输出上限（max_tokens），导致没有输出任何正文结论。请立刻停止展开长思考、不要再调用任何工具，直接用简洁清晰的中文给出最终结论与建议。',
+            })
+          }
           return msgs
         }
 
+        const isEmptyMaxTokensRetryStep = pendingEmptyMaxTokensCorrection
         let messages = buildStepMessages()
         let res: Awaited<ReturnType<OpenAiClient['chat']>>
         try {
@@ -1056,7 +1067,7 @@ export class Agent {
           }
           res = await this.chatWithFallback({
             messages,
-            tools: tools.schemas(this.activatedTools),
+            tools: isEmptyMaxTokensRetryStep ? [] : tools.schemas(this.activatedTools),
             signal: this.signal,
             onText: (c) => renderer?.onText?.(c),
             onReasoning: (c) => renderer?.onReasoning?.(c),
@@ -1218,6 +1229,30 @@ export class Agent {
             pendingMimicCorrection = true
             renderer?.onNotice?.('检测到模型回复异常截断，正在自动重新生成完整结论…')
             continue
+          }
+          // 思考耗尽输出上限（Anthropic: max_tokens / OpenAI: length）且正文为空：自动禁止工具并精简思考重答 1 次；仍为空则显式告警，不再静默标为已完成
+          const isMaxTokensFinish = res.finish === 'max_tokens' || res.finish === 'length'
+          if (isMaxTokensFinish && !trimmed) {
+            if (!emptyMaxTokensRetryUsed && i < maxSteps && !this.signal?.aborted) {
+              emptyMaxTokensRetryUsed = true
+              pendingEmptyMaxTokensCorrection = true
+              renderer?.onNotice?.(
+                `模型思考耗尽单次输出上限（${res.usage.completion} tokens），未输出正文，正在自动精简思考并直接生成结论…`,
+              )
+              continue
+            }
+            const warnMsg =
+              `模型思考过程耗尽单次输出上限（max_tokens，已消耗 ${res.usage.completion} tokens），未能输出正文结论。` +
+              '建议调低思考等级、执行 /compact 压缩上下文，或发送「直接给出结论」重试。'
+            renderer?.onNotice?.(warnMsg)
+            finalText = warnMsg
+            reason = 'error'
+            break
+          }
+          if (isMaxTokensFinish && trimmed) {
+            renderer?.onNotice?.(
+              `回复达到单次输出上限（${res.usage.completion} tokens）被截断，可发送「继续」补全剩余内容。`,
+            )
           }
           // 最后一步在途期间若收到了插话，不能直接结束本轮把插话吞掉：立刻落盘并继续下一步响应
           const injected = await this.flushInserts()

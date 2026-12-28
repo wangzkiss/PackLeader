@@ -17,6 +17,7 @@ export interface ScriptStep {
   text?: string
   reasoning?: string
   toolCalls?: ScriptToolCall[]
+  finishReason?: string
   usage?: { prompt: number; completion: number; cacheRead?: number }
   error?: { status: number; body: string }
   /** 模拟 LLM 首字节延迟（毫秒），用于测试在途插话等时序场景 */
@@ -106,9 +107,9 @@ export async function startFakeLlm(steps: ScriptStep[]): Promise<FakeLlm> {
         })
         await tick()
       }
-      delta({}, 'tool_calls')
+      delta({}, step.finishReason ?? 'tool_calls')
     } else {
-      delta({}, 'stop')
+      delta({}, step.finishReason ?? 'stop')
     }
 
     send({

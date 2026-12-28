@@ -402,3 +402,36 @@ test('e2e: 服务端报 400 上下文溢出时自动压缩历史并重试成功'
     await s.close()
   }
 })
+
+test('e2e: 思考耗尽 max_tokens 导致空正文时自动禁用工具重试 1 次并成功输出结论', async () => {
+  const s = await setup([
+    { reasoning: '长篇思考直到截断…', text: '', finishReason: 'length', usage: { prompt: 1000, completion: 8192 } },
+    { text: '根因是 SQL 里的 %Y 未转义，建议改用 text() 参数化执行。', usage: { prompt: 1200, completion: 60 } },
+  ])
+  try {
+    const r = await s.agent.runTurn('排查一下报错日志')
+    assert.equal(r.reason, 'done')
+    assert.match(r.text, /根因是 SQL/)
+    assert.equal(s.llmServer.requests.length, 2)
+    // 重试请求应禁用工具（tools 省略或为空），防止模型再次浪费配额调工具
+    const secondTools = s.llmServer.requests[1]?.tools as unknown[] | undefined
+    assert.ok(!secondTools || secondTools.length === 0)
+  } finally {
+    await s.close()
+  }
+})
+
+test('e2e: 思考耗尽 max_tokens 重试后仍为空正文时不再静默标为 done，而是返回 error 与明确提示', async () => {
+  const s = await setup([
+    { reasoning: '第一次思考打满 8192…', text: '', finishReason: 'length', usage: { prompt: 1000, completion: 8192 } },
+    { reasoning: '第二次思考仍然打满 8192…', text: '', finishReason: 'length', usage: { prompt: 1200, completion: 8192 } },
+  ])
+  try {
+    const r = await s.agent.runTurn('是什么原因，分析出来了吗')
+    assert.equal(r.reason, 'error')
+    assert.match(r.text, /max_tokens/)
+    assert.equal(s.llmServer.requests.length, 2)
+  } finally {
+    await s.close()
+  }
+})

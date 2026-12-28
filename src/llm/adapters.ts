@@ -522,7 +522,8 @@ const anthropicAdapter: HttpProtocolAdapter = {
 
     const body: Record<string, unknown> = {
       model: input.model,
-      max_tokens: input.maxTokens ?? 8192,
+      // 推理模型思考与正文共用 max_tokens，8192 容易被长思考打满导致零正文，默认给到 16384
+      max_tokens: input.maxTokens ?? 16384,
       ...(systemPayload !== undefined ? { system: systemPayload } : {}),
       messages: cachedMessages,
       stream: true,

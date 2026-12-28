@@ -24,6 +24,8 @@ export interface ScheduledTask {
   providerId?: string
   /** 可选：有效期截止时间戳（毫秒），留空表示长期有效 */
   expiresAt?: number
+  /** 该定时任务绑定的持久会话 ID：每次触发都在同一条对话里追加新一轮，避免侧栏产生重复会话 */
+  sessionId?: string
   enabled: boolean
   lastRunAt?: number
   createdAt: number
@@ -210,6 +212,16 @@ export class TaskScheduler {
       }
     }
     if (typeof patch.enabled === 'boolean') task.enabled = patch.enabled
+    await this.save()
+    return { ...task }
+  }
+
+  async setSessionId(id: string, sessionId: string | null): Promise<ScheduledTask | null> {
+    const task = this.tasks.find((t) => t.id === id)
+    if (!task) return null
+    const clean = (sessionId ?? '').trim()
+    if (clean) task.sessionId = clean
+    else delete task.sessionId
     await this.save()
     return { ...task }
   }

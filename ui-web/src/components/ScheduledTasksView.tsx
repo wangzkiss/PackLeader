@@ -17,6 +17,7 @@ export interface ScheduledTaskItem {
   /** 与 model 配套的供应商 id（同名模型跨供应商时不歧义） */
   providerId?: string
   expiresAt?: number
+  sessionId?: string
   enabled: boolean
   lastRunAt?: number
   createdAt: number
@@ -389,12 +390,14 @@ export function ScheduledTasksView({
   providers,
   currentCwd,
   onBackToChat,
+  onOpenSession,
 }: {
   tasks: ScheduledTaskItem[]
   sessions: SessionItem[]
   providers: Provider[]
   currentCwd: string
   onBackToChat?: () => void
+  onOpenSession?: (sessionId: string) => void
 }) {
   const [editor, setEditor] = useState<EditorState | null>(null)
   const [runningId, setRunningId] = useState<string | null>(null)
@@ -592,11 +595,21 @@ export function ScheduledTasksView({
                     </div>
                   </div>
                   <div className="sch-card-acts">
+                    {t.sessionId && onOpenSession && (
+                      <button
+                        type="button"
+                        className="sch-btn"
+                        title="打开该定时任务对应的持久对话"
+                        onClick={() => onOpenSession(t.sessionId!)}
+                      >
+                        查看对话
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="sch-btn"
                       disabled={runningId === t.id}
-                      title="立即创建会话并运行一次该任务"
+                      title="立即在专属对话中运行一次该任务"
                       onClick={() => {
                         setRunningId(t.id)
                         void sendCmd({ cmd: 'schedule-run', id: t.id })

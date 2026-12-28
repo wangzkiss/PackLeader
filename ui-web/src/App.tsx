@@ -1316,6 +1316,7 @@ export default function App() {
               providers={state.providers}
               currentCwd={state.cwd}
               onBackToChat={() => setSchedulesOpen(false)}
+              onOpenSession={pickSession}
             />
           ) : (
             <>

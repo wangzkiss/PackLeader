@@ -583,22 +583,47 @@ async function main(): Promise<void> {
         }
       }
       const schCwd = task.cwd && existsSync(task.cwd) ? task.cwd : opts.root
-      const schSess = await Session.create(opts.dataDir, {
-        ...meta(),
-        cwd: schCwd,
-        mode: schMode,
-        ...(wantModel ? { model: wantModel } : {}),
-        ...(schProvider ? { baseURL: schProvider.baseURL } : {}),
-      })
+      // 同一个定时任务复用同一条对话：优先复用当前已打开的内存会话或按 task.sessionId 加载历史会话；
+      // 若原会话已被用户删除则自动重建并回写新 sessionId
+      let schSess: Session | null = null
+      const boundId = (task.sessionId ?? '').trim()
+      if (boundId) {
+        if (session && session.id === boundId) {
+          schSess = session
+        } else {
+          try {
+            schSess = await Session.open(opts.dataDir, boundId)
+          } catch {
+            schSess = null
+          }
+        }
+      }
+      if (schSess && activeRuns.has(schSess.id)) {
+        send({ type: 'notice', text: `[定时任务跳过] ${task.name} 上一次执行尚未结束，跳过本次触发` })
+        return
+      }
+      if (!schSess) {
+        schSess = await Session.create(opts.dataDir, {
+          ...meta(),
+          cwd: schCwd,
+          mode: schMode,
+          ...(wantModel ? { model: wantModel } : {}),
+          ...(schProvider ? { baseURL: schProvider.baseURL } : {}),
+        })
+        await taskScheduler.setSessionId(task.id, schSess.id).catch(() => {})
+        send({ type: 'schedules', items: taskScheduler.list() })
+      }
       // 关键：Session.setMeta 只写盘，必须把返回值赋回 schSess.meta。
       // 否则内存里的会话 meta 没有 model/providerId，sessionLlmConfig 只能回落全局 active（会跑错模型）
       schSess.meta = await Session.setMeta(opts.dataDir, schSess.id, {
         title: `[定时] ${task.name}`,
+        cwd: schCwd,
         ...(task.group ? { group: task.group } : {}),
         ...(wantModel ? { model: wantModel } : {}),
         ...(schProvider ? { providerId: schProvider.id } : {}),
       }).catch(() => ({
-        ...schSess.meta,
+        ...schSess!.meta,
+        cwd: schCwd,
         ...(wantModel ? { model: wantModel } : {}),
         ...(schProvider ? { providerId: schProvider.id } : {}),
       }))

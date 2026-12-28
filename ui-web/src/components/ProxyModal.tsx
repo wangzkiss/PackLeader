@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { onHostLine, sendCmd } from '../bridge'
 
 export interface ProxySubscriptionInfo {
@@ -28,6 +28,8 @@ export interface ProxyStatusView {
   controllerUrl: string
   proxyUrl: string
   tunMode: boolean
+  chainEnabled: boolean
+  chainLandingGroup: string
   proxyPackLeader: boolean
   systemProxy: boolean
   noProxy: string
@@ -71,7 +73,7 @@ function fmtBytes(b: number): string {
 }
 
 function fmtExpire(sec: number): string {
-  if (!sec) return '长期/未知'
+  if (!sec) return '长期'
   const d = new Date(sec * 1000)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
@@ -83,6 +85,15 @@ function delayLevel(ms?: number): 'good' | 'mid' | 'bad' | 'none' {
   if (ms < 400) return 'mid'
   return 'bad'
 }
+
+function groupBadgeChar(name: string): string {
+  if (name.includes('链式')) return '链'
+  if (name.includes('前置')) return '前'
+  const clean = name.replace(/[^\p{L}\p{N}]/gu, '')
+  return (clean.slice(0, 2) || name.slice(0, 1)).toUpperCase()
+}
+
+const LANDING_GROUP_PRESETS = ['US', 'JP', 'SG', 'TW', 'HK']
 
 export function ProxyModal({
   initialStatus,
@@ -96,6 +107,7 @@ export function ProxyModal({
   const [groups, setGroups] = useState<ProxyGroupView[]>([])
   const [selectedGroup, setSelectedGroup] = useState('')
   const [testingGroup, setTestingGroup] = useState('')
+  const [sortByDelay, setSortByDelay] = useState(false)
   const [conns, setConns] = useState<ProxyConnView[]>([])
   const [connFilter, setConnFilter] = useState('')
   const [connTotals, setConnTotals] = useState({ up: 0, down: 0 })
@@ -171,6 +183,19 @@ export function ProxyModal({
   }, [onClose])
 
   const activeGroupObj = groups.find((g) => g.name === selectedGroup) ?? groups[0]
+  const displayedNodes = useMemo(() => {
+    if (!activeGroupObj) return []
+    const list = [...activeGroupObj.all]
+    if (sortByDelay) {
+      list.sort((a, b) => {
+        const da = a.delay && a.delay > 0 ? a.delay : 99999
+        const db = b.delay && b.delay > 0 ? b.delay : 99999
+        return da - db
+      })
+    }
+    return list
+  }, [activeGroupObj, sortByDelay])
+
   const filteredConns = connFilter.trim()
     ? conns.filter(
         (c) =>
@@ -185,12 +210,16 @@ export function ProxyModal({
         <div className="px-head">
           <div className="px-head-left">
             <span className={`px-dot${status?.running ? ' on' : ''}`} />
-            <span className="px-title">网络代理（Clash / Mihomo）</span>
+            <span className="px-title">网络代理</span>
+            <span className="px-subtitle">Mihomo</span>
             {status?.running && (
               <span className="px-pill ok mono">127.0.0.1:{status.mixedPort}</span>
             )}
             {status?.running && status?.tunMode && (
-              <span className="px-pill ok">TUN 虚拟网卡</span>
+              <span className="px-pill blue">TUN</span>
+            )}
+            {status?.running && status?.chainEnabled && (
+              <span className="px-pill violet">链式 · {status.chainLandingGroup}</span>
             )}
           </div>
           <button type="button" className="px-close" onClick={onClose} aria-label="关闭">
@@ -198,51 +227,53 @@ export function ProxyModal({
           </button>
         </div>
 
-        <div className="px-tabs" role="tablist">
-          {(
-            [
-              ['overview', '概览'],
-              ['nodes', `节点${groups.length ? ` (${groups.length})` : ''}`],
-              ['profiles', `订阅与规则${status?.profiles.length ? ` (${status.profiles.length})` : ''}`],
-              ['conns', '连接与日志'],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              className={`px-tab${tab === id ? ' active' : ''}`}
-              onClick={() => setTab(id)}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="px-tabs-wrap">
+          <div className="px-tabs" role="tablist">
+            {(
+              [
+                ['overview', '概览'],
+                ['nodes', `策略与节点${groups.length ? ` · ${groups.length}` : ''}`],
+                ['profiles', `订阅与规则${status?.profiles.length ? ` · ${status.profiles.length}` : ''}`],
+                ['conns', '连接与日志'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={tab === id}
+                className={`px-tab${tab === id ? ' active' : ''}`}
+                onClick={() => setTab(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="px-body">
           {tab === 'overview' && (
             <div className="px-section-stack">
-              <div className="px-hero">
-                <div className="px-hero-info">
-                  <div className="px-hero-state">
-                    {status?.running ? '代理运行中' : '代理未启动'}
-                    {status?.traffic && (
-                      <span className="px-speed mono">
-                        ↑ {fmtBytes(status.traffic.up)}/s · ↓ {fmtBytes(status.traffic.down)}/s
-                      </span>
-                    )}
+              <div className={`px-hero${status?.running ? ' running' : ''}`}>
+                <div className="px-hero-top">
+                  <div className="px-hero-info">
+                    <div className="px-hero-state">
+                      <span>{status?.running ? '代理运行中' : '代理已停止'}</span>
+                      {status?.traffic && (
+                        <span className="px-speed mono">
+                          ↑ {fmtBytes(status.traffic.up)}/s · ↓ {fmtBytes(status.traffic.down)}/s
+                        </span>
+                      )}
+                    </div>
+                    <div className="px-hero-sub mono">
+                      {status?.running
+                        ? `${status.proxyUrl}${status.chainEnabled ? ` · 🚀 前置中转 → 🔗 链式落地 (${status.chainLandingGroup})` : ''}`
+                        : '由 PackLeader 内置托管 Mihomo 内核，停止或退出自动还原网络'}
+                    </div>
                   </div>
-                  <div className="px-hero-sub mono">
-                    {status?.running
-                      ? `代理入口：${status.proxyUrl} · 模式：${status.mode.toUpperCase()}`
-                      : '内置 Mihomo 内核：由 PackLeader 独立托管，退出自动清理并还原代理'}
-                  </div>
-                </div>
-                <div className="px-hero-acts">
                   <button
                     type="button"
-                    className={`px-btn${status?.running ? ' danger' : ' primary'}`}
+                    className={`px-hero-btn${status?.running ? ' stop' : ' start'}`}
                     disabled={busy}
                     onClick={() => {
                       setBusy(true)
@@ -252,13 +283,9 @@ export function ProxyModal({
                     {busy ? '处理中…' : status?.running ? '停止代理' : '启动代理'}
                   </button>
                 </div>
-              </div>
 
-              {status?.lastError && <div className="px-err">{status.lastError}</div>}
-
-              <div className="px-card">
-                <div className="px-row">
-                  <span className="px-lbl">路由模式</span>
+                <div className="px-mode-bar">
+                  <span className="px-mode-lbl">路由模式</span>
                   <div className="px-seg">
                     {(
                       [
@@ -278,103 +305,182 @@ export function ProxyModal({
                     ))}
                   </div>
                 </div>
+              </div>
 
-                <div className="px-row">
-                  <div>
-                    <div className="px-lbl">虚拟网卡（TUN 模式）</div>
-                    <div className="px-hint">
-                      创建 Wintun 虚拟网卡接管全局 TCP/UDP/gRPC 流量（Antigravity CLI 推荐开启；首次开启会弹一次管理员授权，内网网段自动排除直连）。
+              {status?.lastError && <div className="px-err">{status.lastError}</div>}
+
+              {/* 2×2 核心能力卡片（参考 FlClash 胶囊卡片风格） */}
+              <div className="px-feature-grid">
+                <div className={`px-feat-card${status?.tunMode ? ' on' : ''}`}>
+                  <div className="px-feat-head">
+                    <div className="px-feat-ico blue" aria-hidden>
+                      <svg width="17" height="17" viewBox="0 0 16 16" fill="none">
+                        <path
+                          d="M8 1.6 13.4 3.8v4.1c0 3.2-2.2 5.4-5.4 6.5C4.8 13.3 2.6 11.1 2.6 7.9V3.8L8 1.6Z"
+                          stroke="currentColor"
+                          strokeWidth="1.4"
+                          strokeLinejoin="round"
+                        />
+                        <circle cx="8" cy="7.5" r="1.4" fill="currentColor" />
+                      </svg>
                     </div>
+                    <div className="px-feat-titles">
+                      <div className="px-feat-name">虚拟网卡（TUN）</div>
+                      <div className="px-feat-state">{status?.tunMode ? '已开启 · Antigravity 推荐' : '已关闭'}</div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(status?.tunMode)}
+                      className={`sch-switch${status?.tunMode ? ' on' : ''}`}
+                      onClick={() => void sendCmd({ cmd: 'proxy-settings', tunMode: !status?.tunMode })}
+                    >
+                      <span className="sch-switch-thumb" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={Boolean(status?.tunMode)}
-                    className={`sch-switch${status?.tunMode ? ' on' : ''}`}
-                    onClick={() => void sendCmd({ cmd: 'proxy-settings', tunMode: !status?.tunMode })}
-                  >
-                    <span className="sch-switch-thumb" />
-                  </button>
+                  <div className="px-feat-desc">
+                    Wintun 接管全局 TCP/UDP/gRPC（首次需管理员授权，内网自动直连）。
+                  </div>
                 </div>
 
-                <div className="px-row">
-                  <div>
-                    <div className="px-lbl">代理 PackLeader 与 CLI（推荐）</div>
-                    <div className="px-hint">
-                      通过环境变量接管海外大模型 / Antigravity / Codex 流量，内网地址走 NO_PROXY 自动直连，零断网风险。
+                <div className={`px-feat-card${status?.chainEnabled ? ' on' : ''}`}>
+                  <div className="px-feat-head">
+                    <div className="px-feat-ico violet" aria-hidden>
+                      <svg width="17" height="17" viewBox="0 0 16 16" fill="none">
+                        <path
+                          d="M6.4 9.6 9.6 6.4M5.4 11.8 4.2 13a2.2 2.2 0 1 1-3.1-3.1l1.2-1.2M10.6 4.2 11.8 3a2.2 2.2 0 1 1 3.1 3.1l-1.2 1.2"
+                          stroke="currentColor"
+                          strokeWidth="1.45"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </div>
+                    <div className="px-feat-titles">
+                      <div className="px-feat-name">链式代理</div>
+                      <div className="px-feat-state">
+                        {status?.chainEnabled ? `🚀 前置中转 → 🔗 ${status.chainLandingGroup} 落地` : '已关闭'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(status?.chainEnabled)}
+                      className={`sch-switch${status?.chainEnabled ? ' on' : ''}`}
+                      onClick={() => void sendCmd({ cmd: 'proxy-settings', chainEnabled: !status?.chainEnabled })}
+                    >
+                      <span className="sch-switch-thumb" />
+                    </button>
+                  </div>
+                  <div className="px-feat-foot">
+                    <span className="px-hint">落地来源组：</span>
+                    <div className="px-mini-pills">
+                      {LANDING_GROUP_PRESETS.map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          className={`px-mini-pill${(status?.chainLandingGroup || 'US').toUpperCase() === g ? ' active' : ''}`}
+                          onClick={() => void sendCmd({ cmd: 'proxy-settings', chainLandingGroup: g })}
+                        >
+                          {g}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={status?.proxyPackLeader !== false}
-                    className={`sch-switch${status?.proxyPackLeader !== false ? ' on' : ''}`}
-                    onClick={() =>
-                      void sendCmd({ cmd: 'proxy-settings', proxyPackLeader: !(status?.proxyPackLeader !== false) })
-                    }
-                  >
-                    <span className="sch-switch-thumb" />
-                  </button>
                 </div>
 
-                <div className="px-row">
-                  <div>
-                    <div className="px-lbl">Windows 系统代理（可选）</div>
-                    <div className="px-hint">开启后浏览器等系统应用也走此代理；停止代理或退出软件时自动还原原设置。</div>
+                <div className={`px-feat-card${status?.proxyPackLeader !== false ? ' on' : ''}`}>
+                  <div className="px-feat-head">
+                    <div className="px-feat-ico green" aria-hidden>
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                        <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.35" />
+                        <ellipse cx="8" cy="8" rx="2.6" ry="5.5" stroke="currentColor" strokeWidth="1.2" />
+                        <path d="M2.8 8h10.4" stroke="currentColor" strokeWidth="1.2" />
+                      </svg>
+                    </div>
+                    <div className="px-feat-titles">
+                      <div className="px-feat-name">代理 PackLeader & CLI</div>
+                      <div className="px-feat-state">{status?.proxyPackLeader !== false ? '已开启 · 内网直连' : '已关闭'}</div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={status?.proxyPackLeader !== false}
+                      className={`sch-switch${status?.proxyPackLeader !== false ? ' on' : ''}`}
+                      onClick={() =>
+                        void sendCmd({ cmd: 'proxy-settings', proxyPackLeader: !(status?.proxyPackLeader !== false) })
+                      }
+                    >
+                      <span className="sch-switch-thumb" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={Boolean(status?.systemProxy)}
-                    className={`sch-switch${status?.systemProxy ? ' on' : ''}`}
-                    onClick={() => void sendCmd({ cmd: 'proxy-settings', systemProxy: !status?.systemProxy })}
-                  >
-                    <span className="sch-switch-thumb" />
-                  </button>
+                  <div className="px-feat-desc">注入环境变量给大模型与 CLI，自动跳过内网白名单，零断网风险。</div>
+                </div>
+
+                <div className={`px-feat-card${status?.systemProxy ? ' on' : ''}`}>
+                  <div className="px-feat-head">
+                    <div className="px-feat-ico amber" aria-hidden>
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                        <rect x="2" y="2.8" width="12" height="8.4" rx="1.6" stroke="currentColor" strokeWidth="1.35" />
+                        <path d="M5.5 13.5h5M8 11.2v2.3" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+                      </svg>
+                    </div>
+                    <div className="px-feat-titles">
+                      <div className="px-feat-name">Windows 系统代理</div>
+                      <div className="px-feat-state">{status?.systemProxy ? '已开启 · 退出自动还原' : '已关闭'}</div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(status?.systemProxy)}
+                      className={`sch-switch${status?.systemProxy ? ' on' : ''}`}
+                      onClick={() => void sendCmd({ cmd: 'proxy-settings', systemProxy: !status?.systemProxy })}
+                    >
+                      <span className="sch-switch-thumb" />
+                    </button>
+                  </div>
+                  <div className="px-feat-desc">让浏览器等系统应用也走代理；停止或关闭软件时自动恢复原配置。</div>
                 </div>
               </div>
 
-              <div className="px-card">
-                <div className="px-col">
-                  <div className="px-row">
-                    <span className="px-hint">
-                      内置内核状态：
-                      {status?.coreInstalled ? (
-                        <span className="px-ok mono">已就绪 ({status.corePath})</span>
-                      ) : (
-                        '未下载（启动时自动下载或手动指定路径）'
-                      )}
-                    </span>
-                    {!status?.coreInstalled && (
-                      <button
-                        type="button"
-                        className="px-btn primary"
-                        disabled={coreInstalling}
-                        onClick={() => {
-                          setCoreInstalling(true)
-                          void sendCmd({ cmd: 'proxy-install-core' })
-                        }}
-                      >
-                        {coreInstalling ? '下载中…' : '一键下载 Mihomo 内核'}
-                      </button>
+              <div className="px-card compact">
+                <div className="px-row">
+                  <span className="px-hint">
+                    内核：
+                    {status?.coreInstalled ? (
+                      <span className="px-ok mono">已就绪 ({status.corePath})</span>
+                    ) : (
+                      '未下载（点启动自动从更新源或 GitHub 官方拉取）'
                     )}
-                  </div>
-                  <div className="px-inline-form">
-                    <input
-                      type="text"
-                      className="px-input mono"
-                      placeholder="可选：手动指定本机 mihomo.exe 完整路径…"
-                      value={corePathDraft}
-                      onChange={(e) => setCorePathDraft(e.target.value)}
-                    />
+                  </span>
+                  {!status?.coreInstalled && (
                     <button
                       type="button"
-                      className="px-btn"
-                      onClick={() => void sendCmd({ cmd: 'proxy-settings', corePath: corePathDraft.trim() })}
+                      className="px-btn primary"
+                      disabled={coreInstalling}
+                      onClick={() => {
+                        setCoreInstalling(true)
+                        void sendCmd({ cmd: 'proxy-install-core' })
+                      }}
                     >
-                      保存路径
+                      {coreInstalling ? '下载中…' : '一键下载内核'}
                     </button>
-                  </div>
+                  )}
+                </div>
+                <div className="px-inline-form">
+                  <input
+                    type="text"
+                    className="px-input mono"
+                    placeholder="可选：手动指定本机 mihomo.exe 完整路径…"
+                    value={corePathDraft}
+                    onChange={(e) => setCorePathDraft(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="px-btn"
+                    onClick={() => void sendCmd({ cmd: 'proxy-settings', corePath: corePathDraft.trim() })}
+                  >
+                    保存路径
+                  </button>
                 </div>
               </div>
             </div>
@@ -388,75 +494,100 @@ export function ProxyModal({
                 <div className="px-empty">正在加载策略组与节点…</div>
               ) : (
                 <>
-                  <div className="px-group-bar">
-                    <div className="px-group-pills">
-                      {groups.map((g) => (
+                  <div className="px-grp-strip">
+                    {groups.map((g) => {
+                      const active = activeGroupObj?.name === g.name
+                      const isChain = g.name.includes('链式') || g.name.includes('前置')
+                      return (
                         <button
                           key={g.name}
                           type="button"
-                          className={`px-group-pill${activeGroupObj?.name === g.name ? ' active' : ''}`}
+                          className={`px-grp-card${active ? ' active' : ''}${isChain ? ' chain' : ''}`}
                           onClick={() => setSelectedGroup(g.name)}
                         >
-                          <span>{g.name}</span>
-                          <span className="px-group-now">{g.now}</span>
+                          <span className="px-grp-badge">{groupBadgeChar(g.name)}</span>
+                          <div className="px-grp-info">
+                            <div className="px-grp-name" title={g.name}>
+                              {g.name}
+                            </div>
+                            <div className="px-grp-now" title={g.now}>
+                              {g.now || '未选择'}
+                            </div>
+                          </div>
+                          <span className="px-grp-type">{g.type}</span>
                         </button>
-                      ))}
-                    </div>
-                    <div className="px-hero-acts">
-                      <button
-                        type="button"
-                        className="px-btn primary"
-                        disabled={!activeGroupObj || Boolean(testingGroup)}
-                        onClick={() => {
-                          if (!activeGroupObj) return
-                          setTestingGroup(activeGroupObj.name)
-                          void sendCmd({ cmd: 'proxy-delay', group: activeGroupObj.name })
-                        }}
-                      >
-                        {testingGroup ? '测速中…' : '一键测速'}
-                      </button>
-                      <button
-                        type="button"
-                        className="px-btn"
-                        onClick={() => void sendCmd({ cmd: 'proxy-groups' })}
-                      >
-                        刷新
-                      </button>
-                    </div>
+                      )
+                    })}
                   </div>
 
                   {activeGroupObj && (
-                    <div className="px-node-grid">
-                      {activeGroupObj.all.map((n) => {
-                        const isSelected = activeGroupObj.now === n.name
-                        const lvl = delayLevel(n.delay)
-                        return (
+                    <>
+                      <div className="px-nodes-toolbar">
+                        <div className="px-nodes-title">
+                          <span>{activeGroupObj.name}</span>
+                          <span className="px-hint">共 {activeGroupObj.all.length} 个节点</span>
+                        </div>
+                        <div className="px-hero-acts">
                           <button
-                            key={n.name}
                             type="button"
-                            className={`px-node-card${isSelected ? ' active' : ''}`}
-                            onClick={() =>
-                              void sendCmd({ cmd: 'proxy-select', group: activeGroupObj.name, node: n.name })
-                            }
+                            className={`px-btn${sortByDelay ? ' active-soft' : ''}`}
+                            onClick={() => setSortByDelay((v) => !v)}
                           >
-                            <div className="px-node-top">
-                              <span className="px-node-name" title={n.name}>
-                                {n.name}
-                              </span>
-                              {n.delay !== undefined && (
-                                <span className={`px-delay ${lvl} mono`}>
-                                  {n.delay > 0 ? `${n.delay}ms` : '超时'}
-                                </span>
-                              )}
-                            </div>
-                            <div className="px-node-meta">
-                              <span>{n.type || 'Node'}</span>
-                              {isSelected && <span className="px-node-cur">当前使用</span>}
-                            </div>
+                            {sortByDelay ? '✓ 按延迟排序' : '按延迟排序'}
                           </button>
-                        )
-                      })}
-                    </div>
+                          <button
+                            type="button"
+                            className="px-btn primary"
+                            disabled={Boolean(testingGroup)}
+                            onClick={() => {
+                              setTestingGroup(activeGroupObj.name)
+                              void sendCmd({ cmd: 'proxy-delay', group: activeGroupObj.name })
+                            }}
+                          >
+                            {testingGroup ? '测速中…' : '一键测速'}
+                          </button>
+                          <button
+                            type="button"
+                            className="px-btn"
+                            onClick={() => void sendCmd({ cmd: 'proxy-groups' })}
+                          >
+                            刷新
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="px-node-grid">
+                        {displayedNodes.map((n) => {
+                          const isSelected = activeGroupObj.now === n.name
+                          const lvl = delayLevel(n.delay)
+                          return (
+                            <button
+                              key={n.name}
+                              type="button"
+                              className={`px-node-card${isSelected ? ' active' : ''}`}
+                              onClick={() =>
+                                void sendCmd({ cmd: 'proxy-select', group: activeGroupObj.name, node: n.name })
+                              }
+                            >
+                              <div className="px-node-top">
+                                <span className="px-node-name" title={n.name}>
+                                  {n.name}
+                                </span>
+                                {n.delay !== undefined && (
+                                  <span className={`px-delay ${lvl} mono`}>
+                                    {n.delay > 0 ? `${n.delay}ms` : '超时'}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="px-node-meta">
+                                <span>{n.type || 'Node'}</span>
+                                {isSelected && <span className="px-node-cur">● 当前</span>}
+                              </div>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </>
                   )}
                 </>
               )}
@@ -597,12 +728,12 @@ export function ProxyModal({
                 <div className="px-lbl">自定义前置分流规则（每行一条，优先于订阅原有规则）</div>
                 <textarea
                   className="px-ta mono"
-                  rows={3}
-                  placeholder="DOMAIN-SUFFIX,everhomes.com,DIRECT&#10;DOMAIN-SUFFIX,openai.com,PROXY"
+                  rows={4}
+                  placeholder="PROCESS-NAME,ToDesk.exe,DIRECT&#10;DOMAIN-SUFFIX,everhomes.com,DIRECT"
                   value={rulesDraft}
                   onChange={(e) => setRulesDraft(e.target.value)}
                 />
-                <div className="px-lbl" style={{ marginTop: 8 }}>
+                <div className="px-lbl" style={{ marginTop: 4 }}>
                   内网直连白名单（NO_PROXY，逗号分隔）
                 </div>
                 <input
@@ -611,7 +742,7 @@ export function ProxyModal({
                   value={noProxyDraft}
                   onChange={(e) => setNoProxyDraft(e.target.value)}
                 />
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
                   <button
                     type="button"
                     className="px-btn primary"
@@ -669,11 +800,9 @@ export function ProxyModal({
                         {c.host}
                       </div>
                       <div className="px-conn-meta mono">
-                        <span>{c.rule || '-'}</span>
-                        <span>·</span>
+                        <span className="px-conn-rule">{c.rule || '-'}</span>
                         <span>{c.chains.join(' → ')}</span>
-                        <span>·</span>
-                        <span>
+                        <span className="px-conn-bytes">
                           ↑{fmtBytes(c.upload)} ↓{fmtBytes(c.download)}
                         </span>
                       </div>
@@ -683,7 +812,7 @@ export function ProxyModal({
               )}
 
               {status?.logs && status.logs.length > 0 && (
-                <div className="px-card">
+                <div className="px-card compact">
                   <div className="px-lbl">内核最近日志</div>
                   <pre className="px-logs mono">{status.logs.slice(-25).join('\n')}</pre>
                 </div>

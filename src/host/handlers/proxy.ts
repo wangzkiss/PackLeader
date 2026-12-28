@@ -56,6 +56,8 @@ export async function handleProxyCommand(
           ...(typeof cmd.mixedPort === 'number' ? { mixedPort: cmd.mixedPort } : {}),
           ...(typeof cmd.corePath === 'string' ? { corePath: cmd.corePath } : {}),
           ...(typeof cmd.tunMode === 'boolean' ? { tunMode: cmd.tunMode } : {}),
+          ...(typeof cmd.chainEnabled === 'boolean' ? { chainEnabled: cmd.chainEnabled } : {}),
+          ...(typeof cmd.chainLandingGroup === 'string' ? { chainLandingGroup: cmd.chainLandingGroup } : {}),
           ...(typeof cmd.proxyPackLeader === 'boolean' ? { proxyPackLeader: cmd.proxyPackLeader } : {}),
           ...(typeof cmd.systemProxy === 'boolean' ? { systemProxy: cmd.systemProxy } : {}),
           ...(typeof cmd.noProxy === 'string' ? { noProxy: cmd.noProxy } : {}),

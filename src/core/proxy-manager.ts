@@ -52,6 +52,8 @@ export interface ProxyConfig {
   mixedPort: number
   corePath?: string
   tunMode: boolean
+  chainEnabled: boolean
+  chainLandingGroup: string
   proxyPackLeader: boolean
   systemProxy: boolean
   noProxy: string
@@ -93,6 +95,8 @@ export interface ProxyStatusPayload {
   controllerUrl: string
   proxyUrl: string
   tunMode: boolean
+  chainEnabled: boolean
+  chainLandingGroup: string
   proxyPackLeader: boolean
   systemProxy: boolean
   noProxy: string
@@ -114,6 +118,8 @@ const DEFAULT_CONFIG: ProxyConfig = {
   mode: 'rule',
   mixedPort: 17890,
   tunMode: false,
+  chainEnabled: false,
+  chainLandingGroup: 'US',
   proxyPackLeader: true,
   systemProxy: false,
   noProxy: DEFAULT_NO_PROXY,
@@ -211,10 +217,261 @@ const OVERRIDE_TOP_KEYS = new Set([
   'tun',
 ])
 
+export const CHAIN_DIALER_GROUP_NAME = '🚀 前置中转'
+export const CHAIN_LANDING_GROUP_NAME = '🔗 链式落地'
+const CHAIN_LANDING_PREFIX = '🔗 '
+const INFO_PROXY_RE = /Traffic:|Expire:|剩余流量|套餐到期|到期时间|重置|官网/i
+
+function unquoteYamlScalar(raw: string): string {
+  const s = raw.trim()
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return s.slice(1, -1)
+  }
+  return s
+}
+
+function yamlQuote(s: string): string {
+  return JSON.stringify(s)
+}
+
+/**
+ * 零依赖在原订阅 YAML 的 `proxies:` 与 `proxy-groups:` 中注入链式代理：
+ *   本机 → 🚀 前置中转（非落地地区组 + 候选节点） → 🔗 链式落地（克隆落地源组节点并附加 dialer-proxy） → 目标
+ * 同时把「🔗 链式落地」插入业务 select 分组（跳过纯地区组防环路）。
+ */
+function injectChainProxyIntoLines(out: string[], landingSourceGroupRaw: string): void {
+  const landingSourceGroup = landingSourceGroupRaw.trim() || 'US'
+  const proxiesIdx = out.findIndex((l) => /^proxies\s*:\s*(#.*)?$/i.test(l.trimEnd()))
+  const groupsIdx = out.findIndex((l) => /^proxy-groups\s*:\s*(#.*)?$/i.test(l.trimEnd()))
+  if (proxiesIdx < 0 || groupsIdx < 0) return
+
+  // 1. 扫描 proxies: 段范围与全部节点（同时兼容单行 {name: ...} 与多行块格式）
+  let proxiesEnd = proxiesIdx + 1
+  while (proxiesEnd < out.length && !/^[A-Za-z0-9_-]+\s*:/.test(out[proxiesEnd]!)) proxiesEnd++
+
+  interface ParsedProxy {
+    name: string
+    indent: string
+    isFlow: boolean
+    lines: string[]
+  }
+  const parsedProxies: ParsedProxy[] = []
+  let proxyIndent = '  '
+  for (let i = proxiesIdx + 1; i < proxiesEnd; i++) {
+    const line = out[i]!
+    const itemMatch = /^(\s*)-\s+(.*)$/.exec(line)
+    if (!itemMatch) continue
+    const indent = itemMatch[1]!
+    const rest = itemMatch[2]!.trim()
+    proxyIndent = indent
+    if (rest.startsWith('{')) {
+      const nm = /(?:\{|,)\s*name\s*:\s*("([^"\\]|\\.)*"|'[^']*'|[^,}]+)/.exec(rest)
+      const name = nm ? unquoteYamlScalar(nm[1]!) : ''
+      if (name && !name.startsWith(CHAIN_LANDING_PREFIX)) {
+        parsedProxies.push({ name, indent, isFlow: true, lines: [line] })
+      }
+      continue
+    }
+    // 多行块节点
+    const blockLines = [line]
+    let j = i + 1
+    while (j < proxiesEnd) {
+      const next = out[j]!
+      if (next.trim() && !next.startsWith(`${indent} `) && !next.startsWith(`${indent}\t`)) break
+      if (new RegExp(`^${indent}-\\s`).test(next)) break
+      blockLines.push(next)
+      j++
+    }
+    let name = ''
+    for (const bl of blockLines) {
+      const nm = /^\s*(?:-\s+)?name\s*:\s*(.+)$/.exec(bl)
+      if (nm) {
+        name = unquoteYamlScalar(nm[1]!)
+        break
+      }
+    }
+    if (name && !name.startsWith(CHAIN_LANDING_PREFIX)) {
+      parsedProxies.push({ name, indent, isFlow: false, lines: blockLines })
+    }
+    i = j - 1
+  }
+  if (!parsedProxies.length) return
+
+  // 2. 扫描 proxy-groups: 段范围与各策略组结构
+  let groupsEnd = groupsIdx + 1
+  while (groupsEnd < out.length && !/^[A-Za-z0-9_-]+\s*:/.test(out[groupsEnd]!)) groupsEnd++
+
+  interface ParsedGroup {
+    name: string
+    type: string
+    start: number
+    end: number
+    proxiesHeaderIdx: number
+    proxyItemIndent: string
+    members: string[]
+  }
+  const parsedGroups: ParsedGroup[] = []
+  let groupIndent = '  '
+  for (let i = groupsIdx + 1; i < groupsEnd; i++) {
+    const line = out[i]!
+    const gm = /^(\s*)-\s+name\s*:\s*(.+)$/.exec(line)
+    if (!gm) continue
+    const indent = gm[1]!
+    groupIndent = indent
+    const name = unquoteYamlScalar(gm[2]!)
+    let j = i + 1
+    while (j < groupsEnd) {
+      const next = out[j]!
+      if (new RegExp(`^${indent}-\\s`).test(next)) break
+      j++
+    }
+    let type = ''
+    let proxiesHeaderIdx = -1
+    let proxyItemIndent = `${indent}    `
+    const members: string[] = []
+    let inMembers = false
+    for (let k = i; k < j; k++) {
+      const gl = out[k]!
+      const tm = /^\s*type\s*:\s*(.+)$/.exec(gl)
+      if (tm) {
+        type = unquoteYamlScalar(tm[1]!).toLowerCase()
+        inMembers = false
+        continue
+      }
+      if (/^\s*proxies\s*:\s*(#.*)?$/.test(gl)) {
+        proxiesHeaderIdx = k
+        inMembers = true
+        continue
+      }
+      if (inMembers) {
+        const mm = /^(\s*)-\s+(.+)$/.exec(gl)
+        if (mm) {
+          proxyItemIndent = mm[1]!
+          members.push(unquoteYamlScalar(mm[2]!))
+        } else if (gl.trim() && !/^\s*#/.test(gl)) {
+          inMembers = false
+        }
+      }
+    }
+    parsedGroups.push({ name, type, start: i, end: j, proxiesHeaderIdx, proxyItemIndent, members })
+    i = j - 1
+  }
+
+  const proxyByName = new Map<string, ParsedProxy>()
+  for (const p of parsedProxies) proxyByName.set(p.name, p)
+
+  // 3. 确定落地源节点集合（优先从指定分组读取，找不到则按关键词匹配）
+  const srcGroup = parsedGroups.find((g) => g.name.toLowerCase() === landingSourceGroup.toLowerCase())
+  const sourceNodeNames: string[] = []
+  if (srcGroup && srcGroup.members.length) {
+    for (const m of srcGroup.members) {
+      if (proxyByName.has(m) && !sourceNodeNames.includes(m)) sourceNodeNames.push(m)
+    }
+  } else {
+    const kw = landingSourceGroup.toLowerCase()
+    for (const p of parsedProxies) {
+      if (INFO_PROXY_RE.test(p.name)) continue
+      const low = p.name.toLowerCase()
+      if (low.includes(kw) || (kw === 'us' && /united states|美国|🇺🇸/.test(low))) {
+        sourceNodeNames.push(p.name)
+      }
+    }
+  }
+  if (!sourceNodeNames.length) return
+
+  // 4. 克隆落地节点并附加 dialer-proxy: "🚀 前置中转"
+  const clonedLines: string[] = []
+  const landingNames: string[] = []
+  const sourceNodeSet = new Set(sourceNodeNames)
+  for (const srcName of sourceNodeNames) {
+    const p = proxyByName.get(srcName)
+    if (!p) continue
+    const newName = `${CHAIN_LANDING_PREFIX}${srcName}`
+    landingNames.push(newName)
+    if (p.isFlow) {
+      const raw = p.lines[0]!
+      const replacedName = raw.replace(
+        /(\{|,)(\s*name\s*:\s*)("([^"\\]|\\.)*"|'[^']*'|[^,}]+)/,
+        `$1$2${yamlQuote(newName)}`,
+      )
+      const closeIdx = replacedName.lastIndexOf('}')
+      if (closeIdx > 0) {
+        const cleaned = replacedName
+          .slice(0, closeIdx)
+          .replace(/,\s*dialer-proxy\s*:\s*("([^"\\]|\\.)*"|'[^']*'|[^,}]+)/g, '')
+        clonedLines.push(`${cleaned}, dialer-proxy: ${yamlQuote(CHAIN_DIALER_GROUP_NAME)}}`)
+      }
+    } else {
+      const clonedBlock = p.lines
+        .filter((l) => !/^\s*dialer-proxy\s*:/.test(l))
+        .map((l) => l.replace(/^(\s*(?:-\s+)?name\s*:\s*).+$/, `$1${yamlQuote(newName)}`))
+      const fieldIndent = `${p.indent}  `
+      clonedBlock.push(`${fieldIndent}dialer-proxy: ${yamlQuote(CHAIN_DIALER_GROUP_NAME)}`)
+      clonedLines.push(...clonedBlock)
+    }
+  }
+  if (!landingNames.length) return
+
+  // 5. 构造前置中转候选（非落地地区组 + 过滤掉落地源与信息假节点的单节点）
+  const regionNames = new Set(['HK', 'JP', 'SG', 'TW', 'US', landingSourceGroup.toUpperCase()])
+  const availableRegionGroups = parsedGroups
+    .filter((g) => g.name.toLowerCase() !== landingSourceGroup.toLowerCase() && regionNames.has(g.name.toUpperCase()))
+    .map((g) => g.name)
+  const dialerSingleNodes = parsedProxies
+    .filter((p) => !sourceNodeSet.has(p.name) && !INFO_PROXY_RE.test(p.name))
+    .map((p) => p.name)
+  const dialerCandidates = [...new Set([...availableRegionGroups, ...dialerSingleNodes])]
+  if (!dialerCandidates.length) return
+
+  // 6. 反向从后往前修改 out 数组（保证前面行号不漂移）
+  // 6a. 在业务 select 分组（跳过纯地区组防环路）的 proxies 列表第 1 位插入「🔗 链式落地」
+  const businessInserts: Array<{ at: number; line: string }> = []
+  for (const g of parsedGroups) {
+    if (g.type !== 'select' || g.proxiesHeaderIdx < 0) continue
+    if (regionNames.has(g.name.toUpperCase())) continue
+    if (g.name === CHAIN_DIALER_GROUP_NAME || g.name === CHAIN_LANDING_GROUP_NAME) continue
+    if (g.members.includes(CHAIN_LANDING_GROUP_NAME)) continue
+    // 保留第 0 项作为默认选中，插在索引 1（第 1 条成员之后）
+    const insertLineIdx = g.members.length > 0 ? g.proxiesHeaderIdx + 2 : g.proxiesHeaderIdx + 1
+    businessInserts.push({ at: insertLineIdx, line: `${g.proxyItemIndent}- ${yamlQuote(CHAIN_LANDING_GROUP_NAME)}` })
+  }
+  businessInserts.sort((a, b) => b.at - a.at)
+  for (const ins of businessInserts) {
+    out.splice(ins.at, 0, ins.line)
+  }
+
+  // 6b. 在 proxy-groups: 顶部插入「🔗 链式落地」与「🚀 前置中转」两个策略组
+  const newGroupsIdx = out.findIndex((l) => /^proxy-groups\s*:\s*(#.*)?$/i.test(l.trimEnd()))
+  const fIndent = `${groupIndent}  `
+  const mIndent = `${groupIndent}    `
+  const chainGroupsLines = [
+    `${groupIndent}- name: ${yamlQuote(CHAIN_LANDING_GROUP_NAME)}`,
+    `${fIndent}type: select`,
+    `${fIndent}proxies:`,
+    ...landingNames.map((n) => `${mIndent}- ${yamlQuote(n)}`),
+    `${groupIndent}- name: ${yamlQuote(CHAIN_DIALER_GROUP_NAME)}`,
+    `${fIndent}type: select`,
+    `${fIndent}proxies:`,
+    ...dialerCandidates.map((n) => `${mIndent}- ${yamlQuote(n)}`),
+  ]
+  if (newGroupsIdx >= 0) {
+    out.splice(newGroupsIdx + 1, 0, ...chainGroupsLines)
+  }
+
+  // 6c. 在 proxies: 段末尾追加克隆后的落地节点（再次定位 proxiesEnd，确保不越界）
+  const newProxiesIdx = out.findIndex((l) => /^proxies\s*:\s*(#.*)?$/i.test(l.trimEnd()))
+  if (newProxiesIdx >= 0) {
+    let insertAt = newProxiesIdx + 1
+    while (insertAt < out.length && !/^[A-Za-z0-9_-]+\s*:/.test(out[insertAt]!)) insertAt++
+    out.splice(insertAt, 0, ...clonedLines)
+  }
+}
+
 /**
  * 零依赖安全合成 Mihomo runtime.yaml：
  *   - 剥离原订阅里可能劫持端口/LAN/控制器的顶层键；
  *   - 注入受控的 127.0.0.1 mixed-port / external-controller / 随机 secret / mode；
+ *   - 可选注入链式代理（🚀 前置中转 → 🔗 链式落地）；
  *   - 将用户自定义前置规则插入 `rules:` 顶部，完整保留原 YAML 复杂锚点与策略组。
  */
 export function buildRuntimeYaml(
@@ -225,6 +482,8 @@ export function buildRuntimeYaml(
     secret: string
     mode: ProxyMode
     tunMode?: boolean
+    chainEnabled?: boolean
+    chainLandingGroup?: string
     customRules?: string[]
   },
 ): string {
@@ -318,6 +577,10 @@ export function buildRuntimeYaml(
     }
   }
   header.push('')
+
+  if (opts.chainEnabled) {
+    injectChainProxyIntoLines(out, opts.chainLandingGroup || 'US')
+  }
 
   const rules = (opts.customRules ?? [])
     .map((r) => r.trim().replace(/^-\s*/, '').trim())
@@ -531,6 +794,8 @@ export class ProxyManager {
         mode: raw.mode === 'global' || raw.mode === 'direct' ? raw.mode : 'rule',
         mixedPort: typeof raw.mixedPort === 'number' && raw.mixedPort > 1024 && raw.mixedPort < 65535 ? raw.mixedPort : 17890,
         tunMode: raw.tunMode === true,
+        chainEnabled: raw.chainEnabled === true,
+        chainLandingGroup: typeof raw.chainLandingGroup === 'string' && raw.chainLandingGroup.trim() ? raw.chainLandingGroup.trim() : 'US',
         proxyPackLeader: raw.proxyPackLeader !== false,
         systemProxy: raw.systemProxy === true,
         noProxy: typeof raw.noProxy === 'string' && raw.noProxy.trim() ? raw.noProxy.trim() : DEFAULT_NO_PROXY,
@@ -760,6 +1025,8 @@ export class ProxyManager {
       secret,
       mode: this.cfg.mode,
       tunMode: this.cfg.tunMode,
+      chainEnabled: this.cfg.chainEnabled,
+      chainLandingGroup: this.cfg.chainLandingGroup,
       customRules: this.cfg.customRules,
     })
     await mkdir(this.proxyDataDir, { recursive: true })
@@ -907,6 +1174,8 @@ export class ProxyManager {
     mixedPort?: number
     corePath?: string
     tunMode?: boolean
+    chainEnabled?: boolean
+    chainLandingGroup?: string
     proxyPackLeader?: boolean
     systemProxy?: boolean
     noProxy?: string
@@ -931,6 +1200,17 @@ export class ProxyManager {
     if (typeof patch.tunMode === 'boolean' && this.cfg.tunMode !== patch.tunMode) {
       this.cfg.tunMode = patch.tunMode
       if (this.running) needRestart = true
+    }
+    if (typeof patch.chainEnabled === 'boolean' && this.cfg.chainEnabled !== patch.chainEnabled) {
+      this.cfg.chainEnabled = patch.chainEnabled
+      if (this.running) needRestart = true
+    }
+    if (typeof patch.chainLandingGroup === 'string' && patch.chainLandingGroup.trim()) {
+      const nextGrp = patch.chainLandingGroup.trim()
+      if (this.cfg.chainLandingGroup !== nextGrp) {
+        this.cfg.chainLandingGroup = nextGrp
+        if (this.running && this.cfg.chainEnabled) needRestart = true
+      }
     }
     if (typeof patch.proxyPackLeader === 'boolean') this.cfg.proxyPackLeader = patch.proxyPackLeader
     if (typeof patch.systemProxy === 'boolean') this.cfg.systemProxy = patch.systemProxy
@@ -1192,6 +1472,8 @@ export class ProxyManager {
       controllerUrl: this.activeControllerUrl,
       proxyUrl: this.currentProxyUrl(),
       tunMode: this.cfg.tunMode,
+      chainEnabled: this.cfg.chainEnabled,
+      chainLandingGroup: this.cfg.chainLandingGroup,
       proxyPackLeader: this.cfg.proxyPackLeader,
       systemProxy: this.cfg.systemProxy,
       noProxy: this.cfg.noProxy,

@@ -77,6 +77,48 @@ test('proxy-manager: buildRuntimeYaml 剥离危险顶层键、注入受控参数
   assert.match(builtTun, /^tun:\n  enable: true/m)
   assert.match(builtTun, /10\.0\.0\.0\/8/)
   assert.match(builtTun, /^dns:\n  enable: true\n  enhanced-mode: fake-ip/m)
+
+  // 链式代理注入：克隆 US 落地节点并挂 dialer-proxy: "🚀 前置中转"，生成顶部双策略组且不污染纯地区组
+  const chainRaw = [
+    'proxies:',
+    '  - {name: "Traffic: 26 GB", server: a.com, port: 443, type: trojan, password: x}',
+    '  - {name: 🇭🇰 Hong Kong | 06, server: hk.com, port: 443, type: trojan, password: x}',
+    '  - {name: 🇺🇸 United States | 03, server: us.com, port: 443, type: trojan, password: x}',
+    'proxy-groups:',
+    '  - name: Proxies',
+    '    type: select',
+    '    proxies:',
+    '      - HK',
+    '      - US',
+    '  - name: HK',
+    '    type: select',
+    '    proxies:',
+    '      - 🇭🇰 Hong Kong | 06',
+    '  - name: US',
+    '    type: select',
+    '    proxies:',
+    '      - 🇺🇸 United States | 03',
+    'rules:',
+    ' - MATCH,Proxies',
+  ].join('\n')
+  const builtChain = buildRuntimeYaml(chainRaw, {
+    mixedPort: 17890,
+    controllerAddr: '127.0.0.1:18890',
+    secret: 's',
+    mode: 'rule',
+    chainEnabled: true,
+    chainLandingGroup: 'US',
+  })
+  assert.match(builtChain, /name: "🔗 🇺🇸 United States \| 03".*dialer-proxy: "🚀 前置中转"/)
+  assert.match(builtChain, /- name: "🔗 链式落地"/)
+  assert.match(builtChain, /- name: "🚀 前置中转"/)
+  // 业务组 Proxies 应被注入 🔗 链式落地，但纯地区组 HK/US 不应注入（防环路）
+  const hkSection = builtChain.slice(builtChain.indexOf('- name: HK'), builtChain.indexOf('- name: US'))
+  assert.equal(hkSection.includes('🔗 链式落地'), false)
+  // 前置中转不应包含 Traffic 信息假节点
+  const dialerSection = builtChain.slice(builtChain.indexOf('- name: "🚀 前置中转"'), builtChain.indexOf('- name: Proxies'))
+  assert.equal(dialerSection.includes('Traffic: 26 GB'), false)
+  assert.ok(dialerSection.includes('- "HK"'))
 })
 
 test('proxy-manager: 外部控制器桥接、环境变量透传还原、测速切节点与 AI 工具门禁', async () => {

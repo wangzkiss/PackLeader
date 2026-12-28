@@ -12,11 +12,12 @@ import type { ApprovalRequest, Approver } from '../core/approval.ts'
 import type { Audit } from '../core/audit.ts'
 import type { PendingInsert, Renderer, TurnResult } from '../core/loop.ts'
 import { killProcessTree } from '../core/proc.ts'
-import type { ReasoningEffort } from '../core/settings.ts'
+import { loadSettings, type ReasoningEffort } from '../core/settings.ts'
 import { Session } from '../core/session.ts'
 import type { Attachment, Decision, Mode, ToolCall, ToolResult } from '../core/types.ts'
 import { APP_VERSION } from '../core/version.ts'
 import { summarizeCall } from '../host/protocol.ts'
+import { buildAcpMcpServers } from '../mcp-server.ts'
 
 export interface AgyAcpSpawnOptions {
   command: string
@@ -59,6 +60,8 @@ export interface AgyAcpTurnOptions {
   signal?: AbortSignal
   /** 仅用于展示和落盘的原始用户输入（与拼入记忆上下文后的 prompt 分离） */
   displayText?: string
+  /** 可选覆盖注入到 ACP 会话的 MCP 服务列表（默认自动挂载 PackLeader 内置插件与已启用的外部 MCP） */
+  mcpServers?: Array<Record<string, unknown>>
   /** 本轮上下文达到该 token 数后在会话空闲时自动执行 `agy conversations compact --yes <id>`（默认 120_000，设 0 关闭） */
   autoCompactThreshold?: number
 }
@@ -926,11 +929,22 @@ export async function runAgyAcpTurn(
       15_000,
     )
 
+    // 自动挂载 PackLeader 内置插件 MCP Server（已启用内置技能 + remember + schedule_*）与用户配置的外部 MCP
+    const mcpServers =
+      opts.mcpServers ??
+      (prefixArgs?.length
+        ? []
+        : buildAcpMcpServers({
+            dataDir,
+            cwd,
+            userMcpServers: (await loadSettings(dataDir).catch(() => ({} as { mcpServers?: undefined }))).mcpServers,
+          }))
+
     if (conversationId) {
       try {
         const res = await client.request<Record<string, unknown>>(
           'session/resume',
-          { sessionId: conversationId, cwd, mcpServers: [] },
+          { sessionId: conversationId, cwd, mcpServers },
           15_000,
         )
         const sid = typeof res?.sessionId === 'string' ? res.sessionId.trim() : conversationId
@@ -939,7 +953,7 @@ export async function runAgyAcpTurn(
         // 远端会话不存在或无法 resume 时自动回退为新建会话，避免直接报错卡死
         const res = await client.request<Record<string, unknown>>(
           'session/new',
-          { cwd, mcpServers: [] },
+          { cwd, mcpServers },
           15_000,
         )
         const sid = typeof res?.sessionId === 'string' ? res.sessionId.trim() : ''
@@ -953,7 +967,7 @@ export async function runAgyAcpTurn(
     } else {
       const res = await client.request<Record<string, unknown>>(
         'session/new',
-        { cwd, mcpServers: [] },
+        { cwd, mcpServers },
         15_000,
       )
       const sid = typeof res?.sessionId === 'string' ? res.sessionId.trim() : ''

@@ -21,6 +21,7 @@ import { Session } from '../core/session.ts'
 import type { ReasoningEffort } from '../core/settings.ts'
 import type { Attachment, Decision, Mode, ToolCall, ToolResult } from '../core/types.ts'
 import { APP_VERSION } from '../core/version.ts'
+import { buildCodexMcpConfigArgs } from '../mcp-server.ts'
 import { summarizeCall } from '../host/protocol.ts'
 
 const CODEX_ENV_KEY = 'PACKLEADER_CODEX_API_KEY'
@@ -95,6 +96,8 @@ export function buildCodexAppServerArgs(opts: {
   baseURL?: string
   apiKey?: string
   reasoning?: ReasoningEffort
+  dataDir?: string
+  cwd?: string
 }): { args: string[]; envPatch: Record<string, string> } {
   const args: string[] = ['app-server', '--stdio']
   const envPatch: Record<string, string> = {}
@@ -117,6 +120,10 @@ export function buildCodexAppServerArgs(opts: {
 
   if (opts.reasoning === 'low' || opts.reasoning === 'medium' || opts.reasoning === 'high') {
     args.push('-c', `model_reasoning_effort=${JSON.stringify(opts.reasoning)}`)
+  }
+
+  if (opts.dataDir && opts.cwd) {
+    args.push(...buildCodexMcpConfigArgs({ dataDir: opts.dataDir, cwd: opts.cwd }))
   }
 
   return { args, envPatch }
@@ -497,7 +504,12 @@ export async function runCodexAppServerTurn(
   const turn = session.nextTurn()
   const startedAt = Date.now()
   const visibleUserText = opts.displayText ?? userText
-  const built = buildCodexAppServerArgs({ baseURL, apiKey, reasoning })
+  const built = buildCodexAppServerArgs({
+    baseURL,
+    apiKey,
+    reasoning,
+    ...(prefixArgs?.length ? {} : { dataDir, cwd }),
+  })
   const approvalPolicy = codexApprovalPolicyOf(mode)
   const sandbox = codexAppServerSandboxOf(mode)
 

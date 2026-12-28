@@ -19,6 +19,7 @@ import type { ReasoningEffort } from '../core/settings.ts'
 import { Session } from '../core/session.ts'
 import type { Attachment, Mode, ToolCall, ToolResult } from '../core/types.ts'
 import { runCodexAppServerTurn } from './codex-app-server.ts'
+import { buildCodexMcpConfigArgs } from '../mcp-server.ts'
 
 export const CODEX_LOCAL_URL = 'codex://local'
 const CODEX_ENV_KEY = 'PACKLEADER_CODEX_API_KEY'
@@ -41,6 +42,7 @@ export interface CodexCommandSpec {
 
 export interface CodexArgsOptions {
   cwd: string
+  dataDir?: string
   model?: string
   baseURL?: string
   apiKey?: string
@@ -116,6 +118,10 @@ export function buildCodexArgs(opts: CodexArgsOptions): CodexArgsResult {
 
   if (opts.reasoning === 'low' || opts.reasoning === 'medium' || opts.reasoning === 'high') {
     configArgs.push('-c', `model_reasoning_effort=${JSON.stringify(opts.reasoning)}`)
+  }
+
+  if (opts.dataDir && opts.cwd) {
+    configArgs.push(...buildCodexMcpConfigArgs({ dataDir: opts.dataDir, cwd: opts.cwd }))
   }
 
   const imageArgs: string[] = []
@@ -563,6 +569,7 @@ export async function runCodexTurn(
   }> => {
     const built = buildCodexArgs({
       cwd,
+      ...(opts.commandOverride ? {} : { dataDir }),
       model,
       baseURL,
       apiKey,

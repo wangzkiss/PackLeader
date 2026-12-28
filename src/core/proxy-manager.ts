@@ -18,7 +18,7 @@ import { createWriteStream } from 'node:fs'
 import { mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
-import { Readable } from 'node:stream'
+import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import { killProcessTree } from './proc.ts'
@@ -84,6 +84,16 @@ export interface ProxyConnectionItem {
   upload: number
   download: number
   start: string
+}
+
+export interface ProxyCoreProgress {
+  phase: 'resolving' | 'downloading' | 'extracting' | 'done' | 'error'
+  percent?: number
+  received?: number
+  total?: number
+  speed?: number
+  source?: string
+  message: string
 }
 
 export interface ProxyStatusPayload {
@@ -840,19 +850,41 @@ export class ProxyManager {
     return ''
   }
 
-  async installCore(feedUrl?: string): Promise<{ ok: boolean; path?: string; message: string }> {
+  async installCore(
+    feedUrl?: string,
+    onProgress?: (p: ProxyCoreProgress) => void,
+  ): Promise<{ ok: boolean; path?: string; message: string }> {
     const existing = this.resolveCoreBinary()
     if (existing) return { ok: true, path: existing, message: `已就绪：${existing}` }
+    onProgress?.({ phase: 'resolving', message: '正在获取 Mihomo 内核下载地址…' })
     const candidates = await resolveMihomoDownloadCandidates(feedUrl)
     const dir = localProxyDir()
     await mkdir(dir, { recursive: true })
     const tmpZip = join(dir, `mihomo-dl-${Date.now()}.zip`)
     const targetExe = join(dir, 'mihomo.exe')
     let downloadedUrl = ''
+    let downloadedSource = ''
+    let downloadedBytes = 0
     let lastErr = ''
+    const labelOf = (u: string): string => {
+      try {
+        const host = new URL(u).host
+        return host.includes('github.com') ? 'GitHub 官方' : host
+      } catch {
+        return '下载源'
+      }
+    }
     try {
       for (const url of candidates) {
+        const source = labelOf(url)
         this.pushLog(`尝试下载 Mihomo 内核：${url}`)
+        onProgress?.({
+          phase: 'downloading',
+          percent: 0,
+          received: 0,
+          source,
+          message: `正在连接 ${source}…`,
+        })
         try {
           const resp = await fetch(url, {
             headers: { 'user-agent': 'PackLeader' },
@@ -862,8 +894,46 @@ export class ProxyManager {
             lastErr = `HTTP ${resp.status} (${url})`
             continue
           }
-          await pipeline(Readable.fromWeb(resp.body as never), createWriteStream(tmpZip))
+          const rawLen = Number(resp.headers.get('content-length') || 0)
+          const total = Number.isFinite(rawLen) && rawLen > 0 ? rawLen : 0
+          const startedAt = Date.now()
+          let received = 0
+          let lastEmit = 0
+          onProgress?.({
+            phase: 'downloading',
+            percent: total > 0 ? 0 : undefined,
+            received: 0,
+            total: total || undefined,
+            speed: 0,
+            source,
+            message: `正在下载 Mihomo 内核（${source}）`,
+          })
+          const progressStream = new Transform({
+            transform(chunk: Buffer, _enc, cb) {
+              received += chunk.length
+              const now = Date.now()
+              if (now - lastEmit >= 120 || (total > 0 && received >= total)) {
+                lastEmit = now
+                const elapsed = Math.max(0.05, (now - startedAt) / 1000)
+                const speed = Math.round(received / elapsed)
+                const percent = total > 0 ? Math.min(99, Math.round((received / total) * 100)) : undefined
+                onProgress?.({
+                  phase: 'downloading',
+                  percent,
+                  received,
+                  total: total || undefined,
+                  speed,
+                  source,
+                  message: `正在下载 Mihomo 内核（${source}）`,
+                })
+              }
+              cb(null, chunk)
+            },
+          })
+          await pipeline(Readable.fromWeb(resp.body as never), progressStream, createWriteStream(tmpZip))
           downloadedUrl = url
+          downloadedSource = source
+          downloadedBytes = received
           break
         } catch (e) {
           lastErr = `${(e as Error).message} (${url})`
@@ -874,11 +944,20 @@ export class ProxyManager {
         const msg = `下载 Mihomo 内核失败（已尝试更新服务器与 GitHub 官方地址）：${lastErr}`
         this.lastError = msg
         this.pushLog(msg)
+        onProgress?.({ phase: 'error', message: msg })
         return { ok: false, message: msg }
       }
       if (/\.exe(\?|$)/i.test(downloadedUrl)) {
         await rename(tmpZip, targetExe)
       } else {
+        onProgress?.({
+          phase: 'extracting',
+          percent: 100,
+          received: downloadedBytes,
+          total: downloadedBytes || undefined,
+          source: downloadedSource,
+          message: '正在解压 Mihomo 内核…',
+        })
         const extractDir = join(dir, `extract-${Date.now()}`)
         await mkdir(extractDir, { recursive: true })
         try {
@@ -904,7 +983,10 @@ export class ProxyManager {
             return null
           }
           const found = await findExe(extractDir)
-          if (!found) return { ok: false, message: '压缩包中未找到 mihomo.exe' }
+          if (!found) {
+            onProgress?.({ phase: 'error', message: '压缩包中未找到 mihomo.exe' })
+            return { ok: false, message: '压缩包中未找到 mihomo.exe' }
+          }
           await rename(found, targetExe)
         } finally {
           await rm(extractDir, { recursive: true, force: true }).catch(() => {})
@@ -912,12 +994,21 @@ export class ProxyManager {
         }
       }
       this.pushLog(`内核安装完成：${targetExe}`)
+      onProgress?.({
+        phase: 'done',
+        percent: 100,
+        received: downloadedBytes,
+        total: downloadedBytes || undefined,
+        source: downloadedSource,
+        message: 'Mihomo 内核下载并就绪',
+      })
       return { ok: true, path: targetExe, message: 'Mihomo 内核下载并就绪' }
     } catch (e) {
       await unlink(tmpZip).catch(() => {})
       const msg = `下载 Mihomo 内核失败：${(e as Error).message}`
       this.lastError = msg
       this.pushLog(msg)
+      onProgress?.({ phase: 'error', message: msg })
       return { ok: false, message: msg }
     }
   }
@@ -997,14 +1088,14 @@ export class ProxyManager {
     return (text ? JSON.parse(text) : undefined) as T
   }
 
-  async start(feedUrl?: string): Promise<ProxyStatusPayload> {
+  async start(feedUrl?: string, onProgress?: (p: ProxyCoreProgress) => void): Promise<ProxyStatusPayload> {
     if (this.running) return this.status()
     this.lastError = ''
 
     // 检查内置内核 → 合成 runtime.yaml → 启动子进程 → 等待控制器就绪
     let coreBin = this.resolveCoreBinary()
     if (!coreBin) {
-      const dl = await this.installCore(feedUrl)
+      const dl = await this.installCore(feedUrl, onProgress)
       if (!dl.ok || !dl.path) throw new Error(dl.message)
       coreBin = dl.path
     }

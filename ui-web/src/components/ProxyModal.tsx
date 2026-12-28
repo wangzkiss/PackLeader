@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { onHostLine, sendCmd } from '../bridge'
 
 export interface ProxySubscriptionInfo {
@@ -64,6 +64,16 @@ interface ProxyConnView {
   download: number
 }
 
+interface ProxyCoreProgressView {
+  phase: 'resolving' | 'downloading' | 'extracting' | 'done' | 'error'
+  percent?: number
+  received?: number
+  total?: number
+  speed?: number
+  source?: string
+  message: string
+}
+
 function fmtBytes(b: number): string {
   if (!Number.isFinite(b) || b <= 0) return '0 B'
   if (b < 1024) return `${b} B`
@@ -113,6 +123,7 @@ export function ProxyModal({
   const [connTotals, setConnTotals] = useState({ up: 0, down: 0 })
   const [busy, setBusy] = useState(false)
   const [coreInstalling, setCoreInstalling] = useState(false)
+  const [coreProgress, setCoreProgress] = useState<ProxyCoreProgressView | null>(null)
 
   // 订阅导入与配置草稿
   const [importMode, setImportMode] = useState<'url' | 'yaml'>('url')
@@ -123,6 +134,19 @@ export function ProxyModal({
   const [noProxyDraft, setNoProxyDraft] = useState('')
   const [corePathDraft, setCorePathDraft] = useState('')
   const [draftSynced, setDraftSynced] = useState(false)
+  const [rulesSaveState, setRulesSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [rulesSaveError, setRulesSaveError] = useState('')
+  const rulesSavingRef = useRef(false)
+  const rulesSaveTimerRef = useRef<number | null>(null)
+
+  const clearRulesSaveTimer = useCallback(() => {
+    if (rulesSaveTimerRef.current !== null) {
+      window.clearTimeout(rulesSaveTimerRef.current)
+      rulesSaveTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => () => clearRulesSaveTimer(), [clearRulesSaveTimer])
 
   const syncDrafts = useCallback((st: ProxyStatusView) => {
     setRulesDraft(st.customRules.join('\n'))
@@ -142,14 +166,42 @@ export function ProxyModal({
         const st = ev.status as ProxyStatusView
         setStatus(st)
         setBusy(false)
+        setCoreProgress(null)
+        if (rulesSavingRef.current) {
+          rulesSavingRef.current = false
+          setRulesSaveState('saved')
+          setRulesSaveError('')
+          clearRulesSaveTimer()
+          rulesSaveTimerRef.current = window.setTimeout(() => {
+            setRulesSaveState('idle')
+            rulesSaveTimerRef.current = null
+          }, 2500)
+        }
         if (!draftSynced) {
           syncDrafts(st)
           setDraftSynced(true)
         }
         return
       }
+      if (ev.type === 'proxy-core-progress' && ev.progress && typeof ev.progress === 'object') {
+        const p = ev.progress as ProxyCoreProgressView
+        if (p.phase === 'error') {
+          setCoreProgress(null)
+        } else {
+          setCoreProgress(p)
+        }
+        return
+      }
       if (ev.type === 'proxy-core-installed') {
         setCoreInstalling(false)
+        setCoreProgress(null)
+        return
+      }
+      if (ev.type === 'error' && rulesSavingRef.current) {
+        rulesSavingRef.current = false
+        clearRulesSaveTimer()
+        setRulesSaveState('error')
+        setRulesSaveError(typeof ev.message === 'string' && ev.message ? ev.message : '保存失败')
         return
       }
       if (ev.type === 'proxy-groups' && Array.isArray(ev.groups)) {
@@ -166,7 +218,7 @@ export function ProxyModal({
     })
     void sendCmd({ cmd: 'proxy-status', withTraffic: true })
     return off
-  }, [draftSynced, syncDrafts])
+  }, [clearRulesSaveTimer, draftSynced, syncDrafts])
 
   useEffect(() => {
     if (!status?.running) return
@@ -274,15 +326,71 @@ export function ProxyModal({
                   <button
                     type="button"
                     className={`px-hero-btn${status?.running ? ' stop' : ' start'}`}
-                    disabled={busy}
+                    disabled={busy || coreInstalling}
                     onClick={() => {
                       setBusy(true)
                       void sendCmd({ cmd: status?.running ? 'proxy-stop' : 'proxy-start' })
                     }}
                   >
-                    {busy ? '处理中…' : status?.running ? '停止代理' : '启动代理'}
+                    {busy
+                      ? coreProgress?.phase === 'extracting'
+                        ? '解压内核…'
+                        : coreProgress?.phase === 'resolving'
+                          ? '获取内核…'
+                          : coreProgress?.phase === 'downloading'
+                            ? coreProgress.percent !== undefined
+                              ? `下载内核 ${coreProgress.percent}%`
+                              : '下载内核…'
+                            : '处理中…'
+                      : status?.running
+                        ? '停止代理'
+                        : '启动代理'}
                   </button>
                 </div>
+
+                {coreProgress && (
+                  <div className="px-dl-box" role="progressbar" aria-valuenow={coreProgress.percent} aria-valuemin={0} aria-valuemax={100}>
+                    <div className="px-dl-top">
+                      <span className="px-dl-msg">{coreProgress.message}</span>
+                      <span className="px-dl-meta mono">
+                        {coreProgress.phase === 'downloading' ? (
+                          <>
+                            {coreProgress.percent !== undefined && <span>{coreProgress.percent}%</span>}
+                            {coreProgress.received !== undefined && coreProgress.received > 0 && (
+                              <span>
+                                {fmtBytes(coreProgress.received)}
+                                {coreProgress.total ? ` / ${fmtBytes(coreProgress.total)}` : ''}
+                              </span>
+                            )}
+                            {coreProgress.speed !== undefined && coreProgress.speed > 0 && (
+                              <span>{fmtBytes(coreProgress.speed)}/s</span>
+                            )}
+                          </>
+                        ) : coreProgress.phase === 'extracting' ? (
+                          <span>解压中…</span>
+                        ) : coreProgress.phase === 'done' ? (
+                          <span>启动中…</span>
+                        ) : (
+                          <span>连接中…</span>
+                        )}
+                      </span>
+                    </div>
+                    <div className="px-dl-track">
+                      <div
+                        className={`px-dl-fill${
+                          coreProgress.phase !== 'downloading' || coreProgress.percent === undefined
+                            ? ' indeterminate'
+                            : ''
+                        }`}
+                        style={
+                          coreProgress.phase === 'downloading' && coreProgress.percent !== undefined
+                            ? { width: `${Math.max(2, coreProgress.percent)}%` }
+                            : undefined
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
 
                 <div className="px-mode-bar">
                   <span className="px-mode-lbl">路由模式</span>
@@ -456,13 +564,19 @@ export function ProxyModal({
                     <button
                       type="button"
                       className="px-btn primary"
-                      disabled={coreInstalling}
+                      disabled={coreInstalling || busy}
                       onClick={() => {
                         setCoreInstalling(true)
                         void sendCmd({ cmd: 'proxy-install-core' })
                       }}
                     >
-                      {coreInstalling ? '下载中…' : '一键下载内核'}
+                      {coreInstalling
+                        ? coreProgress?.phase === 'extracting'
+                          ? '解压中…'
+                          : coreProgress?.percent !== undefined
+                            ? `下载中 ${coreProgress.percent}%`
+                            : '下载中…'
+                        : '一键下载内核'}
                     </button>
                   )}
                 </div>
@@ -731,7 +845,14 @@ export function ProxyModal({
                   rows={4}
                   placeholder="PROCESS-NAME,ToDesk.exe,DIRECT&#10;DOMAIN-SUFFIX,everhomes.com,DIRECT"
                   value={rulesDraft}
-                  onChange={(e) => setRulesDraft(e.target.value)}
+                  onChange={(e) => {
+                    setRulesDraft(e.target.value)
+                    if (rulesSaveState === 'saved' || rulesSaveState === 'error') {
+                      clearRulesSaveTimer()
+                      setRulesSaveState('idle')
+                      setRulesSaveError('')
+                    }
+                  }}
                 />
                 <div className="px-lbl" style={{ marginTop: 4 }}>
                   内网直连白名单（NO_PROXY，逗号分隔）
@@ -740,21 +861,50 @@ export function ProxyModal({
                   type="text"
                   className="px-input mono"
                   value={noProxyDraft}
-                  onChange={(e) => setNoProxyDraft(e.target.value)}
+                  onChange={(e) => {
+                    setNoProxyDraft(e.target.value)
+                    if (rulesSaveState === 'saved' || rulesSaveState === 'error') {
+                      clearRulesSaveTimer()
+                      setRulesSaveState('idle')
+                      setRulesSaveError('')
+                    }
+                  }}
                 />
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginTop: 4 }}>
+                  <div>
+                    {rulesSaveState === 'saving' && <span className="px-hint">正在保存并应用规则…</span>}
+                    {rulesSaveState === 'saved' && (
+                      <span className="px-ok">
+                        {status?.running ? '✓ 已保存并热重载生效' : '✓ 已保存（启动代理后生效）'}
+                      </span>
+                    )}
+                    {rulesSaveState === 'error' && (
+                      <span className="px-err" style={{ margin: 0, padding: '2px 8px', display: 'inline-block' }}>
+                        {rulesSaveError}
+                      </span>
+                    )}
+                  </div>
                   <button
                     type="button"
                     className="px-btn primary"
-                    onClick={() =>
+                    disabled={rulesSaveState === 'saving'}
+                    onClick={() => {
+                      clearRulesSaveTimer()
+                      rulesSavingRef.current = true
+                      setRulesSaveState('saving')
+                      setRulesSaveError('')
                       void sendCmd({
                         cmd: 'proxy-settings',
                         customRules: rulesDraft.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
                         noProxy: noProxyDraft.trim(),
                       })
-                    }
+                    }}
                   >
-                    保存规则与白名单
+                    {rulesSaveState === 'saving'
+                      ? '保存中…'
+                      : rulesSaveState === 'saved'
+                        ? '已保存 ✓'
+                        : '保存规则与白名单'}
                   </button>
                 </div>
               </div>

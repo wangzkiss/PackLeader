@@ -24,14 +24,18 @@ export async function handleProxyCommand(
       return true
     }
     case 'proxy-install-core': {
-      const res = await proxyManager.installCore(getFeedUrl())
+      const res = await proxyManager.installCore(getFeedUrl(), (progress) => {
+        send({ type: 'proxy-core-progress', progress })
+      })
       send({ type: 'proxy-core-installed', ok: res.ok, path: res.path ?? '', message: res.message })
       send({ type: 'proxy-status', status: await proxyManager.status() })
       return true
     }
     case 'proxy-start': {
       try {
-        const st = await proxyManager.start(getFeedUrl())
+        const st = await proxyManager.start(getFeedUrl(), (progress) => {
+          send({ type: 'proxy-core-progress', progress })
+        })
         send({ type: 'proxy-status', status: st })
         send({
           type: 'notice',

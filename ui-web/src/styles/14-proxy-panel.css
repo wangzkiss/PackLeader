@@ -817,6 +817,74 @@
   color: rgba(255, 255, 255, 0.48);
 }
 
+/* Mihomo 内核下载进度条 */
+.px-dl-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(99, 102, 241, 0.28);
+}
+
+.px-dl-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+}
+
+.px-dl-msg {
+  color: #e2e8f0;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.px-dl-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #a5b4fc;
+  flex-shrink: 0;
+}
+
+.px-dl-track {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.px-dl-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #6366f1 0%, #3b82f6 55%, #38bdf8 100%);
+  box-shadow: 0 0 10px rgba(99, 102, 241, 0.55);
+  transition: width 0.16s ease-out;
+}
+
+.px-dl-fill.indeterminate {
+  width: 38%;
+  position: absolute;
+  left: 0;
+  top: 0;
+  animation: px-dl-slide 1.25s ease-in-out infinite;
+}
+
+@keyframes px-dl-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
 @media (max-width: 720px) {
   .px-feature-grid,
   .px-grp-strip,

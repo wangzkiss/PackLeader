@@ -115,6 +115,7 @@ export const DEFAULT_NO_PROXY =
   '127.0.0.1,localhost,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,*.everhomes.com,47.119.57.113'
 
 export const MIHOMO_ASSET_FILENAME = 'mihomo_windows_amd64.zip'
+export const MIHOMO_FALLBACK_VERSION = 'v1.19.36'
 
 const DEFAULT_CONFIG: ProxyConfig = {
   driver: 'managed',
@@ -127,7 +128,7 @@ const DEFAULT_CONFIG: ProxyConfig = {
   profiles: [],
 }
 
-/** 根据更新服务器地址推导 Mihomo 内核下载链接（支持 PL_MIHOMO_URL 覆盖） */
+/** 根据更新服务器地址推导 Mihomo 内核主下载链接（支持 PL_MIHOMO_URL 覆盖） */
 export function resolveMihomoDownloadUrl(feedUrl?: string): string {
   const envUrl = process.env.PL_MIHOMO_URL?.trim()
   if (envUrl) return envUrl
@@ -137,6 +138,35 @@ export function resolveMihomoDownloadUrl(feedUrl?: string): string {
   } catch {
     return `http://47.119.57.113:9000/packleader/${MIHOMO_ASSET_FILENAME}`
   }
+}
+
+/** 构造多源下载候选清单：优先 PackLeader 更新服务器（国内高速直连），失败自动回退 GitHub 官方最新 Release */
+export async function resolveMihomoDownloadCandidates(feedUrl?: string): Promise<string[]> {
+  const list: string[] = []
+  const primary = resolveMihomoDownloadUrl(feedUrl)
+  if (primary) list.push(primary)
+
+  let tag = MIHOMO_FALLBACK_VERSION
+  try {
+    const r = await fetch('https://github.com/MetaCubeX/mihomo/releases/latest', {
+      redirect: 'manual',
+      headers: { 'user-agent': 'PackLeader' },
+      signal: AbortSignal.timeout(5_000),
+    })
+    const loc = r.headers.get('location') ?? ''
+    const m = /\/tag\/(v[0-9A-Za-z._-]+)$/.exec(loc)
+    if (m?.[1]) tag = m[1]
+  } catch {
+    /* 探测失败直接用内置兜底版本 */
+  }
+
+  for (const t of [...new Set([tag, MIHOMO_FALLBACK_VERSION])]) {
+    list.push(
+      `https://github.com/MetaCubeX/mihomo/releases/download/${t}/mihomo-windows-amd64-compatible-${t}.zip`,
+      `https://github.com/MetaCubeX/mihomo/releases/download/${t}/mihomo-windows-amd64-${t}.zip`,
+    )
+  }
+  return [...new Set(list)]
 }
 
 /** 解析订阅响应头 Subscription-Userinfo（兼容 upload/download/total/expire） */
@@ -482,22 +512,40 @@ export class ProxyManager {
   async installCore(feedUrl?: string): Promise<{ ok: boolean; path?: string; message: string }> {
     const existing = this.resolveCoreBinary()
     if (existing) return { ok: true, path: existing, message: `已就绪：${existing}` }
-    const url = resolveMihomoDownloadUrl(feedUrl)
+    const candidates = await resolveMihomoDownloadCandidates(feedUrl)
     const dir = localProxyDir()
     await mkdir(dir, { recursive: true })
     const tmpZip = join(dir, `mihomo-dl-${Date.now()}.zip`)
     const targetExe = join(dir, 'mihomo.exe')
-    this.pushLog(`开始下载 Mihomo 内核：${url}`)
+    let downloadedUrl = ''
+    let lastErr = ''
     try {
-      const resp = await fetch(url, { signal: AbortSignal.timeout(120_000) })
-      if (!resp.ok || !resp.body) {
-        return {
-          ok: false,
-          message: `下载内核失败（HTTP ${resp.status}）。请确认更新服务器已放置 ${MIHOMO_ASSET_FILENAME}，或手动指定本机 mihomo.exe 路径。`,
+      for (const url of candidates) {
+        this.pushLog(`尝试下载 Mihomo 内核：${url}`)
+        try {
+          const resp = await fetch(url, {
+            headers: { 'user-agent': 'PackLeader' },
+            signal: AbortSignal.timeout(120_000),
+          })
+          if (!resp.ok || !resp.body) {
+            lastErr = `HTTP ${resp.status} (${url})`
+            continue
+          }
+          await pipeline(Readable.fromWeb(resp.body as never), createWriteStream(tmpZip))
+          downloadedUrl = url
+          break
+        } catch (e) {
+          lastErr = `${(e as Error).message} (${url})`
+          await unlink(tmpZip).catch(() => {})
         }
       }
-      await pipeline(Readable.fromWeb(resp.body as never), createWriteStream(tmpZip))
-      if (/\.exe(\?|$)/i.test(url)) {
+      if (!downloadedUrl) {
+        const msg = `下载 Mihomo 内核失败（已尝试更新服务器与 GitHub 官方地址）：${lastErr}`
+        this.lastError = msg
+        this.pushLog(msg)
+        return { ok: false, message: msg }
+      }
+      if (/\.exe(\?|$)/i.test(downloadedUrl)) {
         await rename(tmpZip, targetExe)
       } else {
         const extractDir = join(dir, `extract-${Date.now()}`)

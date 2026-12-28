@@ -166,6 +166,7 @@ export default function App() {
   const cwdRef = useRef(state.cwd)
   cwdRef.current = state.cwd
   const [treeCache, setTreeCache] = useState<Record<string, FsTreeEntry[]>>({})
+  const [treeRefreshNonce, setTreeRefreshNonce] = useState(0)
   const [fsDrives, setFsDrives] = useState<string[]>([])
   const [fsShortcuts, setFsShortcuts] = useState<Array<{ label: string; path: string }>>([])
   const [viewerW, setViewerW] = useState(() => {
@@ -201,6 +202,10 @@ export default function App() {
         return
       }
       if (e.type === 'file-changed' && typeof e.path === 'string') {
+        if (viewerOpenRef.current) {
+          setTreeCache({})
+          setTreeRefreshNonce((n) => n + 1)
+        }
         const cur = viewerFileRef.current?.path
         if (
           viewerOpenRef.current &&
@@ -380,6 +385,10 @@ export default function App() {
       }
       dispatch({ type: 'event', e })
       if (e.type === 'turn-end') {
+        if (viewerOpenRef.current) {
+          setTreeCache({})
+          setTreeRefreshNonce((n) => n + 1)
+        }
         const sid = String(e.session ?? sessionIdRef.current)
         const reason = String(e.reason ?? 'done')
         if (sid && reason !== 'cancelled' && reason !== 'error') {
@@ -1198,10 +1207,13 @@ export default function App() {
     return () => window.removeEventListener('pl:open-file', onOpenFileEv)
   }, [openViewerFile])
 
-  // 切换工作目录时清空旧目录树缓存
+  // 切换工作目录或切换会话时清空旧目录树缓存并刷新修改标识
   useEffect(() => {
     setTreeCache({})
-  }, [state.cwd])
+    if (viewerOpenRef.current) {
+      setTreeRefreshNonce((n) => n + 1)
+    }
+  }, [state.cwd, state.sessionId])
 
   const startViewerResize = (e: React.MouseEvent) => {
     e.preventDefault()
@@ -1595,6 +1607,7 @@ export default function App() {
                 savedAt={viewerSavedAt}
                 highlightRange={viewerHighlight}
                 treeCache={treeCache}
+                treeRefreshNonce={treeRefreshNonce}
                 drives={fsDrives}
                 shortcuts={fsShortcuts}
                 onRequestDir={requestFsDir}

@@ -24,6 +24,13 @@ export interface FileDiffInfo {
   note?: string
 }
 
+export interface FsModifiedFile {
+  path: string
+  kind: 'M' | 'A'
+  turn?: number
+  note?: string
+}
+
 export interface FsReadOptions {
   /** 本会话曾访问/修改过的其他目录真实文件路径（按从新到旧排序） */
   knownPaths?: string[]
@@ -33,6 +40,20 @@ export interface FsReadOptions {
   checkpoints?: Manifest[]
   /** 当前会话最新轮次号 */
   latestTurn?: number
+  /** 本会话修改/新建过的文件列表（用于目录树修改标识） */
+  modifiedFiles?: FsModifiedFile[]
+}
+
+export interface FsTreeEntryPayload {
+  name: string
+  path: string
+  isDir: boolean
+  ext: string
+  changeSource?: 'task' | 'git'
+  changeKind?: 'M' | 'A'
+  changedCount?: number
+  changeTurn?: number
+  changeNote?: string
 }
 
 const MAX_VIEW_BYTES = 2 * 1024 * 1024 // 2 MB 上限，避免大文件卡死前端渲染
@@ -121,13 +142,62 @@ function looksBinary(buf: Buffer): boolean {
   return false
 }
 
-export async function handleFsTree(cmd: Record<string, unknown>, rootDir: string, send: SendEvent): Promise<void> {
+function normCmpPath(p: string): string {
+  const s = resolve(p).replace(/\\/g, '/').replace(/\/+$/, '')
+  return process.platform === 'win32' ? s.toLowerCase() : s
+}
+
+/** 获取目标目录（含子目录）下的 Git 未提交改动文件，非 git 目录或超时时静默返回空表 */
+async function collectGitModifiedInDir(targetDir: string): Promise<Map<string, { kind: 'M' | 'A'; path: string }>> {
+  const out = new Map<string, { kind: 'M' | 'A'; path: string }>()
+  try {
+    const { stdout: topRaw } = await execFileAsync('git', ['rev-parse', '--show-toplevel'], {
+      cwd: targetDir,
+      timeout: 800,
+      maxBuffer: 256 * 1024,
+      windowsHide: true,
+    })
+    const top = topRaw.trim()
+    if (!top) return out
+    const { stdout } = await execFileAsync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'], {
+      cwd: targetDir,
+      timeout: 1000,
+      maxBuffer: 2 * 1024 * 1024,
+      windowsHide: true,
+    })
+    if (!stdout) return out
+    const parts = stdout.split('\0')
+    for (let i = 0; i < parts.length; i++) {
+      const rec = parts[i]
+      if (!rec || rec.length < 4) continue
+      const xy = rec.slice(0, 2)
+      let rel = rec.slice(3)
+      // 重命名/复制格式在 -z 下紧跟原路径，跳过下一条
+      if (xy.includes('R') || xy.includes('C')) i++
+      if (!rel || xy === '!!') continue
+      if (xy.includes('D') && !xy.includes('A') && !xy.includes('M')) continue
+      const abs = resolve(top, rel)
+      const kind: 'M' | 'A' = xy === '??' || xy.includes('A') ? 'A' : 'M'
+      out.set(normCmpPath(abs), { kind, path: abs })
+    }
+  } catch {
+    /* 非 git 目录或超时，静默忽略 */
+  }
+  return out
+}
+
+export async function handleFsTree(
+  cmd: Record<string, unknown>,
+  rootDir: string,
+  send: SendEvent,
+  opts?: FsReadOptions,
+): Promise<void> {
   const reqId = cmd.requestId ?? null
   const rawDir = typeof cmd.dir === 'string' && cmd.dir.trim() ? cmd.dir.trim() : rootDir
   const { drives, shortcuts } = await getDrivesAndShortcuts()
 
   if (rawDir === '__DRIVES__') {
-    const entries = drives.map((d) => ({
+    const entries: FsTreeEntryPayload[] = drives.map((d) => ({
       name: d,
       path: d,
       isDir: true,
@@ -162,17 +232,70 @@ export async function handleFsTree(cmd: Record<string, unknown>, rootDir: string
       })
       return
     }
-    const items = await readdir(target, { withFileTypes: true })
-    const entries: Array<{ name: string; path: string; isDir: boolean; ext: string }> = []
+    const [items, gitModMap] = await Promise.all([
+      readdir(target, { withFileTypes: true }),
+      collectGitModifiedInDir(target),
+    ])
+
+    // 合并本会话任务修改与 Git 工作区修改（本会话任务修改优先）
+    const taskModMap = new Map<string, FsModifiedFile>()
+    for (const m of opts?.modifiedFiles ?? []) {
+      if (!m.path) continue
+      taskModMap.set(normCmpPath(m.path), m)
+    }
+    const taskKeys = [...taskModMap.keys()]
+    const gitOnlyKeys = [...gitModMap.keys()].filter((k) => !taskModMap.has(k))
+
+    const entries: FsTreeEntryPayload[] = []
     for (const e of items) {
       if (e.isDirectory() && SKIP_DIRS.has(e.name)) continue
       const isDir = e.isDirectory()
-      entries.push({
+      const fullPath = join(target, e.name)
+      const cmpKey = normCmpPath(fullPath)
+      const entry: FsTreeEntryPayload = {
         name: e.name,
-        path: join(target, e.name),
+        path: fullPath,
         isDir,
         ext: isDir ? '' : extname(e.name).toLowerCase(),
-      })
+      }
+      if (!isDir) {
+        const tm = taskModMap.get(cmpKey)
+        if (tm) {
+          entry.changeSource = 'task'
+          entry.changeKind = tm.kind
+          if (tm.turn) entry.changeTurn = tm.turn
+          if (tm.note) entry.changeNote = tm.note
+        } else {
+          const gm = gitModMap.get(cmpKey)
+          if (gm) {
+            entry.changeSource = 'git'
+            entry.changeKind = gm.kind
+            entry.changeNote = gm.kind === 'A' ? 'Git 新增文件（未提交）' : 'Git 未提交改动'
+          }
+        }
+      } else {
+        const prefix = `${cmpKey}/`
+        let taskCount = 0
+        for (const k of taskKeys) {
+          if (k.startsWith(prefix)) taskCount++
+        }
+        if (taskCount > 0) {
+          entry.changeSource = 'task'
+          entry.changedCount = taskCount
+          entry.changeNote = `含 ${taskCount} 个本任务修改的文件`
+        } else {
+          let gitCount = 0
+          for (const k of gitOnlyKeys) {
+            if (k.startsWith(prefix)) gitCount++
+          }
+          if (gitCount > 0) {
+            entry.changeSource = 'git'
+            entry.changedCount = gitCount
+            entry.changeNote = `含 ${gitCount} 个 Git 未提交改动的文件`
+          }
+        }
+      }
+      entries.push(entry)
     }
     entries.sort((a, b) => {
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1

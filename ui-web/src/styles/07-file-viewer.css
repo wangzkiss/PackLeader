@@ -832,9 +832,114 @@
 }
 
 .fv-tree-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.fv-tree-row.is-task-mod .fv-tree-name {
+  color: #fbbf24;
+}
+
+.fv-tree-row.is-task-add .fv-tree-name {
+  color: #4ade80;
+}
+
+.fv-tree-row.is-git-mod .fv-tree-name {
+  color: #93c5fd;
+}
+
+.fv-tree-row.active.is-task-mod .fv-tree-name,
+.fv-tree-row.active.is-task-add .fv-tree-name,
+.fv-tree-row.active.is-git-mod .fv-tree-name {
+  font-weight: 600;
+}
+
+.fv-tree-badge {
+  flex: 0 0 auto;
+  min-width: 17px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+
+.fv-tree-badge.task-mod {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.38);
+}
+
+.fv-tree-badge.task-add {
+  color: #4ade80;
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(74, 222, 128, 0.38);
+}
+
+.fv-tree-badge.git-mod {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(147, 197, 253, 0.3);
+}
+
+.fv-tree-dir-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.fv-tree-dir-badge.task {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.15);
+}
+
+.fv-tree-dir-badge.git {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.fv-tree-dir-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.fv-nav-mod-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px !important;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fbbf24;
+}
+
+.fv-nav-mod-btn.active {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(251, 191, 36, 0.48);
+  color: #fde68a;
+}
+
+.fv-nav-mod-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #fbbf24;
 }
 
 .fv-tree-empty {

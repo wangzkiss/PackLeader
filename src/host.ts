@@ -860,7 +860,11 @@ async function main(): Promise<void> {
       return
     }
     if (cmd.cmd === 'list-dirs') { await handleListDirs(cmd, opts.root, send); return }
-    if (cmd.cmd === 'fs-tree') { await handleFsTree(cmd, opts.root, send); return }
+    if (cmd.cmd === 'fs-tree') {
+      const fctx = await collectSessionFileContext(session, checkpoints)
+      await handleFsTree(cmd, opts.root, send, fctx)
+      return
+    }
     if (cmd.cmd === 'fs-write') { await handleFsWrite(cmd, opts.root, send); return }
     if (cmd.cmd === 'fs-read') {
       const fctx = await collectSessionFileContext(session, checkpoints)

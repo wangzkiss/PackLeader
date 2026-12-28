@@ -55,7 +55,26 @@ export interface SessionCommandCtx {
   questionPositions: () => Array<{ turn: number; eventIndex: number; text: string; at: number; answer: string }>
 }
 
-/** 收集当前会话相关的文件/目录上下文，供 fs-read 跨目录预览与 Diff 计算使用 */
+export interface SessionModifiedFile {
+  path: string
+  kind: 'M' | 'A'
+  turn?: number
+  note?: string
+}
+
+const WRITE_TOOL_NAMES = new Set([
+  'write_file',
+  'edit_file',
+  'patch_file',
+  'replace_file',
+  'multi_edit',
+  'create_file',
+  'apply_patch',
+  'write',
+  'edit',
+])
+
+/** 收集当前会话相关的文件/目录上下文，供 fs-read / fs-tree 跨目录预览、修改标识与 Diff 计算使用 */
 export async function collectSessionFileContext(
   session: Session | null,
   checkpoints: Checkpoints,
@@ -64,24 +83,26 @@ export async function collectSessionFileContext(
   extraDirs: string[]
   checkpoints: Manifest[]
   latestTurn?: number
+  modifiedFiles: SessionModifiedFile[]
 }> {
   const ckpts = session ? await checkpoints.list(session.id).catch(() => []) : []
   const knownPaths: string[] = []
   const extraDirs: string[] = []
   const seenPath = new Set<string>()
   const seenDir = new Set<string>()
+  const pathKey = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p)
   const addKnown = (p: unknown) => {
     if (typeof p !== 'string') return
     const s = p.trim().replace(/^["'`]|["'`]$/g, '')
     if (!s || !isAbsolute(s)) return
     const norm = resolve(s)
-    const key = process.platform === 'win32' ? norm.toLowerCase() : norm
+    const key = pathKey(norm)
     if (!seenPath.has(key)) {
       seenPath.add(key)
       knownPaths.push(norm)
     }
     const d = dirname(norm)
-    const dKey = process.platform === 'win32' ? d.toLowerCase() : d
+    const dKey = pathKey(d)
     if (!seenDir.has(dKey)) {
       seenDir.add(dKey)
       extraDirs.push(d)
@@ -92,23 +113,75 @@ export async function collectSessionFileContext(
     const s = d.trim().replace(/^["'`]|["'`]$/g, '')
     if (!s || !isAbsolute(s)) return
     const norm = resolve(s)
-    const key = process.platform === 'win32' ? norm.toLowerCase() : norm
+    const key = pathKey(norm)
     if (!seenDir.has(key)) {
       seenDir.add(key)
       extraDirs.push(norm)
     }
   }
-  for (let i = ckpts.length - 1; i >= 0; i--) {
-    const m = ckpts[i]!
-    addDir(m.cwd)
-    for (const f of m.files) addKnown(f.path)
-  }
+
   let latestTurn = 0
   const evs = session?.events ?? []
   const absPathRe = /[A-Za-z]:[\\/][^\s"'`<>|*?]+/g
+  const turnPrompts = new Map<number, string>()
+  const failedCallIds = new Set<string>()
+  let curTurn = 0
+  for (const ev of evs) {
+    if (ev.kind === 'turn/start') {
+      curTurn = ev.turn
+      if (ev.turn > latestTurn) latestTurn = ev.turn
+    } else if (ev.kind === 'user/message' && curTurn > 0 && !turnPrompts.has(curTurn) && ev.text?.trim()) {
+      const snippet = ev.text.trim().replace(/\s+/g, ' ').slice(0, 42)
+      turnPrompts.set(curTurn, snippet)
+    } else if (ev.kind === 'tool/result' && !ev.ok) {
+      failedCallIds.add(ev.callId)
+    }
+  }
+
+  const modMap = new Map<string, SessionModifiedFile>()
+  const recordMod = (rawPath: string, kind: 'M' | 'A', turn?: number, baseCwd?: string) => {
+    const s = rawPath.trim().replace(/^["'`]|["'`]$/g, '')
+    if (!s) return
+    const full = isAbsolute(s) ? resolve(s) : baseCwd ? resolve(baseCwd, s) : ''
+    if (!full) return
+    const key = pathKey(full)
+    const prompt = turn ? turnPrompts.get(turn) : undefined
+    const note = turn
+      ? `本任务第 ${turn} 轮${kind === 'A' ? '新建' : '修改'}${prompt ? `：${prompt}` : ''}`
+      : `本任务${kind === 'A' ? '新建' : '修改'}`
+    const prev = modMap.get(key)
+    if (!prev || (turn ?? 0) >= (prev.turn ?? 0)) {
+      // 如果最早该文件在本会话里是新建的，保持 'A' 语义更直观；否则用最新 kind
+      const mergedKind: 'M' | 'A' = prev?.kind === 'A' ? 'A' : kind
+      modMap.set(key, { path: full, kind: mergedKind, turn: turn ?? prev?.turn, note })
+    }
+  }
+
+  // 1) 从 checkpoints 收集（按时间顺序，包含工具写前快照与 shadow gitTree 改动）
+  for (const m of ckpts) {
+    addDir(m.cwd)
+    for (const f of m.files) {
+      addKnown(f.path)
+      if (!f.skipped) {
+        recordMod(f.path, f.existed ? 'M' : 'A', m.turn, m.cwd)
+      }
+    }
+    if (m.gitTree?.changedFiles?.length) {
+      for (const rel of m.gitTree.changedFiles) {
+        const full = isAbsolute(rel) ? resolve(rel) : resolve(m.cwd, rel)
+        addKnown(full)
+        recordMod(full, 'M', m.turn, m.cwd)
+      }
+    }
+  }
+
+  // 2) 从会话事件中补充已知路径与写文件工具调用（覆盖超出 checkpoint 保留轮次的历史改动）
+  const sessionCwd =
+    (evs.find((e) => e.kind === 'session/start') as { cwd?: string } | undefined)?.cwd ??
+    session?.meta?.cwd ??
+    ''
   for (let i = evs.length - 1; i >= 0; i--) {
     const ev = evs[i]!
-    if (ev.kind === 'turn/start' && ev.turn > latestTurn) latestTurn = ev.turn
     if (ev.kind === 'tool/call') {
       const a = ev.call.args as Record<string, unknown> | undefined
       if (a && typeof a === 'object') {
@@ -116,6 +189,14 @@ export async function collectSessionFileContext(
         for (const k of ['cwd', 'dir', 'directory', 'root']) addDir(a[k])
         if (typeof a.command === 'string') {
           for (const m of a.command.matchAll(absPathRe)) addKnown(m[0].replace(/[),.;:]+$/, ''))
+        }
+        const toolName = (ev.call.name ?? '').toLowerCase()
+        if (WRITE_TOOL_NAMES.has(toolName) && !failedCallIds.has(ev.call.id)) {
+          const p = (a.path ?? a.file ?? a.filePath ?? a.target) as unknown
+          if (typeof p === 'string' && p.trim()) {
+            const k: 'M' | 'A' = toolName === 'create_file' ? 'A' : 'M'
+            recordMod(p, k, ev.turn, sessionCwd || undefined)
+          }
         }
       }
     } else if (ev.kind === 'user/message' && ev.files?.length) {
@@ -129,6 +210,7 @@ export async function collectSessionFileContext(
     extraDirs,
     checkpoints: ckpts,
     latestTurn: latestTurn || undefined,
+    modifiedFiles: [...modMap.values()],
   }
 }
 

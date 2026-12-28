@@ -7,6 +7,11 @@ export interface FsTreeEntry {
   path: string
   isDir: boolean
   ext: string
+  changeSource?: 'task' | 'git'
+  changeKind?: 'M' | 'A'
+  changedCount?: number
+  changeTurn?: number
+  changeNote?: string
 }
 
 export interface FileDiffInfo {
@@ -218,6 +223,7 @@ export function FileViewerPane({
   savedAt,
   highlightRange,
   treeCache,
+  treeRefreshNonce,
   drives,
   shortcuts,
   detached,
@@ -240,6 +246,7 @@ export function FileViewerPane({
   savedAt?: number
   highlightRange?: { start: number; end: number } | null
   treeCache: Record<string, FsTreeEntry[]>
+  treeRefreshNonce?: number
   drives?: string[]
   shortcuts?: Array<{ label: string; path: string }>
   detached?: boolean
@@ -261,6 +268,7 @@ export function FileViewerPane({
   const [editingPath, setEditingPath] = useState(false)
   const [pathDraft, setPathDraft] = useState('')
   const [showHidden, setShowHidden] = useState(true)
+  const [onlyModified, setOnlyModified] = useState(false)
   const [sortBy, setSortBy] = useState<'name' | 'type'>('name')
   const [sortAsc, setSortAsc] = useState(true)
   const [bookmarksOpen, setBookmarksOpen] = useState(false)
@@ -496,12 +504,21 @@ export function FileViewerPane({
 
   const q = filter.trim().toLowerCase()
 
+  const modifiedEntryCount = useMemo(() => {
+    const raw = treeCache[browseDir]
+    if (!raw) return 0
+    return raw.filter((e) => Boolean(e.changeSource)).length
+  }, [treeCache, browseDir])
+
   const dirEntries = useMemo(() => {
     const raw = treeCache[browseDir]
     if (!raw) return null
     let list = raw
     if (!showHidden) {
       list = list.filter((e) => !e.name.startsWith('.'))
+    }
+    if (onlyModified) {
+      list = list.filter((e) => Boolean(e.changeSource))
     }
     if (q) {
       list = list.filter((e) => e.name.toLowerCase().includes(q))
@@ -515,12 +532,20 @@ export function FileViewerPane({
       }
       return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) * dirFactor
     })
-  }, [treeCache, browseDir, showHidden, q, sortBy, sortAsc])
+  }, [treeCache, browseDir, showHidden, onlyModified, q, sortBy, sortAsc])
 
   const badge = file ? fileBadge(file.ext) : null
   const hasFileView = Boolean(file || loading)
   const showTree = (!hasFileView && !detached) || treeOpen
   const fullTree = !hasFileView && !detached
+
+  // 会话切换、文件修改或轮次结束时，若目录树可见则自动重新拉取当前目录以更新修改标识
+  useEffect(() => {
+    if (treeRefreshNonce && browseDir && showTree) {
+      onRequestDir(browseDir)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [treeRefreshNonce])
 
   return (
     <aside className="fv-pane" aria-label="代码与文档查看器">
@@ -1072,6 +1097,17 @@ export function FileViewerPane({
                     onChange={(e) => setFilter(e.target.value)}
                   />
                 </div>
+                {(modifiedEntryCount > 0 || onlyModified) && (
+                  <button
+                    type="button"
+                    className={`fv-nav-pill fv-nav-mod-btn${onlyModified ? ' active' : ''}`}
+                    title={onlyModified ? '显示全部文件' : `仅看已修改文件（当前目录 ${modifiedEntryCount} 项）`}
+                    onClick={() => setOnlyModified((v) => !v)}
+                  >
+                    <span className="fv-nav-mod-dot" />
+                    <span>{modifiedEntryCount}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className={`fv-nav-pill${showHidden ? ' active' : ''}`}
@@ -1116,17 +1152,27 @@ export function FileViewerPane({
               {!dirEntries ? (
                 <div className="fv-tree-empty">加载中…</div>
               ) : dirEntries.length === 0 ? (
-                <div className="fv-tree-empty">{q ? '无匹配文件' : '空目录'}</div>
+                <div className="fv-tree-empty">{onlyModified ? '本目录暂无修改记录' : q ? '无匹配文件' : '空目录'}</div>
               ) : (
                 dirEntries.map((entry) => {
                   const active = !entry.isDir && file?.path === entry.path
                   const fBadge = entry.isDir ? null : fileBadge(entry.ext)
+                  const isTaskMod = entry.changeSource === 'task'
+                  const isGitMod = entry.changeSource === 'git'
+                  const modCls = isTaskMod
+                    ? entry.changeKind === 'A'
+                      ? ' is-task-add'
+                      : ' is-task-mod'
+                    : isGitMod
+                      ? ' is-git-mod'
+                      : ''
+                  const rowTitle = entry.changeNote ? `${entry.path}\n${entry.changeNote}` : entry.path
                   return (
                     <button
                       key={entry.path}
                       type="button"
-                      className={`fv-tree-row${active ? ' active' : ''}`}
-                      title={entry.path}
+                      className={`fv-tree-row${active ? ' active' : ''}${modCls}`}
+                      title={rowTitle}
                       onClick={() => {
                         if (entry.isDir) {
                           navigateTo(entry.path, true)
@@ -1157,6 +1203,23 @@ export function FileViewerPane({
                         </span>
                       )}
                       <span className="fv-tree-name">{entry.name}</span>
+                      {!entry.isDir && entry.changeSource && (
+                        <span
+                          className={`fv-tree-badge ${entry.changeSource === 'task' ? (entry.changeKind === 'A' ? 'task-add' : 'task-mod') : 'git-mod'}`}
+                          title={entry.changeNote}
+                        >
+                          {entry.changeKind === 'A' ? 'A' : 'M'}
+                        </span>
+                      )}
+                      {entry.isDir && entry.changeSource && (entry.changedCount ?? 0) > 0 && (
+                        <span
+                          className={`fv-tree-dir-badge ${entry.changeSource === 'task' ? 'task' : 'git'}`}
+                          title={entry.changeNote}
+                        >
+                          <span className="fv-tree-dir-dot" />
+                          <span>{entry.changedCount}</span>
+                        </span>
+                      )}
                     </button>
                   )
                 })

@@ -13,9 +13,11 @@
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { createSocket } from 'node:dgram'
 import { existsSync } from 'node:fs'
 import { createWriteStream } from 'node:fs'
 import { mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
+import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { Readable, Transform } from 'node:stream'
@@ -491,6 +493,7 @@ export function buildRuntimeYaml(
     controllerAddr: string
     secret: string
     mode: ProxyMode
+    dnsPort?: number
     tunMode?: boolean
     chainEnabled?: boolean
     chainLandingGroup?: string
@@ -533,6 +536,7 @@ export function buildRuntimeYaml(
     header.push(
       'tun:',
       '  enable: true',
+      '  device: PackLeader',
       '  stack: system',
       '  auto-route: true',
       '  auto-detect-interface: true',
@@ -567,6 +571,7 @@ export function buildRuntimeYaml(
       header.push(
         'dns:',
         '  enable: true',
+        ...(opts.dnsPort ? [`  listen: 127.0.0.1:${opts.dnsPort}`] : []),
         '  enhanced-mode: fake-ip',
         '  fake-ip-range: 198.18.0.1/16',
         '  default-nameserver:',
@@ -587,6 +592,35 @@ export function buildRuntimeYaml(
     }
   }
   header.push('')
+
+  // 避开原订阅自带的固定 dns.listen 端口（如 127.0.0.1:7874 / :53 / :1053），防止与本机 FlClash/Clash 冲突
+  if (opts.dnsPort) {
+    const dnsIdx = out.findIndex((l) => /^dns\s*:\s*(#.*)?$/i.test(l.trimEnd()))
+    if (dnsIdx >= 0) {
+      let dnsEnd = dnsIdx + 1
+      while (dnsEnd < out.length && !/^[A-Za-z0-9_-]+\s*:/.test(out[dnsEnd]!)) dnsEnd++
+      let oldPort = ''
+      for (let j = dnsIdx + 1; j < dnsEnd; j++) {
+        const lm = /^(\s+listen\s*:\s*)(.+)$/.exec(out[j]!)
+        if (lm) {
+          const val = unquoteYamlScalar(lm[2]!.split('#')[0]!.trim())
+          const pm = /:(\d+)$/.exec(val)
+          if (pm?.[1]) oldPort = pm[1]
+          out[j] = `${lm[1]}127.0.0.1:${opts.dnsPort}`
+          break
+        }
+      }
+      if (oldPort && oldPort !== String(opts.dnsPort)) {
+        const refRe = new RegExp(`(127\\.0\\.0\\.1|localhost):${oldPort}\\b`, 'gi')
+        for (let j = dnsIdx + 1; j < dnsEnd; j++) {
+          if (/^\s+listen\s*:/.test(out[j]!)) continue
+          if (refRe.test(out[j]!)) {
+            out[j] = out[j]!.replace(refRe, `$1:${opts.dnsPort}`)
+          }
+        }
+      }
+    }
+  }
 
   if (opts.chainEnabled) {
     injectChainProxyIntoLines(out, opts.chainLandingGroup || 'US')
@@ -653,9 +687,27 @@ async function isPortFree(port: number): Promise<boolean> {
   })
 }
 
-async function pickFreePort(preferred: number): Promise<number> {
+async function isUdpPortFree(port: number): Promise<boolean> {
+  return new Promise((ok) => {
+    const sock = createSocket('udp4')
+    sock.unref()
+    sock.once('error', () => {
+      try {
+        sock.close()
+      } catch {
+        /* ignore */
+      }
+      ok(false)
+    })
+    sock.bind(port, '127.0.0.1', () => {
+      sock.close(() => ok(true))
+    })
+  })
+}
+
+async function pickFreePort(preferred: number, checkUdp = false): Promise<number> {
   for (let p = preferred; p < preferred + 20; p++) {
-    if (await isPortFree(p)) return p
+    if ((await isPortFree(p)) && (!checkUdp || (await isUdpPortFree(p)))) return p
   }
   return new Promise((ok, fail) => {
     const srv = createServer()
@@ -666,6 +718,49 @@ async function pickFreePort(preferred: number): Promise<number> {
       const port = typeof addr === 'object' && addr ? addr.port : preferred
       srv.close(() => ok(port))
     })
+  })
+}
+
+/** 跨权限检测 PID 是否仍存活（Windows 非管理员向管理员进程发信号 0 会抛 EPERM，说明进程仍存活；ESRCH 表示已退出） */
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/** 直连本地 HTTP（使用 node:http，彻底免疫 --use-env-proxy / HTTP_PROXY 劫持 127.0.0.1） */
+function localHttpRequest(
+  urlStr: string,
+  opts: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number },
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolveReq, rejectReq) => {
+    const u = new URL(urlStr)
+    const req = httpRequest(
+      {
+        hostname: u.hostname,
+        port: u.port ? Number(u.port) : 80,
+        path: `${u.pathname}${u.search}`,
+        method: opts.method ?? 'GET',
+        headers: opts.headers,
+        timeout: opts.timeoutMs ?? 8_000,
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (c: Buffer) => chunks.push(c))
+        res.on('end', () => {
+          resolveReq({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') })
+        })
+      },
+    )
+    req.on('timeout', () => {
+      req.destroy(new Error(`Controller request timeout (${opts.timeoutMs ?? 8_000}ms)`))
+    })
+    req.on('error', rejectReq)
+    if (opts.body) req.write(opts.body)
+    req.end()
   })
 }
 
@@ -1074,25 +1169,79 @@ export class ProxyManager {
   private async apiFetch<T = unknown>(path: string, init?: RequestInit, timeoutMs = 8_000): Promise<T> {
     if (!this.activeControllerUrl) throw new Error('代理控制器未就绪')
     const url = `${this.activeControllerUrl.replace(/\/+$/, '')}${path}`
-    // 控制器在 127.0.0.1，直接请求不受代理影响（且 127.0.0.1 在 NO_PROXY 中）
-    const resp = await fetch(url, {
-      ...init,
-      headers: { ...this.controllerHeaders(), ...(init?.headers as Record<string, string> | undefined) },
-      signal: AbortSignal.timeout(timeoutMs),
+    const headers = { ...this.controllerHeaders(), ...(init?.headers as Record<string, string> | undefined) }
+    const body = typeof init?.body === 'string' ? init.body : undefined
+    // 使用 node:http 直连 127.0.0.1，彻底避免 Node --use-env-proxy 或外部 HTTP_PROXY 劫持本地控制器请求
+    const resp = await localHttpRequest(url, {
+      method: init?.method ?? 'GET',
+      headers,
+      body,
+      timeoutMs,
     })
-    if (!resp.ok) {
-      const body = await resp.text().catch(() => '')
-      throw new Error(`Controller HTTP ${resp.status}${body ? `: ${body.slice(0, 120)}` : ''}`)
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new Error(`Controller HTTP ${resp.status}${resp.body ? `: ${resp.body.slice(0, 120)}` : ''}`)
     }
-    const text = await resp.text()
-    return (text ? JSON.parse(text) : undefined) as T
+    return (resp.body ? JSON.parse(resp.body) : undefined) as T
+  }
+
+  /** 启动前非提权预校验配置并预热 GeoIP/MMDB 数据库（避免首次下载阻塞提权启动导致超时或留坏文件） */
+  private async precheckCoreConfig(
+    coreBin: string,
+    runtimePath: string,
+    onProgress?: (p: ProxyCoreProgress) => void,
+  ): Promise<void> {
+    return new Promise((resolveCheck, rejectCheck) => {
+      const child = spawn(coreBin, ['-t', '-d', this.proxyDataDir, '-f', runtimePath], {
+        cwd: this.proxyDataDir,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      const lines: string[] = []
+      let notifiedGeo = false
+      const onChunk = (b: Buffer) => {
+        for (const raw of b.toString('utf8').split(/\r?\n/)) {
+          const line = raw.trim()
+          if (!line) continue
+          lines.push(line)
+          if (lines.length > 60) lines.shift()
+          if (!notifiedGeo && /MMDB|geoip|geosite|download/i.test(line)) {
+            notifiedGeo = true
+            this.pushLog('正在下载或校验地理数据库（GeoIP），首次启动可能需要数十秒…')
+            onProgress?.({ phase: 'downloading', message: '正在下载地理数据库（GeoIP）…' })
+          }
+        }
+      }
+      child.stdout?.on('data', onChunk)
+      child.stderr?.on('data', onChunk)
+
+      const timer = setTimeout(() => {
+        killProcessTree(child)
+        rejectCheck(new Error('配置校验或地理数据库（GeoIP）下载超时（60s），请检查网络连接'))
+      }, 60_000)
+
+      child.once('error', (err) => {
+        clearTimeout(timer)
+        rejectCheck(new Error(`无法启动 Mihomo 内核进行配置校验：${err.message}`))
+      })
+      child.once('exit', (code) => {
+        clearTimeout(timer)
+        if (code === 0) {
+          resolveCheck()
+          return
+        }
+        const errLines = lines.filter((l) => /level=(error|fatal)|error|failed|invalid/i.test(l))
+        const detail = (errLines.length ? errLines.slice(-3) : lines.slice(-3)).join(' | ')
+        if (detail) this.pushLog(detail)
+        rejectCheck(new Error(`代理配置校验失败${detail ? `：${detail}` : `（exit=${code ?? 'unknown'}）`}`))
+      })
+    })
   }
 
   async start(feedUrl?: string, onProgress?: (p: ProxyCoreProgress) => void): Promise<ProxyStatusPayload> {
     if (this.running) return this.status()
     this.lastError = ''
 
-    // 检查内置内核 → 合成 runtime.yaml → 启动子进程 → 等待控制器就绪
+    // 检查内置内核 → 合成 runtime.yaml → 非提权预校验/预热 GeoIP → 启动子进程 → 等待控制器就绪
     let coreBin = this.resolveCoreBinary()
     if (!coreBin) {
       const dl = await this.installCore(feedUrl, onProgress)
@@ -1108,6 +1257,7 @@ export class ProxyManager {
 
     const mixedPort = await pickFreePort(this.cfg.mixedPort || 17890)
     const ctrlPort = await pickFreePort(mixedPort + 1000)
+    const dnsPort = await pickFreePort(mixedPort + 2000, true)
     const secret = randomBytes(16).toString('hex')
     const rawYaml = await readFile(profile.file, 'utf8')
     const runtimeYaml = buildRuntimeYaml(rawYaml, {
@@ -1115,6 +1265,7 @@ export class ProxyManager {
       controllerAddr: `127.0.0.1:${ctrlPort}`,
       secret,
       mode: this.cfg.mode,
+      dnsPort,
       tunMode: this.cfg.tunMode,
       chainEnabled: this.cfg.chainEnabled,
       chainLandingGroup: this.cfg.chainLandingGroup,
@@ -1123,6 +1274,9 @@ export class ProxyManager {
     await mkdir(this.proxyDataDir, { recursive: true })
     const runtimePath = join(this.proxyDataDir, 'runtime.yaml')
     await writeFile(runtimePath, runtimeYaml, 'utf8')
+
+    // 启动前先以非提权运行 mihomo -t：校验 YAML 语法并在需要时自动下载完整 geoip.metadb
+    await this.precheckCoreConfig(coreBin, runtimePath, onProgress)
 
     let isAdmin = false
     if (process.platform === 'win32' && this.cfg.tunMode) {
@@ -1138,24 +1292,36 @@ export class ProxyManager {
     this.activeControllerUrl = `http://127.0.0.1:${ctrlPort}`
     this.activeSecret = secret
 
+    const coreLogPath = join(this.proxyDataDir, 'core.log')
+    const coreErrPath = join(this.proxyDataDir, 'core.err.log')
+    const corePidPath = join(this.proxyDataDir, 'core.pid')
+    let useElevatedLog = false
+
     if (process.platform === 'win32' && this.cfg.tunMode && !isAdmin) {
-      // Windows 虚拟网卡（Wintun）需要管理员权限：通过 UAC 提权启动 mihomo.exe，Host 经 127.0.0.1 Controller 通信
+      // Windows 虚拟网卡（Wintun）需要管理员权限：通过 UAC 提权启动 mihomo.exe，重定向日志到 core.log 并记录真实 PID
       this.pushLog('正在请求 Windows 管理员权限以开启虚拟网卡（TUN 模式）…')
+      await unlink(coreLogPath).catch(() => {})
+      await unlink(coreErrPath).catch(() => {})
+      await unlink(corePidPath).catch(() => {})
+
       const esc = (s: string) => s.replace(/'/g, "''")
-      const ps = [
-        `$p = Start-Process -FilePath '${esc(coreBin)}'`,
-        `-ArgumentList @('-d', '${esc(this.proxyDataDir)}', '-f', '${esc(runtimePath)}')`,
-        `-WorkingDirectory '${esc(this.proxyDataDir)}'`,
-        '-Verb RunAs -WindowStyle Hidden -PassThru',
-        '; if ($p) { Write-Output $p.Id }',
-      ].join(' ')
+      const innerPs = [
+        "$ErrorActionPreference = 'Stop'",
+        `$argStr = '-d "' + '${esc(this.proxyDataDir)}' + '" -f "' + '${esc(runtimePath)}' + '"'`,
+        `$p = Start-Process -FilePath '${esc(coreBin)}' -ArgumentList $argStr -WorkingDirectory '${esc(this.proxyDataDir)}' -WindowStyle Hidden -RedirectStandardOutput '${esc(coreLogPath)}' -RedirectStandardError '${esc(coreErrPath)}' -PassThru`,
+        `Set-Content -Path '${esc(corePidPath)}' -Value $p.Id -Encoding ASCII`,
+      ].join('; ')
+      const encoded = Buffer.from(innerPs, 'utf16le').toString('base64')
+      const launcherPs = `Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile -WindowStyle Hidden -EncodedCommand ${encoded}' -Verb RunAs -WindowStyle Hidden -Wait`
       try {
-        const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', ps], {
+        await execFileAsync('powershell.exe', ['-NoProfile', '-Command', launcherPs], {
           windowsHide: true,
-          timeout: 30_000,
+          timeout: 35_000,
         })
-        const pid = Number(stdout.trim())
+        const pidText = await readFile(corePidPath, 'utf8').catch(() => '')
+        const pid = Number(pidText.trim())
         this.elevatedPid = Number.isInteger(pid) && pid > 0 ? pid : null
+        useElevatedLog = true
       } catch (e) {
         this.activeControllerUrl = ''
         this.activeSecret = ''
@@ -1189,11 +1355,41 @@ export class ProxyManager {
       })
     }
 
-    // 轮询等待 Controller 就绪（提权模式放宽至 12 秒，普通模式 6 秒）
-    const deadline = Date.now() + (this.elevatedPid ? 12_000 : 6_000)
+    // 轮询等待 Controller 就绪（提权模式 20 秒，普通模式 15 秒；提权模式同步增量读取 core.log 并检测进程早退）
+    const deadline = Date.now() + (useElevatedLog ? 20_000 : 15_000)
     let ready = false
+    let readLogLines = 0
+    let readErrLines = 0
+    const syncElevatedLogs = async (): Promise<boolean> => {
+      if (!useElevatedLog) return false
+      let sawFatal = false
+      for (const [p, isErr] of [
+        [coreLogPath, false],
+        [coreErrPath, true],
+      ] as const) {
+        const text = await readFile(p, 'utf8').catch(() => '')
+        if (!text) continue
+        const all = text.split(/\r?\n/).filter((l) => l.trim())
+        const prev = isErr ? readErrLines : readLogLines
+        for (let i = prev; i < all.length; i++) {
+          const line = all[i]!
+          this.pushLog(line)
+          if (/level=fatal/i.test(line)) sawFatal = true
+        }
+        if (isErr) readErrLines = all.length
+        else readLogLines = all.length
+      }
+      return sawFatal
+    }
+
     while (Date.now() < deadline) {
       if (this.child && this.child.exitCode !== null) break
+      const sawFatal = await syncElevatedLogs()
+      if (sawFatal) break
+      if (useElevatedLog && this.elevatedPid && !isPidAlive(this.elevatedPid)) {
+        await syncElevatedLogs()
+        break
+      }
       try {
         await this.apiFetch('/version', undefined, 800)
         ready = true
@@ -1203,8 +1399,10 @@ export class ProxyManager {
       }
     }
     if (!ready) {
+      await syncElevatedLogs()
+      const errLogs = this.logs.filter((l) => /level=(error|fatal)|error|failed|denied|conflict/i.test(l))
+      const tail = (errLogs.length ? errLogs.slice(-3) : this.logs.slice(-4)).join(' | ')
       await this.stop()
-      const tail = this.logs.slice(-4).join(' | ')
       throw new Error(`Mihomo 内核启动超时或配置校验失败${tail ? `：${tail}` : ''}`)
     }
 
@@ -1536,25 +1734,54 @@ export class ProxyManager {
 
   async sampleTraffic(): Promise<{ up: number; down: number } | undefined> {
     if (!this.running || !this.activeControllerUrl) return undefined
-    const ac = new AbortController()
-    const timer = setTimeout(() => ac.abort(), 1_500)
-    try {
-      const url = `${this.activeControllerUrl.replace(/\/+$/, '')}/traffic`
-      const resp = await fetch(url, { headers: this.controllerHeaders(), signal: ac.signal })
-      if (!resp.ok || !resp.body) return undefined
-      const reader = resp.body.getReader()
-      const { value } = await reader.read()
-      ac.abort()
-      if (!value) return undefined
-      const line = Buffer.from(value).toString('utf8').split(/\r?\n/).find((l) => l.trim().startsWith('{'))
-      if (!line) return undefined
-      const parsed = JSON.parse(line) as { up?: number; down?: number }
-      return { up: Number(parsed.up ?? 0), down: Number(parsed.down ?? 0) }
-    } catch {
-      return undefined
-    } finally {
-      clearTimeout(timer)
-    }
+    return new Promise((resolveSample) => {
+      let settled = false
+      const done = (v?: { up: number; down: number }) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolveSample(v)
+      }
+      const u = new URL(`${this.activeControllerUrl.replace(/\/+$/, '')}/traffic`)
+      const req = httpRequest(
+        {
+          hostname: u.hostname,
+          port: u.port ? Number(u.port) : 80,
+          path: `${u.pathname}${u.search}`,
+          method: 'GET',
+          headers: this.controllerHeaders(),
+        },
+        (res) => {
+          if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+            res.destroy()
+            done(undefined)
+            return
+          }
+          let buf = ''
+          res.on('data', (chunk: Buffer) => {
+            buf += chunk.toString('utf8')
+            const line = buf.split(/\r?\n/).find((l) => l.trim().startsWith('{'))
+            if (line) {
+              try {
+                const parsed = JSON.parse(line) as { up?: number; down?: number }
+                res.destroy()
+                done({ up: Number(parsed.up ?? 0), down: Number(parsed.down ?? 0) })
+              } catch {
+                /* 等待完整一行 */
+              }
+            }
+          })
+          res.on('end', () => done(undefined))
+          res.on('error', () => done(undefined))
+        },
+      )
+      const timer = setTimeout(() => {
+        req.destroy()
+        done(undefined)
+      }, 1_500)
+      req.on('error', () => done(undefined))
+      req.end()
+    })
   }
 
   async status(withTraffic = false): Promise<ProxyStatusPayload> {

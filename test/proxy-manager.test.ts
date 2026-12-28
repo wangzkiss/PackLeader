@@ -66,17 +66,41 @@ test('proxy-manager: buildRuntimeYaml 剥离危险顶层键、注入受控参数
   assert.match(builtOneSpace, /^ - PROCESS-NAME,ToDesk\.exe,DIRECT$/m)
   assert.match(builtOneSpace, /^ - IP-CIDR,106\.55\.0\.0\/16,DIRECT,no-resolve$/m)
 
-  // 开启 TUN 虚拟网卡模式：自动注入 tun: 与 fake-ip dns:（排除内网网段）
+  // 开启 TUN 虚拟网卡模式：自动注入 tun:（独立 device 名 PackLeader）与 fake-ip dns:（排除内网网段）
   const builtTun = buildRuntimeYaml(oneSpaceRaw, {
     mixedPort: 17890,
     controllerAddr: '127.0.0.1:18890',
     secret: 's',
     mode: 'rule',
+    dnsPort: 19890,
     tunMode: true,
   })
-  assert.match(builtTun, /^tun:\n  enable: true/m)
+  assert.match(builtTun, /^tun:\n  enable: true\n  device: PackLeader/m)
   assert.match(builtTun, /10\.0\.0\.0\/8/)
-  assert.match(builtTun, /^dns:\n  enable: true\n  enhanced-mode: fake-ip/m)
+  assert.match(builtTun, /^dns:\n  enable: true\n  listen: 127\.0\.0\.1:19890\n  enhanced-mode: fake-ip/m)
+
+  // 原订阅自带固定 dns.listen（如 127.0.0.1:7874）时，应重写为空闲 dnsPort 并同步替换自引用，避免与本机 FlClash 冲突
+  const clashDnsRaw = [
+    'dns:',
+    '  enable: true',
+    '  listen: 127.0.0.1:7874',
+    '  proxy-server-nameserver:',
+    '    - udp://127.0.0.1:7874',
+    'proxies: []',
+    'rules:',
+    '  - MATCH,DIRECT',
+  ].join('\n')
+  const builtDnsRewritten = buildRuntimeYaml(clashDnsRaw, {
+    mixedPort: 17890,
+    controllerAddr: '127.0.0.1:18890',
+    secret: 's',
+    mode: 'rule',
+    dnsPort: 19890,
+    tunMode: true,
+  })
+  assert.match(builtDnsRewritten, /^\s+listen: 127\.0\.0\.1:19890$/m)
+  assert.match(builtDnsRewritten, /^\s+- udp:\/\/127\.0\.0\.1:19890$/m)
+  assert.equal(builtDnsRewritten.includes('7874'), false)
 
   // 链式代理注入：克隆 US 落地节点并挂 dialer-proxy: "🚀 前置中转"，生成顶部双策略组且不污染纯地区组
   const chainRaw = [

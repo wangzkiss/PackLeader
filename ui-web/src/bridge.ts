@@ -293,6 +293,13 @@ export function queryWebPluginState(): void {
   }
 }
 
+/** 清理悬浮网页插件的 WebView2 缓存（可选是否同时清理登录态 Cookie / 本地存储） */
+export function clearWebPluginCache(includeCookies = false): boolean {
+  if (!wv) return false
+  wv.postMessage(JSON.stringify({ t: 'web-plugin', action: 'clear-cache', includeCookies }))
+  return true
+}
+
 export interface DetachedViewerPayload {
   cwd: string
   file: unknown

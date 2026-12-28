@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { clearWebPluginCache, hasWebView, onShellMessage } from '../bridge'
 import {
   DEFAULT_WEB_PLUGINS,
   makePluginId,
@@ -25,6 +26,37 @@ export function WebPluginSettings({
   const [url, setUrl] = useState('')
   const [mobile, setMobile] = useState(true)
   const [err, setErr] = useState('')
+  const [cachePanelOpen, setCachePanelOpen] = useState(false)
+  const [clearingCache, setClearingCache] = useState(false)
+  const [cacheFeedback, setCacheFeedback] = useState<{ ok: boolean; text: string } | null>(null)
+
+  useEffect(() => {
+    return onShellMessage((m) => {
+      if (m.t === 'web-plugin-cache-cleared') {
+        setClearingCache(false)
+        setCachePanelOpen(false)
+        setCacheFeedback({
+          ok: m.ok !== false,
+          text: typeof m.message === 'string' && m.message ? m.message : '缓存已清理',
+        })
+      }
+    })
+  }, [])
+
+  const triggerClearCache = (includeCookies: boolean) => {
+    if (clearingCache) return
+    if (!hasWebView()) {
+      setCacheFeedback({ ok: false, text: '清理 WebView2 缓存仅在桌面客户端中可用' })
+      return
+    }
+    setClearingCache(true)
+    setCacheFeedback(null)
+    const sent = clearWebPluginCache(includeCookies)
+    if (!sent) {
+      setClearingCache(false)
+      setCacheFeedback({ ok: false, text: '未连接到桌面客户端' })
+    }
+  }
 
   const startAdd = () => {
     setEditId(null)
@@ -113,6 +145,18 @@ export function WebPluginSettings({
           </div>
         </div>
         <div className="wp-head-acts">
+          <button
+            type="button"
+            className={`ghost wp-btn-sm${cachePanelOpen ? ' active' : ''}`}
+            disabled={clearingCache}
+            onClick={() => {
+              setCacheFeedback(null)
+              setCachePanelOpen((v) => !v)
+            }}
+            title="清理悬浮网页插件的 WebView2 磁盘缓存或登录态"
+          >
+            {clearingCache ? '清理中…' : '清理缓存'}
+          </button>
           <button type="button" className="ghost wp-btn-sm" onClick={resetDefaults} title="恢复默认预置网址">
             恢复默认
           </button>
@@ -121,6 +165,46 @@ export function WebPluginSettings({
           </button>
         </div>
       </div>
+
+      {cachePanelOpen && (
+        <div className="wp-cache-bar">
+          <div className="wp-cache-desc">
+            所有悬浮网页插件共享独立 WebView2 数据目录（<code>webview2-plugins</code>）。选择清理范围：
+          </div>
+          <div className="wp-cache-acts">
+            <button
+              type="button"
+              className="wp-btn-sm"
+              disabled={clearingCache}
+              onClick={() => triggerClearCache(false)}
+              title="清除页面磁盘缓存、CacheStorage 和 ServiceWorker，保留登录态"
+            >
+              仅清理页面缓存（保留登录态）
+            </button>
+            <button
+              type="button"
+              className="wp-btn-sm danger"
+              disabled={clearingCache}
+              onClick={() => triggerClearCache(true)}
+              title="同时清除 Cookie、LocalStorage、IndexedDB 等数据，需重新登录"
+            >
+              清理缓存 + 登录态
+            </button>
+            <button
+              type="button"
+              className="ghost wp-btn-sm"
+              disabled={clearingCache}
+              onClick={() => setCachePanelOpen(false)}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {cacheFeedback && (
+        <div className={`wp-cache-msg${cacheFeedback.ok ? ' ok' : ' err'}`}>{cacheFeedback.text}</div>
+      )}
 
       <div className="gen-card">
         {plugins.length === 0 && (

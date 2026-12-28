@@ -115,6 +115,113 @@ namespace PackLeader
             }
         }
 
+        public async void ClearCacheAsync(bool includeCookies, Action<bool, string> onDone)
+        {
+            try
+            {
+                CoreWebView2 activeCore = null;
+                foreach (WebPluginForm f in _forms.Values)
+                {
+                    if (f != null && !f.IsDisposed && f.Core != null)
+                    {
+                        activeCore = f.Core;
+                        break;
+                    }
+                }
+
+                if (activeCore != null && activeCore.Profile != null)
+                {
+                    CoreWebView2BrowsingDataKinds kinds =
+                        CoreWebView2BrowsingDataKinds.DiskCache |
+                        CoreWebView2BrowsingDataKinds.CacheStorage |
+                        CoreWebView2BrowsingDataKinds.ServiceWorkers;
+                    if (includeCookies)
+                    {
+                        kinds |=
+                            CoreWebView2BrowsingDataKinds.Cookies |
+                            CoreWebView2BrowsingDataKinds.LocalStorage |
+                            CoreWebView2BrowsingDataKinds.IndexedDb |
+                            CoreWebView2BrowsingDataKinds.AllDomStorage;
+                    }
+                    await activeCore.Profile.ClearBrowsingDataAsync(kinds);
+                    foreach (WebPluginForm f in _forms.Values)
+                    {
+                        if (f != null && !f.IsDisposed && f.Visible)
+                        {
+                            f.ReloadIfReady();
+                        }
+                    }
+                    if (onDone != null)
+                    {
+                        onDone(true, includeCookies ? "已清理悬浮网页插件缓存与登录态" : "已清理悬浮网页插件页面缓存（保留登录态）");
+                    }
+                    return;
+                }
+
+                // 尚未打开任何浮窗时，直接清理磁盘缓存目录
+                string dir = _userDataDir;
+                bool fullClear = includeCookies;
+                _envTask = null;
+                await Task.Run(() =>
+                {
+                    if (!Directory.Exists(dir)) return;
+                    if (fullClear)
+                    {
+                        TryDeleteDirectoryContents(dir);
+                        return;
+                    }
+                    string defProfile = Path.Combine(dir, "EBWebView", "Default");
+                    string[] cacheDirs = new string[]
+                    {
+                        Path.Combine(defProfile, "Cache"),
+                        Path.Combine(defProfile, "Code Cache"),
+                        Path.Combine(defProfile, "GPUCache"),
+                        Path.Combine(defProfile, "Service Worker"),
+                        Path.Combine(defProfile, "CacheStorage"),
+                        Path.Combine(dir, "EBWebView", "GrShaderCache"),
+                        Path.Combine(dir, "EBWebView", "GraphiteDawnCache"),
+                        Path.Combine(dir, "EBWebView", "ShaderCache"),
+                    };
+                    foreach (string cd in cacheDirs)
+                    {
+                        if (Directory.Exists(cd)) TryDeleteDirectory(cd);
+                    }
+                });
+                if (onDone != null)
+                {
+                    onDone(true, includeCookies ? "已清理悬浮网页插件缓存与登录态" : "已清理悬浮网页插件页面缓存（保留登录态）");
+                }
+            }
+            catch (Exception ex)
+            {
+                if (onDone != null)
+                {
+                    onDone(false, "清理悬浮网页插件缓存失败：" + ex.Message);
+                }
+            }
+        }
+
+        private static void TryDeleteDirectory(string path)
+        {
+            try { Directory.Delete(path, true); } catch { }
+        }
+
+        private static void TryDeleteDirectoryContents(string path)
+        {
+            try
+            {
+                foreach (string f in Directory.GetFiles(path))
+                {
+                    try { File.Delete(f); } catch { }
+                }
+                foreach (string d in Directory.GetDirectories(path))
+                {
+                    try { Directory.Delete(d, true); } catch { }
+                }
+            }
+            catch { }
+        }
+
         public List<string> VisibleIds()
         {
             List<string> ids = new List<string>();
@@ -421,6 +528,23 @@ namespace PackLeader
                 core.Settings.UserAgent = _mobile
                     ? MobileUserAgent
                     : (!string.IsNullOrEmpty(_defaultUserAgent) ? _defaultUserAgent : core.Settings.UserAgent);
+            }
+            catch { }
+        }
+
+        public CoreWebView2 Core
+        {
+            get { return _webReady && _web != null ? _web.CoreWebView2 : null; }
+        }
+
+        public void ReloadIfReady()
+        {
+            try
+            {
+                if (_webReady && _web != null && _web.CoreWebView2 != null)
+                {
+                    _web.CoreWebView2.Reload();
+                }
             }
             catch { }
         }

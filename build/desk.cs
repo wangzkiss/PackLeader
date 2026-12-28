@@ -1271,6 +1271,27 @@ namespace PackLeader
                     PostWebPluginState(_webPlugins.VisibleIds());
                     return;
                 }
+                if (act == "clear-cache")
+                {
+                    bool includeCookies = json.IndexOf("\"includeCookies\":true", StringComparison.Ordinal) >= 0;
+                    _webPlugins.ClearCacheAsync(includeCookies, (ok, msg) =>
+                    {
+                        try
+                        {
+                            BeginInvoke((Action)delegate
+                            {
+                                if (_web == null || _web.CoreWebView2 == null) return;
+                                string res = "{\"t\":\"web-plugin-cache-cleared\",\"ok\":" + (ok ? "true" : "false") +
+                                    ",\"message\":" + SimpleJson.Quote(msg ?? "") + "}";
+                                try { _web.CoreWebView2.PostWebMessageAsJson(res); } catch { }
+                                string toast = "{\"t\":\"toast\",\"text\":" + SimpleJson.Quote(msg ?? "") + "}";
+                                try { _web.CoreWebView2.PostWebMessageAsJson(toast); } catch { }
+                            });
+                        }
+                        catch { }
+                    });
+                    return;
+                }
                 WebPluginSpec spec = new WebPluginSpec
                 {
                     Id = id,

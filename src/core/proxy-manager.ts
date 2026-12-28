@@ -27,7 +27,6 @@ import { DEFAULT_UPDATE_FEED_URL } from './updater.ts'
 
 const execFileAsync = promisify(execFile)
 
-export type ProxyDriver = 'managed' | 'external'
 export type ProxyMode = 'rule' | 'global' | 'direct'
 
 export interface SubscriptionInfo {
@@ -49,13 +48,10 @@ export interface ProxyProfile {
 }
 
 export interface ProxyConfig {
-  driver: ProxyDriver
   mode: ProxyMode
   mixedPort: number
   corePath?: string
-  externalControllerUrl?: string
-  externalSecret?: string
-  externalProxyUrl?: string
+  tunMode: boolean
   proxyPackLeader: boolean
   systemProxy: boolean
   noProxy: string
@@ -90,20 +86,17 @@ export interface ProxyConnectionItem {
 
 export interface ProxyStatusPayload {
   running: boolean
-  driver: ProxyDriver
   mode: ProxyMode
   coreInstalled: boolean
   corePath: string
   mixedPort: number
   controllerUrl: string
   proxyUrl: string
+  tunMode: boolean
   proxyPackLeader: boolean
   systemProxy: boolean
   noProxy: string
   customRules: string[]
-  externalControllerUrl: string
-  externalSecretSet: boolean
-  externalProxyUrl: string
   activeProfileId: string
   profiles: Array<Omit<ProxyProfile, 'url'> & { hasUrl: boolean; urlMasked?: string }>
   traffic?: { up: number; down: number }
@@ -118,9 +111,9 @@ export const MIHOMO_ASSET_FILENAME = 'mihomo_windows_amd64.zip'
 export const MIHOMO_FALLBACK_VERSION = 'v1.19.36'
 
 const DEFAULT_CONFIG: ProxyConfig = {
-  driver: 'managed',
   mode: 'rule',
   mixedPort: 17890,
+  tunMode: false,
   proxyPackLeader: true,
   systemProxy: false,
   noProxy: DEFAULT_NO_PROXY,
@@ -215,6 +208,7 @@ const OVERRIDE_TOP_KEYS = new Set([
   'external-controller-unix',
   'external-controller-pipe',
   'secret',
+  'tun',
 ])
 
 /**
@@ -230,6 +224,7 @@ export function buildRuntimeYaml(
     controllerAddr: string
     secret: string
     mode: ProxyMode
+    tunMode?: boolean
     customRules?: string[]
   },
 ): string {
@@ -263,16 +258,87 @@ export function buildRuntimeYaml(
     `mode: ${opts.mode}`,
     `external-controller: ${opts.controllerAddr}`,
     `secret: ${JSON.stringify(opts.secret)}`,
-    '',
   ]
 
-  const rules = (opts.customRules ?? []).map((r) => r.trim()).filter((r) => r && !r.startsWith('#'))
+  if (opts.tunMode) {
+    header.push(
+      'tun:',
+      '  enable: true',
+      '  stack: system',
+      '  auto-route: true',
+      '  auto-detect-interface: true',
+      '  dns-hijack:',
+      '    - any:53',
+      '    - tcp://any:53',
+      '  route-exclude-address:',
+      '    - 10.0.0.0/8',
+      '    - 172.16.0.0/12',
+      '    - 192.168.0.0/16',
+      '    - 127.0.0.0/8',
+    )
+    // TUN 劫持 53 端口依赖 dns.enable=true；若原订阅未开启 DNS，自动补齐一套安全的 fake-ip DNS
+    const dnsIdx = out.findIndex((l) => /^dns\s*:/i.test(l))
+    let dnsEnabled = false
+    if (dnsIdx >= 0) {
+      for (let j = dnsIdx + 1; j < out.length; j++) {
+        const probe = out[j]!
+        if (/^[A-Za-z0-9_-]+\s*:/.test(probe)) break
+        if (/^\s+enable\s*:\s*true\b/i.test(probe)) {
+          dnsEnabled = true
+          break
+        }
+      }
+    }
+    if (!dnsEnabled) {
+      if (dnsIdx >= 0) {
+        let endIdx = dnsIdx + 1
+        while (endIdx < out.length && !/^[A-Za-z0-9_-]+\s*:/.test(out[endIdx]!)) endIdx++
+        out.splice(dnsIdx, endIdx - dnsIdx)
+      }
+      header.push(
+        'dns:',
+        '  enable: true',
+        '  enhanced-mode: fake-ip',
+        '  fake-ip-range: 198.18.0.1/16',
+        '  default-nameserver:',
+        '    - 223.5.5.5',
+        '    - 119.29.29.29',
+        '  nameserver:',
+        '    - 223.5.5.5',
+        '    - 119.29.29.29',
+        '  fallback:',
+        '    - 1.1.1.1',
+        '    - 8.8.8.8',
+        '  fake-ip-filter:',
+        '    - "*.lan"',
+        '    - "*.local"',
+        '    - "+.everhomes.com"',
+        '    - "+.zuolin.com"',
+      )
+    }
+  }
+  header.push('')
+
+  const rules = (opts.customRules ?? [])
+    .map((r) => r.trim().replace(/^-\s*/, '').trim())
+    .filter((r) => r && !r.startsWith('#'))
   if (rules.length > 0) {
-    const ruleLines = rules.map((r) => (r.startsWith('-') ? `  ${r}` : `  - ${r}`))
     const rulesIdx = out.findIndex((l) => /^rules\s*:\s*(#.*)?$/i.test(l.trimEnd()))
     if (rulesIdx >= 0) {
+      // 必须严格对齐原订阅 `rules:` 下首条规则的缩进（不少机场订阅用 1 空格 `" - "` 或 0 空格 `"- "`），
+      // 混用缩进会导致 Mihomo 的 yaml.v3 直接报 did not find expected key
+      let indent = '  '
+      for (let j = rulesIdx + 1; j < out.length; j++) {
+        const probe = out[j]!
+        if (!probe.trim() || /^\s*#/.test(probe)) continue
+        const m = /^(\s*)-\s/.exec(probe)
+        if (m) indent = m[1]!
+        break
+      }
+      const ruleLines = rules.map((r) => `${indent}- ${r}`)
       out.splice(rulesIdx + 1, 0, ...ruleLines)
     } else {
+      const ruleLines = rules.map((r) => `  - ${r}`)
       out.push('', 'rules:', ...ruleLines, '  - MATCH,DIRECT')
     }
   }
@@ -426,6 +492,7 @@ export class ProxyManager {
 
   private cfg: ProxyConfig = { ...DEFAULT_CONFIG, customRules: [], profiles: [] }
   private child: ChildProcess | null = null
+  private elevatedPid: number | null = null
   private running = false
   private activeMixedPort = 17890
   private activeControllerUrl = ''
@@ -450,7 +517,6 @@ export class ProxyManager {
   }
 
   private registerSecrets(): void {
-    if (this.cfg.externalSecret) registerSecret(this.cfg.externalSecret)
     for (const p of this.cfg.profiles) {
       if (p.url) registerSecret(p.url)
     }
@@ -462,9 +528,9 @@ export class ProxyManager {
       this.cfg = {
         ...DEFAULT_CONFIG,
         ...raw,
-        driver: raw.driver === 'external' ? 'external' : 'managed',
         mode: raw.mode === 'global' || raw.mode === 'direct' ? raw.mode : 'rule',
         mixedPort: typeof raw.mixedPort === 'number' && raw.mixedPort > 1024 && raw.mixedPort < 65535 ? raw.mixedPort : 17890,
+        tunMode: raw.tunMode === true,
         proxyPackLeader: raw.proxyPackLeader !== false,
         systemProxy: raw.systemProxy === true,
         noProxy: typeof raw.noProxy === 'string' && raw.noProxy.trim() ? raw.noProxy.trim() : DEFAULT_NO_PROXY,
@@ -593,10 +659,16 @@ export class ProxyManager {
 
   private currentProxyUrl(): string {
     if (!this.running) return ''
-    if (this.cfg.driver === 'external') {
-      return (this.cfg.externalProxyUrl ?? '').trim() || `http://127.0.0.1:${this.cfg.mixedPort}`
-    }
     return `http://127.0.0.1:${this.activeMixedPort}`
+  }
+
+  /** 仅单测用：注入模拟 Controller 以验证 REST 客户端与环境变量透传 */
+  attachMockControllerForTest(opts: { controllerUrl: string; secret?: string; mixedPort?: number }): void {
+    this.activeControllerUrl = opts.controllerUrl
+    this.activeSecret = opts.secret ?? ''
+    this.activeMixedPort = opts.mixedPort ?? this.cfg.mixedPort
+    this.running = true
+    this.applyEnvProxy()
   }
 
   private applyEnvProxy(): void {
@@ -664,20 +736,7 @@ export class ProxyManager {
     if (this.running) return this.status()
     this.lastError = ''
 
-    if (this.cfg.driver === 'external') {
-      const ctrl = (this.cfg.externalControllerUrl ?? '').trim()
-      if (!ctrl) throw new Error('请先填写外部 Clash Controller 地址（如 http://127.0.0.1:9090）')
-      this.activeControllerUrl = /^https?:\/\//i.test(ctrl) ? ctrl : `http://${ctrl}`
-      this.activeSecret = (this.cfg.externalSecret ?? '').trim()
-      await this.apiFetch('/version', undefined, 5_000)
-      this.running = true
-      this.applyEnvProxy()
-      await this.syncSystemProxy()
-      this.pushLog(`已连接外部代理控制器：${this.activeControllerUrl}`)
-      return this.status()
-    }
-
-    // 托管模式：检查内核 → 合成 runtime.yaml → 启动子进程 → 等待控制器就绪
+    // 检查内置内核 → 合成 runtime.yaml → 启动子进程 → 等待控制器就绪
     let coreBin = this.resolveCoreBinary()
     if (!coreBin) {
       const dl = await this.installCore(feedUrl)
@@ -700,53 +759,89 @@ export class ProxyManager {
       controllerAddr: `127.0.0.1:${ctrlPort}`,
       secret,
       mode: this.cfg.mode,
+      tunMode: this.cfg.tunMode,
       customRules: this.cfg.customRules,
     })
     await mkdir(this.proxyDataDir, { recursive: true })
     const runtimePath = join(this.proxyDataDir, 'runtime.yaml')
     await writeFile(runtimePath, runtimeYaml, 'utf8')
 
-    const child = spawn(coreBin, ['-d', this.proxyDataDir, '-f', runtimePath], {
-      cwd: this.proxyDataDir,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    this.child = child
+    let isAdmin = false
+    if (process.platform === 'win32' && this.cfg.tunMode) {
+      try {
+        await execFileAsync('net', ['session'], { windowsHide: true, timeout: 3_000 })
+        isAdmin = true
+      } catch {
+        isAdmin = false
+      }
+    }
+
     this.activeMixedPort = mixedPort
     this.activeControllerUrl = `http://127.0.0.1:${ctrlPort}`
     this.activeSecret = secret
 
-    child.stdout?.on('data', (b: Buffer) => {
-      for (const l of b.toString('utf8').split(/\r?\n/)) this.pushLog(l)
-    })
-    child.stderr?.on('data', (b: Buffer) => {
-      for (const l of b.toString('utf8').split(/\r?\n/)) this.pushLog(l)
-    })
-    child.once('exit', (code) => {
-      if (this.child === child) {
-        this.child = null
-        const wasRunning = this.running
-        this.running = false
-        this.applyEnvProxy()
-        void this.syncSystemProxy()
-        if (wasRunning && code && code !== 0) {
-          this.lastError = `代理内核异常退出（exit=${code}）`
-          this.pushLog(this.lastError)
-        }
+    if (process.platform === 'win32' && this.cfg.tunMode && !isAdmin) {
+      // Windows 虚拟网卡（Wintun）需要管理员权限：通过 UAC 提权启动 mihomo.exe，Host 经 127.0.0.1 Controller 通信
+      this.pushLog('正在请求 Windows 管理员权限以开启虚拟网卡（TUN 模式）…')
+      const esc = (s: string) => s.replace(/'/g, "''")
+      const ps = [
+        `$p = Start-Process -FilePath '${esc(coreBin)}'`,
+        `-ArgumentList @('-d', '${esc(this.proxyDataDir)}', '-f', '${esc(runtimePath)}')`,
+        `-WorkingDirectory '${esc(this.proxyDataDir)}'`,
+        '-Verb RunAs -WindowStyle Hidden -PassThru',
+        '; if ($p) { Write-Output $p.Id }',
+      ].join(' ')
+      try {
+        const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', ps], {
+          windowsHide: true,
+          timeout: 30_000,
+        })
+        const pid = Number(stdout.trim())
+        this.elevatedPid = Number.isInteger(pid) && pid > 0 ? pid : null
+      } catch (e) {
+        this.activeControllerUrl = ''
+        this.activeSecret = ''
+        throw new Error(`虚拟网卡需要管理员权限，UAC 授权已取消或失败：${(e as Error).message}`)
       }
-    })
+    } else {
+      const child = spawn(coreBin, ['-d', this.proxyDataDir, '-f', runtimePath], {
+        cwd: this.proxyDataDir,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      this.child = child
+      child.stdout?.on('data', (b: Buffer) => {
+        for (const l of b.toString('utf8').split(/\r?\n/)) this.pushLog(l)
+      })
+      child.stderr?.on('data', (b: Buffer) => {
+        for (const l of b.toString('utf8').split(/\r?\n/)) this.pushLog(l)
+      })
+      child.once('exit', (code) => {
+        if (this.child === child) {
+          this.child = null
+          const wasRunning = this.running
+          this.running = false
+          this.applyEnvProxy()
+          void this.syncSystemProxy()
+          if (wasRunning && code && code !== 0) {
+            this.lastError = `代理内核异常退出（exit=${code}）`
+            this.pushLog(this.lastError)
+          }
+        }
+      })
+    }
 
-    // 轮询等待 Controller 就绪（最长 6 秒）
-    const deadline = Date.now() + 6_000
+    // 轮询等待 Controller 就绪（提权模式放宽至 12 秒，普通模式 6 秒）
+    const deadline = Date.now() + (this.elevatedPid ? 12_000 : 6_000)
     let ready = false
     while (Date.now() < deadline) {
-      if (!this.child || this.child.exitCode !== null) break
+      if (this.child && this.child.exitCode !== null) break
       try {
         await this.apiFetch('/version', undefined, 800)
         ready = true
         break
       } catch {
-        await new Promise((r) => setTimeout(r, 200))
+        await new Promise((r) => setTimeout(r, 250))
       }
     }
     if (!ready) {
@@ -758,7 +853,9 @@ export class ProxyManager {
     this.running = true
     this.applyEnvProxy()
     await this.syncSystemProxy()
-    this.pushLog(`代理已启动（端口 127.0.0.1:${mixedPort}，模式 ${this.cfg.mode}）`)
+    this.pushLog(
+      `代理已启动（端口 127.0.0.1:${mixedPort}，模式 ${this.cfg.mode}${this.cfg.tunMode ? '，虚拟网卡 TUN 已开启' : ''}）`,
+    )
 
     // 恢复上次记住的策略组节点选择
     if (profile.selectedMap) {
@@ -775,6 +872,13 @@ export class ProxyManager {
   }
 
   async stop(): Promise<ProxyStatusPayload> {
+    const hadTun = this.running && this.cfg.tunMode && Boolean(this.activeControllerUrl)
+    if (hadTun) {
+      // 优先通过 127.0.0.1 Controller API 立刻关闭虚拟网卡，确保无需二次 UAC 即可瞬间释放 Wintun 与路由
+      await this.apiFetch('/configs', { method: 'PATCH', body: JSON.stringify({ tun: { enable: false } }) }, 2_000).catch(
+        () => {},
+      )
+    }
     this.running = false
     this.applyEnvProxy()
     await this.syncSystemProxy()
@@ -783,6 +887,15 @@ export class ProxyManager {
       this.child = null
       killProcessTree(c)
     }
+    if (this.elevatedPid) {
+      const pid = this.elevatedPid
+      this.elevatedPid = null
+      try {
+        process.kill(pid)
+      } catch {
+        /* 非管理员进程无法直接强杀提权 PID，但前面已通过 Controller 关闭 TUN 虚拟网卡，不会影响网络 */
+      }
+    }
     this.activeControllerUrl = ''
     this.activeSecret = ''
     this.pushLog('代理已停止')
@@ -790,23 +903,16 @@ export class ProxyManager {
   }
 
   async updateSettings(patch: {
-    driver?: ProxyDriver
     mode?: ProxyMode
     mixedPort?: number
     corePath?: string
-    externalControllerUrl?: string
-    externalSecret?: string
-    externalProxyUrl?: string
+    tunMode?: boolean
     proxyPackLeader?: boolean
     systemProxy?: boolean
     noProxy?: string
     customRules?: string[]
   }): Promise<ProxyStatusPayload> {
     let needRestart = false
-    if (patch.driver === 'managed' || patch.driver === 'external') {
-      if (this.cfg.driver !== patch.driver) needRestart = this.running
-      this.cfg.driver = patch.driver
-    }
     if (patch.mode === 'rule' || patch.mode === 'global' || patch.mode === 'direct') {
       this.cfg.mode = patch.mode
       if (this.running) {
@@ -822,17 +928,16 @@ export class ProxyManager {
       if (p) this.cfg.corePath = p
       else delete this.cfg.corePath
     }
-    if (typeof patch.externalControllerUrl === 'string') this.cfg.externalControllerUrl = patch.externalControllerUrl.trim()
-    if (typeof patch.externalSecret === 'string' && patch.externalSecret.trim()) {
-      this.cfg.externalSecret = patch.externalSecret.trim()
+    if (typeof patch.tunMode === 'boolean' && this.cfg.tunMode !== patch.tunMode) {
+      this.cfg.tunMode = patch.tunMode
+      if (this.running) needRestart = true
     }
-    if (typeof patch.externalProxyUrl === 'string') this.cfg.externalProxyUrl = patch.externalProxyUrl.trim()
     if (typeof patch.proxyPackLeader === 'boolean') this.cfg.proxyPackLeader = patch.proxyPackLeader
     if (typeof patch.systemProxy === 'boolean') this.cfg.systemProxy = patch.systemProxy
     if (typeof patch.noProxy === 'string') this.cfg.noProxy = patch.noProxy.trim() || DEFAULT_NO_PROXY
     if (Array.isArray(patch.customRules)) {
       this.cfg.customRules = patch.customRules.map((r) => String(r).trim()).filter(Boolean)
-      if (this.running && this.cfg.driver === 'managed') needRestart = true
+      if (this.running) needRestart = true
     }
 
     await this.save()
@@ -913,7 +1018,7 @@ export class ProxyManager {
     const info = parseSubscriptionUserinfo(resp.headers.get('subscription-userinfo'))
     if (info) p.info = info
     await this.save()
-    if (this.running && this.cfg.driver === 'managed' && this.cfg.activeProfileId === id) {
+    if (this.running && this.cfg.activeProfileId === id) {
       await this.stop()
       await this.start()
     }
@@ -924,7 +1029,7 @@ export class ProxyManager {
     if (!this.cfg.profiles.some((p) => p.id === id)) throw new Error('未找到指定订阅')
     this.cfg.activeProfileId = id
     await this.save()
-    if (this.running && this.cfg.driver === 'managed') {
+    if (this.running) {
       await this.stop()
       await this.start()
     }
@@ -1080,20 +1185,17 @@ export class ProxyManager {
     const traffic = withTraffic && this.running ? await this.sampleTraffic() : undefined
     return {
       running: this.running,
-      driver: this.cfg.driver,
       mode: this.cfg.mode,
       coreInstalled: Boolean(corePath),
       corePath,
-      mixedPort: this.running && this.cfg.driver === 'managed' ? this.activeMixedPort : this.cfg.mixedPort,
+      mixedPort: this.running ? this.activeMixedPort : this.cfg.mixedPort,
       controllerUrl: this.activeControllerUrl,
       proxyUrl: this.currentProxyUrl(),
+      tunMode: this.cfg.tunMode,
       proxyPackLeader: this.cfg.proxyPackLeader,
       systemProxy: this.cfg.systemProxy,
       noProxy: this.cfg.noProxy,
       customRules: [...this.cfg.customRules],
-      externalControllerUrl: this.cfg.externalControllerUrl ?? '',
-      externalSecretSet: Boolean(this.cfg.externalSecret),
-      externalProxyUrl: this.cfg.externalProxyUrl ?? '',
       activeProfileId: this.cfg.activeProfileId ?? '',
       profiles: this.cfg.profiles.map((p) => ({
         id: p.id,

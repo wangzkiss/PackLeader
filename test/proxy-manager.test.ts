@@ -53,6 +53,30 @@ test('proxy-manager: buildRuntimeYaml 剥离危险顶层键、注入受控参数
   const customIdx = built.indexOf('DOMAIN-SUFFIX,everhomes.com,DIRECT')
   const googleIdx = built.indexOf('DOMAIN-SUFFIX,google.com,PROXY')
   assert.ok(customIdx > 0 && googleIdx > customIdx)
+
+  // 回归：原订阅 rules 使用 1 空格缩进（" - "）时，前置规则必须严格对齐 1 空格，避免 yaml.v3 报错
+  const oneSpaceRaw = ['proxies: []', 'rules:', ' - DOMAIN,app.adjust.com,DIRECT', ' - MATCH,DIRECT'].join('\n')
+  const builtOneSpace = buildRuntimeYaml(oneSpaceRaw, {
+    mixedPort: 17890,
+    controllerAddr: '127.0.0.1:18890',
+    secret: 's',
+    mode: 'rule',
+    customRules: ['PROCESS-NAME,ToDesk.exe,DIRECT', '- IP-CIDR,106.55.0.0/16,DIRECT,no-resolve'],
+  })
+  assert.match(builtOneSpace, /^ - PROCESS-NAME,ToDesk\.exe,DIRECT$/m)
+  assert.match(builtOneSpace, /^ - IP-CIDR,106\.55\.0\.0\/16,DIRECT,no-resolve$/m)
+
+  // 开启 TUN 虚拟网卡模式：自动注入 tun: 与 fake-ip dns:（排除内网网段）
+  const builtTun = buildRuntimeYaml(oneSpaceRaw, {
+    mixedPort: 17890,
+    controllerAddr: '127.0.0.1:18890',
+    secret: 's',
+    mode: 'rule',
+    tunMode: true,
+  })
+  assert.match(builtTun, /^tun:\n  enable: true/m)
+  assert.match(builtTun, /10\.0\.0\.0\/8/)
+  assert.match(builtTun, /^dns:\n  enable: true\n  enhanced-mode: fake-ip/m)
 })
 
 test('proxy-manager: 外部控制器桥接、环境变量透传还原、测速切节点与 AI 工具门禁', async () => {
@@ -143,21 +167,22 @@ test('proxy-manager: 外部控制器桥接、环境变量透传还原、测速�
     const pm = new ProxyManager(dir)
     await pm.load()
     await pm.updateSettings({
-      driver: 'external',
-      externalControllerUrl: `http://127.0.0.1:${port}`,
-      externalSecret: 'my-secret',
-      externalProxyUrl: 'http://127.0.0.1:7890',
       proxyPackLeader: true,
       systemProxy: false,
     })
 
-    const st = await pm.start()
+    pm.attachMockControllerForTest({
+      controllerUrl: `http://127.0.0.1:${port}`,
+      secret: 'my-secret',
+      mixedPort: 17890,
+    })
+    const st = await pm.status()
     assert.equal(st.running, true)
-    assert.equal(seenAuth, 'Bearer my-secret')
-    assert.equal(process.env.HTTP_PROXY, 'http://127.0.0.1:7890')
+    assert.equal(process.env.HTTP_PROXY, 'http://127.0.0.1:17890')
     assert.equal(process.env.NO_PROXY, DEFAULT_NO_PROXY)
 
     const groups = await pm.getProxyGroups()
+    assert.equal(seenAuth, 'Bearer my-secret')
     assert.equal(groups.length, 1)
     assert.equal(groups[0]?.now, 'HK-01')
 

@@ -42,7 +42,6 @@ export function createProxyTools(proxyManager: ProxyManager): Tool[] {
           content: JSON.stringify(
             {
               running: st.running,
-              driver: st.driver,
               mode: st.mode,
               proxyUrl: st.proxyUrl,
               proxyPackLeader: st.proxyPackLeader,

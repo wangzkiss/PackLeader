@@ -21,20 +21,17 @@ export interface ProxyProfileView {
 
 export interface ProxyStatusView {
   running: boolean
-  driver: 'managed' | 'external'
   mode: 'rule' | 'global' | 'direct'
   coreInstalled: boolean
   corePath: string
   mixedPort: number
   controllerUrl: string
   proxyUrl: string
+  tunMode: boolean
   proxyPackLeader: boolean
   systemProxy: boolean
   noProxy: string
   customRules: string[]
-  externalControllerUrl: string
-  externalSecretSet: boolean
-  externalProxyUrl: string
   activeProfileId: string
   profiles: ProxyProfileView[]
   traffic?: { up: number; down: number }
@@ -113,17 +110,12 @@ export function ProxyModal({
   const [rulesDraft, setRulesDraft] = useState('')
   const [noProxyDraft, setNoProxyDraft] = useState('')
   const [corePathDraft, setCorePathDraft] = useState('')
-  const [extCtrlDraft, setExtCtrlDraft] = useState('')
-  const [extSecretDraft, setExtSecretDraft] = useState('')
-  const [extProxyDraft, setExtProxyDraft] = useState('')
   const [draftSynced, setDraftSynced] = useState(false)
 
   const syncDrafts = useCallback((st: ProxyStatusView) => {
     setRulesDraft(st.customRules.join('\n'))
     setNoProxyDraft(st.noProxy)
     setCorePathDraft(st.corePath)
-    setExtCtrlDraft(st.externalControllerUrl || 'http://127.0.0.1:9090')
-    setExtProxyDraft(st.externalProxyUrl || 'http://127.0.0.1:7890')
   }, [])
 
   useEffect(() => {
@@ -195,9 +187,10 @@ export function ProxyModal({
             <span className={`px-dot${status?.running ? ' on' : ''}`} />
             <span className="px-title">网络代理（Clash / Mihomo）</span>
             {status?.running && (
-              <span className="px-pill ok mono">
-                {status.driver === 'external' ? '外部桥接' : `127.0.0.1:${status.mixedPort}`}
-              </span>
+              <span className="px-pill ok mono">127.0.0.1:{status.mixedPort}</span>
+            )}
+            {status?.running && status?.tunMode && (
+              <span className="px-pill ok">TUN 虚拟网卡</span>
             )}
           </div>
           <button type="button" className="px-close" onClick={onClose} aria-label="关闭">
@@ -243,9 +236,7 @@ export function ProxyModal({
                   <div className="px-hero-sub mono">
                     {status?.running
                       ? `代理入口：${status.proxyUrl} · 模式：${status.mode.toUpperCase()}`
-                      : status?.driver === 'external'
-                        ? '外部桥接模式：直接复用本机已运行的 FlClash / Clash 控制器'
-                        : '内置托管模式：Host 独立管理 Mihomo 内核，退出自动清理'}
+                      : '内置 Mihomo 内核：由 PackLeader 独立托管，退出自动清理并还原代理'}
                   </div>
                 </div>
                 <div className="px-hero-acts">
@@ -290,6 +281,24 @@ export function ProxyModal({
 
                 <div className="px-row">
                   <div>
+                    <div className="px-lbl">虚拟网卡（TUN 模式）</div>
+                    <div className="px-hint">
+                      创建 Wintun 虚拟网卡接管全局 TCP/UDP/gRPC 流量（Antigravity CLI 推荐开启；首次开启会弹一次管理员授权，内网网段自动排除直连）。
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(status?.tunMode)}
+                    className={`sch-switch${status?.tunMode ? ' on' : ''}`}
+                    onClick={() => void sendCmd({ cmd: 'proxy-settings', tunMode: !status?.tunMode })}
+                  >
+                    <span className="sch-switch-thumb" />
+                  </button>
+                </div>
+
+                <div className="px-row">
+                  <div>
                     <div className="px-lbl">代理 PackLeader 与 CLI（推荐）</div>
                     <div className="px-hint">
                       通过环境变量接管海外大模型 / Antigravity / Codex 流量，内网地址走 NO_PROXY 自动直连，零断网风险。
@@ -326,112 +335,47 @@ export function ProxyModal({
               </div>
 
               <div className="px-card">
-                <div className="px-row">
-                  <span className="px-lbl">运行驱动</span>
-                  <div className="px-seg">
-                    <button
-                      type="button"
-                      className={`px-seg-btn${(status?.driver ?? 'managed') === 'managed' ? ' active' : ''}`}
-                      onClick={() => void sendCmd({ cmd: 'proxy-settings', driver: 'managed' })}
-                    >
-                      内置 Mihomo 内核
-                    </button>
-                    <button
-                      type="button"
-                      className={`px-seg-btn${status?.driver === 'external' ? ' active' : ''}`}
-                      onClick={() => void sendCmd({ cmd: 'proxy-settings', driver: 'external' })}
-                    >
-                      连接外部 Clash / FlClash
-                    </button>
-                  </div>
-                </div>
-
-                {(status?.driver ?? 'managed') === 'managed' ? (
-                  <div className="px-col">
-                    <div className="px-row">
-                      <span className="px-hint">
-                        内核状态：
-                        {status?.coreInstalled ? (
-                          <span className="px-ok mono">已就绪 ({status.corePath})</span>
-                        ) : (
-                          '未下载（启动时自动下载或手动指定路径）'
-                        )}
-                      </span>
-                      {!status?.coreInstalled && (
-                        <button
-                          type="button"
-                          className="px-btn primary"
-                          disabled={coreInstalling}
-                          onClick={() => {
-                            setCoreInstalling(true)
-                            void sendCmd({ cmd: 'proxy-install-core' })
-                          }}
-                        >
-                          {coreInstalling ? '下载中…' : '一键下载 Mihomo 内核'}
-                        </button>
+                <div className="px-col">
+                  <div className="px-row">
+                    <span className="px-hint">
+                      内置内核状态：
+                      {status?.coreInstalled ? (
+                        <span className="px-ok mono">已就绪 ({status.corePath})</span>
+                      ) : (
+                        '未下载（启动时自动下载或手动指定路径）'
                       )}
-                    </div>
-                    <div className="px-inline-form">
-                      <input
-                        type="text"
-                        className="px-input mono"
-                        placeholder="可选：手动指定本机 mihomo.exe 完整路径…"
-                        value={corePathDraft}
-                        onChange={(e) => setCorePathDraft(e.target.value)}
-                      />
-                      <button
-                        type="button"
-                        className="px-btn"
-                        onClick={() => void sendCmd({ cmd: 'proxy-settings', corePath: corePathDraft.trim() })}
-                      >
-                        保存路径
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="px-col">
-                    <div className="px-inline-form">
-                      <input
-                        type="text"
-                        className="px-input mono"
-                        placeholder="External Controller 地址（如 http://127.0.0.1:9090）"
-                        value={extCtrlDraft}
-                        onChange={(e) => setExtCtrlDraft(e.target.value)}
-                      />
-                      <input
-                        type="password"
-                        className="px-input mono"
-                        placeholder={status?.externalSecretSet ? '已配置 Secret（留空保持不变）' : 'Controller Secret（可选）'}
-                        value={extSecretDraft}
-                        onChange={(e) => setExtSecretDraft(e.target.value)}
-                      />
-                    </div>
-                    <div className="px-inline-form">
-                      <input
-                        type="text"
-                        className="px-input mono"
-                        placeholder="本地混合代理地址（如 http://127.0.0.1:7890）"
-                        value={extProxyDraft}
-                        onChange={(e) => setExtProxyDraft(e.target.value)}
-                      />
+                    </span>
+                    {!status?.coreInstalled && (
                       <button
                         type="button"
                         className="px-btn primary"
+                        disabled={coreInstalling}
                         onClick={() => {
-                          void sendCmd({
-                            cmd: 'proxy-settings',
-                            externalControllerUrl: extCtrlDraft.trim(),
-                            ...(extSecretDraft.trim() ? { externalSecret: extSecretDraft.trim() } : {}),
-                            externalProxyUrl: extProxyDraft.trim(),
-                          })
-                          setExtSecretDraft('')
+                          setCoreInstalling(true)
+                          void sendCmd({ cmd: 'proxy-install-core' })
                         }}
                       >
-                        保存外部配置
+                        {coreInstalling ? '下载中…' : '一键下载 Mihomo 内核'}
                       </button>
-                    </div>
+                    )}
                   </div>
-                )}
+                  <div className="px-inline-form">
+                    <input
+                      type="text"
+                      className="px-input mono"
+                      placeholder="可选：手动指定本机 mihomo.exe 完整路径…"
+                      value={corePathDraft}
+                      onChange={(e) => setCorePathDraft(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="px-btn"
+                      onClick={() => void sendCmd({ cmd: 'proxy-settings', corePath: corePathDraft.trim() })}
+                    >
+                      保存路径
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           )}

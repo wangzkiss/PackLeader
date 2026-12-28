@@ -2,7 +2,7 @@
  * Host 网络代理插件命令处理器（proxy-*）。
  */
 
-import type { ProxyDriver, ProxyManager, ProxyMode } from '../../core/proxy-manager.ts'
+import type { ProxyManager, ProxyMode } from '../../core/proxy-manager.ts'
 import type { SendEvent } from '../protocol.ts'
 
 export interface ProxyCommandCtx {
@@ -35,7 +35,7 @@ export async function handleProxyCommand(
         send({ type: 'proxy-status', status: st })
         send({
           type: 'notice',
-          text: `网络代理已启动（${st.driver === 'external' ? '外部控制器' : `127.0.0.1:${st.mixedPort}`}，模式=${st.mode}）`,
+          text: `网络代理已启动（127.0.0.1:${st.mixedPort}，模式=${st.mode}${st.tunMode ? '，虚拟网卡 TUN 已开启' : ''}）`,
         })
       } catch (e) {
         send({ type: 'proxy-status', status: await proxyManager.status() })
@@ -52,13 +52,10 @@ export async function handleProxyCommand(
     case 'proxy-settings': {
       try {
         const st = await proxyManager.updateSettings({
-          ...(cmd.driver === 'managed' || cmd.driver === 'external' ? { driver: cmd.driver as ProxyDriver } : {}),
           ...(cmd.mode === 'rule' || cmd.mode === 'global' || cmd.mode === 'direct' ? { mode: cmd.mode as ProxyMode } : {}),
           ...(typeof cmd.mixedPort === 'number' ? { mixedPort: cmd.mixedPort } : {}),
           ...(typeof cmd.corePath === 'string' ? { corePath: cmd.corePath } : {}),
-          ...(typeof cmd.externalControllerUrl === 'string' ? { externalControllerUrl: cmd.externalControllerUrl } : {}),
-          ...(typeof cmd.externalSecret === 'string' ? { externalSecret: cmd.externalSecret } : {}),
-          ...(typeof cmd.externalProxyUrl === 'string' ? { externalProxyUrl: cmd.externalProxyUrl } : {}),
+          ...(typeof cmd.tunMode === 'boolean' ? { tunMode: cmd.tunMode } : {}),
           ...(typeof cmd.proxyPackLeader === 'boolean' ? { proxyPackLeader: cmd.proxyPackLeader } : {}),
           ...(typeof cmd.systemProxy === 'boolean' ? { systemProxy: cmd.systemProxy } : {}),
           ...(typeof cmd.noProxy === 'string' ? { noProxy: cmd.noProxy } : {}),

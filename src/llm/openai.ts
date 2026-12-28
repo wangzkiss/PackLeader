@@ -54,6 +54,14 @@ export function isResponsesRequiredError(status: number, detail: string): boolea
   )
 }
 
+/** 识别模型网关不支持当前 reasoning_effort 取值（如拒绝 'medium' 仅认 off/low/high/xhigh）的 400/422 报错 */
+export function isUnsupportedReasoningEffortError(status: number, detail: string): boolean {
+  if (status !== 400 && status !== 422) return false
+  return /unsupported\s+reasoning_effort|invalid[^\n]*reasoning_effort|reasoning_effort[^\n]*(not\s+supported|expected\s+one\s+of)/i.test(
+    detail,
+  )
+}
+
 export interface OpenAiConfig {
   baseURL: string
   apiKey: string
@@ -338,6 +346,10 @@ export class OpenAiClient {
       resetIdle()
       const detail = await res.text().catch(() => '')
       cleanup()
+      if (!shouldDropReasoning && isUnsupportedReasoningEffortError(res.status, detail)) {
+        this.dropReasoningEffort = true
+        return await this.once(opts, started, { ...override, dropReasoning: true })
+      }
       if (apiStyle === 'openai' && !override?.style && isResponsesRequiredError(res.status, detail)) {
         try {
           const fallbackRes = await this.once(opts, started, { style: 'openai-responses' })

@@ -14,8 +14,8 @@ import {
   type BookBookmark,
 } from '../../core/novel-books.ts'
 import {
-  detectEdgeTts,
-  detectSapiNaturalVoices,
+  detectEdgeTtsAsync,
+  detectSapiNaturalVoicesAsync,
   detectWin11NaturalVoicePackages,
   installEdgeTts,
   installSapiAdapter,
@@ -33,8 +33,7 @@ export async function handleBookTtsCommand(
 
   switch (cmd.cmd) {
     case 'tts-status': {
-      const edge = detectEdgeTts()
-      const sapiVoices = detectSapiNaturalVoices()
+      const [edge, sapiVoices] = await Promise.all([detectEdgeTtsAsync(), detectSapiNaturalVoicesAsync()])
       const win11NaturalVoices = detectWin11NaturalVoicePackages()
       const needsSapiBridge = win11NaturalVoices.length > 0 && sapiVoices.length === 0
       send({

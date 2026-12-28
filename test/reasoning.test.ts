@@ -3,6 +3,8 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { OpenAiClient, isUnsupportedReasoningEffortError } from '../src/llm/openai.ts'
+import { startFakeLlm } from './fake-llm.ts'
 import {
   DEFAULT_REASONING,
   REASONING_LEVELS,
@@ -58,4 +60,36 @@ test('思考等级：非法值不落盘（避免把坏配置写死）', async ()
 
 test('思考等级：四档取值与 UI 一致', () => {
   assert.deepEqual([...REASONING_LEVELS], ['auto', 'low', 'medium', 'high'])
+})
+
+test('reasoning: 网关报 unsupported reasoning_effort 400 时自动剥离 reasoning_effort 重试并成功', async () => {
+  const errBody = JSON.stringify({
+    error: {
+      message: "unsupported reasoning_effort value: 'medium', expected one of ('xhigh', 'high', 'low', 'off')",
+      type: 'BadRequestError',
+      code: 400,
+    },
+  })
+  assert.equal(isUnsupportedReasoningEffortError(400, errBody), true)
+  assert.equal(isUnsupportedReasoningEffortError(500, errBody), false)
+
+  const fake = await startFakeLlm([
+    { error: { status: 400, body: errBody } },
+    { text: '已自动降级重试成功' },
+  ])
+  try {
+    const client = new OpenAiClient({
+      baseURL: fake.url,
+      apiKey: 'k',
+      model: 'test-model',
+      extraBody: { reasoning_effort: 'medium' },
+    })
+    const res = await client.chat({ messages: [{ role: 'user', content: 'hi' }], tools: [] })
+    assert.equal(res.text, '已自动降级重试成功')
+    assert.equal(fake.requests.length, 2)
+    assert.equal(fake.requests[0]?.reasoning_effort, 'medium')
+    assert.equal(fake.requests[1]?.reasoning_effort, undefined)
+  } finally {
+    await fake.close()
+  }
 })

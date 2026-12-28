@@ -120,12 +120,13 @@ export function initUiTelemetry(): void {
     if (!document.hidden) resetFrameClock()
   })
   window.addEventListener('focus', resetFrameClock)
+  window.addEventListener('blur', resetFrameClock)
   const tick = (now: number) => {
     const gap = now - prevFrame
     prevFrame = now
     if (skipNextFrame) {
       skipNextFrame = false
-    } else if (!document.hidden && gap >= 250 && gap < 15_000) {
+    } else if (!document.hidden && document.hasFocus() && gap >= 250 && gap < 15_000) {
       const wall = Date.now()
       if (gap >= 800 || wall - lastJankAt >= 2000) {
         lastJankAt = wall

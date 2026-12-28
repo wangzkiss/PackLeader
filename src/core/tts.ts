@@ -7,7 +7,8 @@
  *   - 若未安装 `edge-tts` 或断网，返回明确失败以便前端自动降级到本机离线语音。
  */
 
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { promisify } from 'node:util'
 import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream, existsSync, readdirSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, stat, unlink } from 'node:fs/promises'
@@ -521,6 +522,49 @@ $s.Dispose()
 
 let cachedSapiVoices: SapiVoiceInfo[] | null = null
 
+const execFileAsync = promisify(execFile)
+
+/** 解析 SAPI5 探测脚本的 JSON 输出为统一音色列表 */
+function parseSapiVoicesOutput(stdout: string): SapiVoiceInfo[] {
+  if (!stdout.trim()) return []
+  const parsed = JSON.parse(stdout.trim()) as Array<{ name?: string; lang?: string; id?: string }> | { name?: string; lang?: string; id?: string }
+  const arr = Array.isArray(parsed) ? parsed : [parsed]
+  const seen = new Set<string>()
+  const out: SapiVoiceInfo[] = []
+  for (const item of arr) {
+    const voiceName = String(item.name || '').trim()
+    if (!voiceName || seen.has(voiceName)) continue
+    seen.add(voiceName)
+    const hit = SAPI_FRIENDLY_MAP.find((m) => m.match.test(voiceName))
+    const short = voiceName.replace(/^Microsoft\s+/i, '').trim()
+    out.push({
+      id: `sapi:${voiceName}`,
+      voiceName,
+      label: `✨ ${hit ? hit.label : short}（离线）`,
+      lang: String(item.lang || 'zh-CN'),
+    })
+  }
+  return out
+}
+
+/** 异步检测本机 Windows 11 离线自然语音（不阻塞 Host 事件循环） */
+export async function detectSapiNaturalVoicesAsync(forceRefresh = false): Promise<SapiVoiceInfo[]> {
+  if (process.platform !== 'win32') return []
+  if (cachedSapiVoices && !forceRefresh) return cachedSapiVoices
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodePsCommand(SAPI_DETECT_PS)],
+      { windowsHide: true, timeout: 6000, encoding: 'utf8' },
+    )
+    cachedSapiVoices = parseSapiVoicesOutput(stdout || '')
+    return cachedSapiVoices
+  } catch {
+    cachedSapiVoices = []
+    return cachedSapiVoices
+  }
+}
+
 /** 检测本机 Windows 11 离线自然语音（经由 NaturalVoiceSAPIAdapter 暴露到 64 位 SAPI5） */
 export function detectSapiNaturalVoices(forceRefresh = false): SapiVoiceInfo[] {
   if (process.platform !== 'win32') return []
@@ -535,25 +579,8 @@ export function detectSapiNaturalVoices(forceRefresh = false): SapiVoiceInfo[] {
       cachedSapiVoices = []
       return cachedSapiVoices
     }
-    const parsed = JSON.parse(r.stdout.trim()) as Array<{ name?: string; lang?: string; id?: string }> | { name?: string; lang?: string; id?: string }
-    const arr = Array.isArray(parsed) ? parsed : [parsed]
-    const seen = new Set<string>()
-    const out: SapiVoiceInfo[] = []
-    for (const item of arr) {
-      const voiceName = String(item.name || '').trim()
-      if (!voiceName || seen.has(voiceName)) continue
-      seen.add(voiceName)
-      const hit = SAPI_FRIENDLY_MAP.find((m) => m.match.test(voiceName))
-      const short = voiceName.replace(/^Microsoft\s+/i, '').trim()
-      out.push({
-        id: `sapi:${voiceName}`,
-        voiceName,
-        label: `✨ ${hit ? hit.label : short}（离线）`,
-        lang: String(item.lang || 'zh-CN'),
-      })
-    }
-    cachedSapiVoices = out
-    return out
+    cachedSapiVoices = parseSapiVoicesOutput(r.stdout)
+    return cachedSapiVoices
   } catch {
     cachedSapiVoices = []
     return cachedSapiVoices
@@ -759,6 +786,25 @@ export async function synthesizeSapiTts(
 export function closeTtsWorker(): void {
   worker.close()
   sapiWorker.close()
+}
+
+/** 异步检测本机是否可用 edge-tts（不阻塞 Host 事件循环） */
+export async function detectEdgeTtsAsync(): Promise<{ installed: boolean; mode: 'cli' | 'python' | ''; detail?: string }> {
+  try {
+    const r = await execFileAsync('edge-tts', ['--version'], { windowsHide: true, timeout: 4000, encoding: 'utf8' })
+    return { installed: true, mode: 'cli', detail: (r.stdout || r.stderr || '').trim() }
+  } catch {
+    /* ignore */
+  }
+  for (const py of ['python', 'python3']) {
+    try {
+      const r = await execFileAsync(py, ['-m', 'edge_tts', '--version'], { windowsHide: true, timeout: 4000, encoding: 'utf8' })
+      return { installed: true, mode: 'python', detail: (r.stdout || r.stderr || '').trim() }
+    } catch {
+      /* ignore */
+    }
+  }
+  return { installed: false, mode: '' }
 }
 
 /** 检测本机是否可用 edge-tts（优先 PATH 里的 edge-tts，其次 python -m edge_tts） */

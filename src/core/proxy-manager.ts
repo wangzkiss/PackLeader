@@ -1441,6 +1441,12 @@ export class ProxyManager {
       })
       groups.push({ name, type, now: String(item.now ?? ''), all: nodes })
     }
+    const priority = (name: string): number => {
+      if (name === CHAIN_DIALER_GROUP_NAME) return 0
+      if (name === CHAIN_LANDING_GROUP_NAME) return 1
+      return 2
+    }
+    groups.sort((a, b) => priority(a.name) - priority(b.name))
     return groups
   }
 

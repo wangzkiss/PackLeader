@@ -314,10 +314,10 @@
 .user-bubble {
   max-width: 680px;
   padding: 12px 16px;
-  background: #3b82f6;
-  border: 1px solid rgba(43, 108, 176, 0.2);
+  background: var(--accent, #3b82f6);
+  border: 1px solid color-mix(in srgb, var(--accent-deep) 20%, transparent);
   border-radius: 22px 22px 6px 22px;
-  box-shadow: 0 10px 28px rgba(37, 99, 235, 0.24);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--accent-strong) 24%, transparent);
 }
 
 .user-text {
@@ -377,7 +377,7 @@
 .interjection-card .user-img-thumb {
   width: 64px;
   height: 64px;
-  border-color: rgba(96, 165, 250, 0.35);
+  border-color: color-mix(in srgb, var(--accent-soft) 35%, transparent);
 }
 
 .user-files {
@@ -410,7 +410,7 @@
 }
 
 .think-bar.live {
-  border-color: rgba(143, 166, 255, 0.22);
+  border-color: color-mix(in srgb, var(--accent-soft) 22%, transparent);
   background: linear-gradient(180deg, rgba(28, 33, 46, 0.9), rgba(25, 28, 36, 0.95));
 }
 
@@ -435,7 +435,7 @@
 }
 
 .think-icon.pulse {
-  color: #8fa6ff;
+  color: var(--accent-soft);
   animation: breath 0.95s ease-in-out infinite alternate;
 }
 
@@ -511,7 +511,7 @@
 }
 
 .proc-group.active {
-  border-color: rgba(143, 166, 255, 0.2);
+  border-color: color-mix(in srgb, var(--accent-soft) 20%, transparent);
 }
 
 .proc-head {
@@ -573,7 +573,7 @@
 }
 
 .proc-run {
-  color: #8fa6ff;
+  color: var(--accent-soft);
   font-weight: 600;
   flex: 0 0 auto;
 }
@@ -623,7 +623,7 @@
 }
 
 .stage-conclusion.streaming .stage-rail {
-  background: rgba(96, 165, 250, 0.65);
+  background: color-mix(in srgb, var(--accent-soft) 65%, transparent);
 }
 
 .stage-content {
@@ -667,8 +667,8 @@
 }
 
 .stage-toggle:hover {
-  background: rgba(96, 165, 250, 0.12);
-  border-color: rgba(96, 165, 250, 0.28);
+  background: color-mix(in srgb, var(--accent-soft) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent-soft) 28%, transparent);
 }
 
 .final-conclusion {
@@ -682,8 +682,8 @@
   gap: 8px;
   margin: 2px 0;
   padding: 7px 11px;
-  background: rgba(59, 130, 246, 0.09);
-  border: 1px solid rgba(59, 130, 246, 0.22);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
   border-radius: 10px;
 }
 
@@ -691,8 +691,8 @@
   flex: 0 0 auto;
   padding: 1px 6px;
   border-radius: 5px;
-  background: rgba(59, 130, 246, 0.2);
-  color: #93c5fd;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent-soft-2);
   font-size: 0.8077rem;
   font-weight: 600;
   line-height: 18px;
@@ -843,7 +843,7 @@
 }
 
 .tool-row.run .tool-icon {
-  color: #8fa6ff;
+  color: var(--accent-soft);
 }
 
 .tool-name {
@@ -878,8 +878,8 @@
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  border: 1.5px solid rgba(143, 166, 255, 0.25);
-  border-top-color: #8fa6ff;
+  border: 1.5px solid color-mix(in srgb, var(--accent-soft) 25%, transparent);
+  border-top-color: var(--accent-soft);
   animation: spin 0.9s linear infinite;
 }
 
@@ -1004,7 +1004,7 @@
 }
 
 .todo-head-ico {
-  color: #60a5fa;
+  color: var(--accent-soft);
   flex-shrink: 0;
 }
 
@@ -1028,7 +1028,7 @@
   display: block;
   height: 100%;
   border-radius: 99px;
-  background: linear-gradient(90deg, #3b82f6, #60a5fa);
+  background: linear-gradient(90deg, var(--accent, #3b82f6), var(--accent-soft));
   transition: width 0.25s ease;
 }
 
@@ -1251,8 +1251,8 @@
   padding: 1px 3px 1px 9px;
   margin: 0 2px;
   border-radius: 999px;
-  background: rgba(143, 166, 255, 0.09);
-  border: 1px solid rgba(143, 166, 255, 0.18);
+  background: color-mix(in srgb, var(--accent-soft) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-soft) 18%, transparent);
   color: #aeb8ca;
   font-family: var(--font-mono);
   font-size: 0.84em;
@@ -1276,13 +1276,13 @@
   border: none;
   border-radius: 999px;
   background: transparent;
-  color: #8fa6ff;
+  color: var(--accent-soft);
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
 }
 
 .md .md-phonetic-play:hover {
-  background: rgba(143, 166, 255, 0.18);
+  background: color-mix(in srgb, var(--accent-soft) 18%, transparent);
   color: #cfdaff;
 }
 
@@ -1316,8 +1316,8 @@
   gap: 4px;
   padding: 7px 12px;
   border-radius: 10px;
-  border-left: 2px solid rgba(143, 166, 255, 0.55);
-  background: linear-gradient(90deg, rgba(143, 166, 255, 0.1), rgba(143, 166, 255, 0.015) 70%);
+  border-left: 2px solid color-mix(in srgb, var(--accent-soft) 55%, transparent);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent-soft) 10%, transparent), color-mix(in srgb, var(--accent-soft) 1.5%, transparent) 70%);
 }
 
 .md h1:has(.md-phonetic) .md-phonetic,
@@ -1349,7 +1349,7 @@
 .md blockquote {
   margin: 10px 0;
   padding: 6px 14px;
-  border-left: 3px solid rgba(96, 165, 250, 0.45);
+  border-left: 3px solid color-mix(in srgb, var(--accent-soft) 45%, transparent);
   background: rgba(255, 255, 255, 0.025);
   border-radius: 0 6px 6px 0;
   color: #a9b2c2;
@@ -1392,7 +1392,7 @@
 }
 
 .md a:hover {
-  color: #93c5fd;
+  color: var(--accent-soft-2);
   text-decoration: underline;
   text-underline-offset: 3px;
 }

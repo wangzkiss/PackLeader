@@ -117,7 +117,7 @@
 }
 
 .px-tab.active {
-  background: rgba(99, 102, 241, 0.24);
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
   color: #fff;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
 }
@@ -142,12 +142,12 @@
   padding: 16px 18px;
   border-radius: 14px;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  background: linear-gradient(135deg, rgba(99, 102, 241, 0.12) 0%, rgba(15, 23, 42, 0.5) 100%);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 12%, transparent) 0%, rgba(15, 23, 42, 0.5) 100%);
 }
 
 .px-hero.running {
   border-color: rgba(74, 222, 128, 0.28);
-  background: linear-gradient(135deg, rgba(34, 197, 94, 0.11) 0%, rgba(99, 102, 241, 0.12) 55%, rgba(15, 23, 42, 0.5) 100%);
+  background: linear-gradient(135deg, rgba(34, 197, 94, 0.11) 0%, color-mix(in srgb, var(--accent) 12%, transparent) 55%, rgba(15, 23, 42, 0.5) 100%);
 }
 
 .px-hero-top {
@@ -247,9 +247,9 @@
 }
 
 .px-hero-btn.start {
-  background: linear-gradient(135deg, #6366f1, #3b82f6);
+  background: linear-gradient(135deg, var(--accent, #3b82f6), var(--accent, #3b82f6));
   color: #fff;
-  box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 .px-hero-btn.stop {
@@ -300,8 +300,8 @@
 }
 
 .px-feat-card.on {
-  border-color: rgba(99, 102, 241, 0.35);
-  background: rgba(99, 102, 241, 0.065);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 6.5%, transparent);
 }
 
 .px-feat-head {
@@ -321,8 +321,8 @@
 }
 
 .px-feat-ico.blue {
-  background: rgba(59, 130, 246, 0.2);
-  color: #60a5fa;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent-soft);
 }
 
 .px-feat-ico.violet {
@@ -455,8 +455,8 @@
 }
 
 .px-pill.blue {
-  background: rgba(59, 130, 246, 0.2);
-  color: #93c5fd;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent-soft-2);
 }
 
 .px-pill.violet {
@@ -483,7 +483,7 @@
 }
 
 .px-seg-btn.active {
-  background: rgba(99, 102, 241, 0.28);
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
   color: #fff;
   font-weight: 500;
 }
@@ -509,16 +509,16 @@
 }
 
 .px-btn.primary {
-  background: linear-gradient(135deg, #6366f1, #4f46e5);
+  background: linear-gradient(135deg, var(--accent, #3b82f6), var(--accent-deep));
   border-color: transparent;
   color: #fff;
   font-weight: 500;
 }
 
 .px-btn.active-soft {
-  background: rgba(99, 102, 241, 0.2);
-  border-color: rgba(129, 140, 248, 0.45);
-  color: #c7d2fe;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+  color: var(--accent-soft-2);
 }
 
 .px-btn.danger-ghost:hover:not(:disabled) {
@@ -550,7 +550,7 @@
 
 .px-input:focus,
 .px-ta:focus {
-  border-color: rgba(99, 102, 241, 0.65);
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
 }
 
 .px-ta {
@@ -590,13 +590,13 @@
 }
 
 .px-grp-card.active {
-  border-color: rgba(96, 165, 250, 0.6);
-  background: linear-gradient(135deg, rgba(59, 130, 246, 0.16), rgba(99, 102, 241, 0.1));
+  border-color: color-mix(in srgb, var(--accent-soft) 60%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 16%, transparent), color-mix(in srgb, var(--accent) 10%, transparent));
 }
 
 .px-grp-card.chain .px-grp-badge {
-  background: rgba(59, 130, 246, 0.22);
-  color: #60a5fa;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent-soft);
 }
 
 .px-grp-badge {
@@ -695,9 +695,9 @@
 }
 
 .px-node-card.active {
-  border-color: rgba(129, 140, 248, 0.65);
-  background: rgba(99, 102, 241, 0.16);
-  box-shadow: 0 0 0 1px rgba(129, 140, 248, 0.22);
+  border-color: color-mix(in srgb, var(--accent-soft) 65%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-soft) 22%, transparent);
 }
 
 .px-node-top {
@@ -741,7 +741,7 @@
 }
 
 .px-node-cur {
-  color: #a5b4fc;
+  color: var(--accent-soft-2);
   font-weight: 500;
 }
 
@@ -800,7 +800,7 @@
 
 .px-pf-bar-fill {
   height: 100%;
-  background: linear-gradient(90deg, #6366f1, #38bdf8);
+  background: linear-gradient(90deg, var(--accent, #3b82f6), #38bdf8);
 }
 
 .px-conn-list {
@@ -841,8 +841,8 @@
 .px-conn-rule {
   padding: 1px 6px;
   border-radius: 5px;
-  background: rgba(99, 102, 241, 0.16);
-  color: #c7d2fe;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent-soft-2);
 }
 
 .px-conn-bytes {
@@ -878,7 +878,7 @@
   padding: 9px 11px;
   border-radius: 10px;
   background: rgba(15, 23, 42, 0.55);
-  border: 1px solid rgba(99, 102, 241, 0.28);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 .px-dl-top {
@@ -901,7 +901,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: #a5b4fc;
+  color: var(--accent-soft-2);
   flex-shrink: 0;
 }
 
@@ -916,8 +916,8 @@
 .px-dl-fill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #6366f1 0%, #3b82f6 55%, #38bdf8 100%);
-  box-shadow: 0 0 10px rgba(99, 102, 241, 0.55);
+  background: linear-gradient(90deg, var(--accent, #3b82f6) 0%, var(--accent, #3b82f6) 55%, #38bdf8 100%);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 55%, transparent);
   transition: width 0.16s ease-out;
 }
 

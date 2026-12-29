@@ -223,16 +223,16 @@
   padding: 11px 16px;
   background: linear-gradient(
     135deg,
-    color-mix(in srgb, var(--accent, #3b82f6) 26%, var(--raised)) 0%,
-    color-mix(in srgb, var(--accent, #3b82f6) 16%, var(--card)) 100%
+    var(--accent, #3b82f6) 0%,
+    color-mix(in srgb, var(--accent, #3b82f6) 82%, #000000) 100%
   );
-  border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 34%, rgba(255, 255, 255, 0.08));
+  border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 76%, #ffffff);
   border-radius: 18px 18px 5px 18px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--accent, #3b82f6) 28%, rgba(0, 0, 0, 0.32)), inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
 :root[data-ui-style='refined'] .user-text {
-  color: var(--text);
+  color: var(--accent-fg, #ffffff);
 }
 
 :root[data-ui-style='refined'] .user-actions {
@@ -358,15 +358,15 @@
 :root[data-theme='light'][data-ui-style='refined'] .user-bubble {
   background: linear-gradient(
     135deg,
-    color-mix(in srgb, var(--accent, #2563eb) 14%, #ffffff) 0%,
-    color-mix(in srgb, var(--accent, #2563eb) 8%, #f8fafc) 100%
+    var(--accent, #2563eb) 0%,
+    color-mix(in srgb, var(--accent, #2563eb) 85%, #000000) 100%
   );
-  border-color: color-mix(in srgb, var(--accent, #2563eb) 28%, rgba(15, 23, 42, 0.08));
-  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.06);
+  border-color: color-mix(in srgb, var(--accent, #2563eb) 80%, #000000);
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--accent, #2563eb) 22%, rgba(15, 23, 42, 0.08));
 }
 
 :root[data-theme='light'][data-ui-style='refined'] .user-text {
-  color: var(--text);
+  color: var(--accent-fg, #ffffff);
 }
 
 :root[data-theme='light'][data-ui-style='refined'] .turn-head {
@@ -733,7 +733,7 @@
 }
 
 :root[data-ui-style='refined'] .ask-card.plan-card::before {
-  background: linear-gradient(90deg, var(--accent, #3b82f6), #60a5fa);
+  background: linear-gradient(90deg, var(--accent, #3b82f6), var(--accent-soft));
 }
 
 :root[data-ui-style='refined'] .ask-card.question::before {

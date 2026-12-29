@@ -293,9 +293,12 @@ export function applyAppearance(cfg: AppearanceConfig): void {
     s.setProperty('--border-2', rgba('#000000', strong ? 0.36 : 0.2))
   }
 
+  const [ar, ag, ab] = hexToRgb(acc)
+  const accentLuma = 0.299 * ar + 0.587 * ag + 0.114 * ab
   s.setProperty('--blue', acc)
   s.setProperty('--blue-2', mixHex(acc, '#000000', 0.2))
   s.setProperty('--accent', acc)
+  s.setProperty('--accent-fg', accentLuma > 175 ? '#0F172A' : '#FFFFFF')
 }
 
 let systemListenerBound = false

@@ -48,13 +48,13 @@
   font-size: 12px;
   font-weight: 500;
   color: #fff;
-  background: #2563eb;
-  border: 1px solid #3b82f6;
+  background: var(--accent-strong);
+  border: 1px solid var(--accent, #3b82f6);
   transition: background 0.15s;
 }
 
 .novel-primary-btn:hover {
-  background: #1d4ed8;
+  background: var(--accent-deep);
 }
 
 .novel-banner {
@@ -99,7 +99,7 @@
 }
 
 .novel-hero {
-  background: linear-gradient(135deg, rgba(59, 130, 246, 0.08), rgba(255, 255, 255, 0.02) 55%), var(--card);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 8%, transparent), rgba(255, 255, 255, 0.02) 55%), var(--card);
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 13px 16px;
@@ -138,9 +138,9 @@
 }
 
 .novel-tag.accent {
-  color: #93c5fd;
-  background: rgba(59, 130, 246, 0.14);
-  border-color: rgba(59, 130, 246, 0.3);
+  color: var(--accent-soft-2);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 .novel-book-sub {
@@ -175,7 +175,7 @@
 .novel-progress-fill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #2563eb, #60a5fa);
+  background: linear-gradient(90deg, var(--accent-strong), var(--accent-soft));
 }
 
 .novel-kpi-row {
@@ -241,7 +241,7 @@
 
 .novel-bar-item:hover,
 .novel-bar-item.active {
-  background: rgba(59, 130, 246, 0.12);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .novel-bar-val {
@@ -264,7 +264,7 @@
 .novel-bar-fill {
   width: 100%;
   border-radius: 4px 4px 2px 2px;
-  background: linear-gradient(180deg, #60a5fa, #2563eb);
+  background: linear-gradient(180deg, var(--accent-soft), var(--accent-strong));
   transition: height 0.2s ease, opacity 0.15s;
 }
 
@@ -273,7 +273,7 @@
 }
 
 .novel-bar-item.active .novel-bar-fill {
-  box-shadow: 0 0 10px rgba(96, 165, 250, 0.45);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent-soft) 45%, transparent);
 }
 
 .novel-bar-lbl {
@@ -332,9 +332,9 @@
 }
 
 .novel-ch-row.active {
-  background: rgba(59, 130, 246, 0.16);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--text);
-  box-shadow: inset 2.5px 0 0 #3b82f6;
+  box-shadow: inset 2.5px 0 0 var(--accent, #3b82f6);
 }
 
 .novel-ch-id {
@@ -364,8 +364,8 @@
 }
 
 .novel-ch-status.reviewed {
-  color: #93c5fd;
-  background: rgba(59, 130, 246, 0.16);
+  color: var(--accent-soft-2);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 .novel-ch-status.draft {
@@ -495,15 +495,15 @@
 }
 
 .novel-reader-btn.active {
-  background: rgba(59, 130, 246, 0.22);
-  border-color: rgba(59, 130, 246, 0.45);
-  color: #60a5fa;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent-soft);
 }
 
 .novel-reader-pane.paper-sepia .novel-reader-btn.active,
 .novel-reader-pane.paper-light .novel-reader-btn.active {
-  background: #2563eb;
-  border-color: #2563eb;
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
   color: #fff;
 }
 
@@ -585,12 +585,12 @@
 }
 
 .novel-book-p.clickable:hover {
-  background: rgba(59, 130, 246, 0.08);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
 .novel-book-p.speaking {
-  background: rgba(59, 130, 246, 0.14);
-  box-shadow: -3px 0 0 #3b82f6;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: -3px 0 0 var(--accent, #3b82f6);
   padding: 4px 8px;
   margin-left: -8px;
   margin-right: -8px;
@@ -631,9 +631,9 @@
   font-size: 0.8462rem;
   font-weight: 500;
   color: #fff;
-  background: linear-gradient(135deg, #3b82f6, #2563eb);
-  border: 1px solid rgba(147, 197, 253, 0.35);
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
+  background: linear-gradient(135deg, var(--accent, #3b82f6), var(--accent-strong));
+  border: 1px solid color-mix(in srgb, var(--accent-soft-2) 35%, transparent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent-strong) 25%, transparent);
   transition: filter 0.14s, transform 0.1s;
 }
 
@@ -666,7 +666,7 @@
 .novel-tts-trigger:hover,
 .novel-tts-trigger.open {
   background: var(--reader-btn-hover);
-  border-color: rgba(59, 130, 246, 0.45);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
 .novel-tts-trigger-lbl {
@@ -763,8 +763,8 @@
 }
 
 .novel-tts-opt.active {
-  background: rgba(59, 130, 246, 0.18);
-  color: #93c5fd;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-soft-2);
   font-weight: 500;
 }
 
@@ -775,7 +775,7 @@
 }
 
 .novel-tts-check {
-  color: #60a5fa;
+  color: var(--accent-soft);
   font-size: 0.85rem;
   flex: none;
 }
@@ -784,14 +784,14 @@
   padding: 4px 10px;
   border-radius: 7px;
   font-size: 0.8077rem;
-  color: #93c5fd;
-  background: rgba(59, 130, 246, 0.14);
-  border: 1px solid rgba(59, 130, 246, 0.35);
+  color: var(--accent-soft-2);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
   transition: background 0.14s;
 }
 
 .novel-tts-install-btn:hover:not(:disabled) {
-  background: rgba(59, 130, 246, 0.24);
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
 .novel-tts-install-btn:disabled {
@@ -878,12 +878,12 @@
 }
 
 .novel-mini-lyric.playing .novel-mini-lyric-bar {
-  background: #60a5fa;
+  background: var(--accent-soft);
   animation: lyricPulse 1.8s ease-in-out infinite;
 }
 
 .novel-mini-lyric.loading .novel-mini-lyric-bar {
-  background: #93c5fd;
+  background: var(--accent-soft-2);
   animation: lyricPulse 1.2s ease-in-out infinite;
 }
 
@@ -911,9 +911,9 @@
 }
 
 .novel-mini-btn.lyric-btn.active {
-  background: rgba(96, 165, 250, 0.16);
+  background: color-mix(in srgb, var(--accent-soft) 16%, transparent);
   border-color: rgba(79, 143, 247, 0.72);
-  color: #93c5fd;
+  color: var(--accent-soft-2);
 }
 
 .novel-mini-player.dragging {
@@ -1056,7 +1056,7 @@
   border-radius: 6px;
   font-size: 0.78rem;
   font-weight: 600;
-  color: #93c5fd;
+  color: var(--accent-soft-2);
   background: var(--step, #1b202b);
   border: 1px solid var(--border-2, #303747);
   cursor: pointer;
@@ -1068,7 +1068,7 @@
 .tr-mini-rate-select:hover,
 .tr-mini-rate-select:focus {
   border-color: var(--blue, #60a5fa);
-  color: #bfdbfe;
+  color: var(--accent-soft-2);
 }
 
 .novel-mini-rate option,
@@ -1291,8 +1291,8 @@
 }
 
 .composer-tab-hint:hover {
-  background: rgba(96, 165, 250, 0.12);
-  border-color: rgba(96, 165, 250, 0.35);
+  background: color-mix(in srgb, var(--accent-soft) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent-soft) 35%, transparent);
   color: var(--text);
 }
 
@@ -1337,8 +1337,8 @@
 }
 
 .novel-shelf-chip.active {
-  background: rgba(96, 165, 250, 0.14);
-  border-color: rgba(96, 165, 250, 0.42);
+  background: color-mix(in srgb, var(--accent-soft) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent-soft) 42%, transparent);
   color: var(--text);
 }
 
@@ -1468,15 +1468,15 @@
 }
 
 .turn-interrupt-btn.primary {
-  background: rgba(59, 130, 246, 0.22);
-  border-color: rgba(96, 165, 250, 0.5);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-color: color-mix(in srgb, var(--accent-soft) 50%, transparent);
   color: #dbeafe;
   font-weight: 500;
 }
 
 .turn-interrupt-btn.primary:hover {
-  background: rgba(59, 130, 246, 0.34);
-  border-color: rgba(96, 165, 250, 0.75);
+  background: color-mix(in srgb, var(--accent) 34%, transparent);
+  border-color: color-mix(in srgb, var(--accent-soft) 75%, transparent);
 }
 
 /* ================= 独立悬浮桌面级歌词条（网页端回退，与桌面端原生分层歌词一致） ================= */
@@ -1507,7 +1507,7 @@
 
 .flyric-floating:not(.is-locked):hover {
   background: rgba(14, 18, 27, 0.62);
-  border-color: rgba(96, 165, 250, 0.45);
+  border-color: color-mix(in srgb, var(--accent-soft) 45%, transparent);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
 }
 
@@ -1552,12 +1552,12 @@
 
 .flyric-tbtn:hover {
   background: rgba(40, 50, 69, 0.96);
-  border-color: rgba(96, 165, 250, 0.78);
+  border-color: color-mix(in srgb, var(--accent-soft) 78%, transparent);
 }
 
 .flyric-tbtn.active {
   background: rgba(30, 58, 95, 0.92);
-  border-color: rgba(96, 165, 250, 0.7);
+  border-color: color-mix(in srgb, var(--accent-soft) 70%, transparent);
 }
 
 .flyric-tbtn.close:hover {
@@ -1581,7 +1581,7 @@
   padding: 9px 11px;
   border-radius: 10px;
   background: rgba(18, 22, 31, 0.96);
-  border: 1px solid rgba(96, 165, 250, 0.4);
+  border: 1px solid color-mix(in srgb, var(--accent-soft) 40%, transparent);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
   display: flex;
   flex-direction: column;
@@ -1613,8 +1613,8 @@
 }
 
 .flyric-preset-chip.active {
-  border-color: #60a5fa;
-  background: rgba(37, 99, 235, 0.25);
+  border-color: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent-strong) 25%, transparent);
   color: #fff;
 }
 

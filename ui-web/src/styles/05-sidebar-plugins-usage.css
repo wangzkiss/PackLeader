@@ -18,7 +18,7 @@
 }
 
 .side-search:focus {
-  border-color: rgba(96, 165, 250, 0.55);
+  border-color: color-mix(in srgb, var(--accent-soft) 55%, transparent);
   background: rgba(255, 255, 255, 0.055);
 }
 
@@ -115,11 +115,11 @@
 
 .slash-row:hover,
 .slash-row.active {
-  background: rgba(59, 130, 246, 0.18);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 .slash-cmd {
-  color: #93c5fd;
+  color: var(--accent-soft-2);
   font-size: 0.9231rem;
   white-space: nowrap;
 }
@@ -164,8 +164,8 @@
 
 .skills-tab.active {
   color: var(--text);
-  background: rgba(96, 165, 250, 0.14);
-  border-color: rgba(96, 165, 250, 0.35);
+  background: color-mix(in srgb, var(--accent-soft) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent-soft) 35%, transparent);
 }
 
 .skills-tab-badge {
@@ -289,7 +289,7 @@
 }
 
 .mcp-tool-row code {
-  color: #93c5fd;
+  color: var(--accent-soft-2);
   font-size: 0.8462rem;
 }
 
@@ -340,7 +340,7 @@
 }
 
 .mcp-json-input:focus {
-  border-color: rgba(96, 165, 250, 0.55);
+  border-color: color-mix(in srgb, var(--accent-soft) 55%, transparent);
 }
 
 
@@ -643,7 +643,7 @@
 }
 
 .usage-month-option.active .usage-month-opt-meta {
-  color: #93c5fd;
+  color: var(--accent-soft-2);
 }
 
 .usage-month-opt-check {
@@ -699,7 +699,7 @@
 }
 
 .usage-kpi-card.kpi-tokens::before {
-  background: linear-gradient(90deg, var(--accent, #3b82f6), #60a5fa);
+  background: linear-gradient(90deg, var(--accent, #3b82f6), var(--accent-soft));
 }
 
 .usage-kpi-card.kpi-cost::before {
@@ -802,7 +802,7 @@
 }
 
 .seg-cache-read {
-  background: linear-gradient(90deg, #2563eb, #60a5fa);
+  background: linear-gradient(90deg, var(--accent-strong), var(--accent-soft));
 }
 
 .seg-input {
@@ -909,7 +909,7 @@
 .usage-hover-readout {
   font-size: 0.8269rem;
   line-height: 20px;
-  color: #93c5fd;
+  color: var(--accent-soft-2);
   background: color-mix(in srgb, var(--accent, #2563eb) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 28%, transparent);
   border-radius: 7px;
@@ -1004,13 +1004,13 @@
 
 .usage-bar-fresh {
   width: 100%;
-  background: linear-gradient(180deg, #a78bfa 0%, #60a5fa 100%);
+  background: linear-gradient(180deg, #a78bfa 0%, var(--accent-soft) 100%);
   flex-shrink: 0;
 }
 
 .usage-bar-cached {
   width: 100%;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent, #3b82f6) 88%, #60a5fa) 0%, color-mix(in srgb, var(--accent, #2563eb) 58%, transparent) 100%);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent, #3b82f6) 88%, var(--accent-soft)) 0%, color-mix(in srgb, var(--accent, #2563eb) 58%, transparent) 100%);
   flex: 1;
 }
 
@@ -1139,9 +1139,9 @@
   padding: 2px 8px;
   border-radius: 6px;
   font-size: 0.8462rem;
-  color: #93c5fd;
-  background: rgba(59, 130, 246, 0.1);
-  border: 1px solid rgba(59, 130, 246, 0.22);
+  color: var(--accent-soft-2);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
   transition: background 0.14s, border-color 0.14s, color 0.14s;
 }
 
@@ -1152,8 +1152,8 @@
 }
 
 .usage-session-pill:hover {
-  background: rgba(59, 130, 246, 0.2);
-  border-color: rgba(96, 165, 250, 0.42);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: color-mix(in srgb, var(--accent-soft) 42%, transparent);
   color: #dbeafe;
 }
 
@@ -1266,7 +1266,7 @@
 }
 
 :root[data-theme='light'] .usage-hover-readout {
-  color: #1d4ed8;
+  color: var(--accent-deep);
 }
 
 :root[data-theme='light'] .usage-grid-line {
@@ -1278,14 +1278,14 @@
 }
 
 :root[data-theme='light'] .usage-session-pill {
-  color: #1d4ed8;
-  background: rgba(37, 99, 235, 0.08);
-  border-color: rgba(37, 99, 235, 0.22);
+  color: var(--accent-deep);
+  background: color-mix(in srgb, var(--accent-strong) 8%, transparent);
+  border-color: color-mix(in srgb, var(--accent-strong) 22%, transparent);
 }
 
 :root[data-theme='light'] .usage-session-pill:hover {
-  background: rgba(37, 99, 235, 0.16);
-  color: #1e40af;
+  background: color-mix(in srgb, var(--accent-strong) 16%, transparent);
+  color: var(--accent-deep);
 }
 
 :root[data-theme='light'] .usage-status.ok {

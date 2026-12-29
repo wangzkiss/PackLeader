@@ -31,14 +31,16 @@
   --cl-hover: color-mix(in srgb, var(--text) 6%, transparent);
   --cl-active: color-mix(in srgb, var(--text) 10%, transparent);
   --cl-subtle-bg: color-mix(in srgb, var(--text) 3%, transparent);
-  --cl-accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
-  --cl-accent-hover: color-mix(in srgb, var(--accent) 18%, transparent);
-  --cl-accent-surface: color-mix(in srgb, var(--accent) 11%, var(--card));
-  --cl-accent-border: color-mix(in srgb, var(--accent) 36%, var(--border));
-  --cl-accent-text: color-mix(in srgb, var(--accent) 76%, var(--text));
+  /* 浓度取到「一眼能看出改了强调色」为止：原来 8~12% 的混合在深底上几乎看不出来，
+     用户改完强调色会以为设置没生效，所以统一提一档。 */
+  --cl-accent-soft: color-mix(in srgb, var(--accent) 20%, transparent);
+  --cl-accent-hover: color-mix(in srgb, var(--accent) 30%, transparent);
+  --cl-accent-surface: color-mix(in srgb, var(--accent) 18%, var(--card));
+  --cl-accent-border: color-mix(in srgb, var(--accent) 55%, var(--border));
+  --cl-accent-text: color-mix(in srgb, var(--accent) 68%, var(--text));
   --cl-input-border: color-mix(in srgb, var(--border-2) 65%, var(--border));
-  --cl-focus-color: color-mix(in srgb, var(--accent) 68%, transparent);
-  --cl-focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+  --cl-focus-color: color-mix(in srgb, var(--accent) 80%, transparent);
+  --cl-focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent) 40%, transparent);
 
   /* 语义状态色（深色默认值，浅色在末尾成对覆写） */
   --cl-ok: #22c55e;
@@ -80,11 +82,11 @@
   --cl-hover: color-mix(in srgb, var(--text) 5.5%, transparent);
   --cl-active: color-mix(in srgb, var(--text) 9.5%, transparent);
   --cl-subtle-bg: color-mix(in srgb, var(--text) 2.6%, transparent);
-  --cl-accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
-  --cl-accent-hover: color-mix(in srgb, var(--accent) 15%, transparent);
-  --cl-accent-surface: color-mix(in srgb, var(--accent) 8%, var(--card));
-  --cl-accent-border: color-mix(in srgb, var(--accent) 32%, var(--border));
-  --cl-accent-text: color-mix(in srgb, var(--accent) 86%, var(--text));
+  --cl-accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  --cl-accent-hover: color-mix(in srgb, var(--accent) 24%, transparent);
+  --cl-accent-surface: color-mix(in srgb, var(--accent) 12%, var(--card));
+  --cl-accent-border: color-mix(in srgb, var(--accent) 48%, var(--border));
+  --cl-accent-text: color-mix(in srgb, var(--accent) 78%, var(--text));
 
   --cl-ok: #16a34a;
   --cl-ok-fg: #15803d;
@@ -1894,7 +1896,7 @@
 :root[data-ui-style='classic'] .skill-card.on,
 :root[data-ui-style='classic'] .update-mode-item.active {
   border-color: var(--cl-accent-border);
-  background: color-mix(in srgb, var(--accent) 5%, var(--card));
+  background: var(--cl-accent-surface);
 }
 
 :root[data-ui-style='classic'] .skill-tool,

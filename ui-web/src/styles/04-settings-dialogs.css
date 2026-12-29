@@ -62,7 +62,7 @@
 }
 
 .settings-input:focus {
-  border-color: rgba(96, 165, 250, 0.65);
+  border-color: color-mix(in srgb, var(--accent-soft) 65%, transparent);
 }
 
 .settings-hint {
@@ -214,7 +214,7 @@
 }
 
 .skills-foot-status.dirty {
-  color: #93c5fd;
+  color: var(--accent-soft-2);
 }
 
 /* ---------- 工作目录选择弹框 ---------- */
@@ -288,9 +288,9 @@
 }
 
 .folder-chip.active {
-  background: rgba(59, 130, 246, 0.18);
-  border-color: rgba(96, 165, 250, 0.45);
-  color: #bfdbfe;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+  color: var(--accent-soft-2);
 }
 
 .folder-star-btn {
@@ -335,9 +335,9 @@
 }
 
 .folder-chip.fav.active {
-  background: rgba(59, 130, 246, 0.18);
-  border-color: rgba(96, 165, 250, 0.45);
-  color: #bfdbfe;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+  color: var(--accent-soft-2);
 }
 
 .folder-chip-fav-btn {
@@ -435,7 +435,7 @@
 }
 
 .folder-row.active {
-  background: rgba(59, 130, 246, 0.2);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
   color: #fff;
 }
 
@@ -518,8 +518,8 @@
 }
 
 .skill-card.on {
-  border-color: rgba(96, 165, 250, 0.45);
-  background: rgba(96, 165, 250, 0.05);
+  border-color: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+  background: color-mix(in srgb, var(--accent-soft) 5%, transparent);
 }
 
 .skill-card-head {
@@ -538,7 +538,7 @@
 }
 
 .skill-toggle input {
-  accent-color: #60a5fa;
+  accent-color: var(--accent-soft);
 }
 
 .skill-title {
@@ -602,8 +602,8 @@
 
 .kb-import-btn {
   margin-left: auto;
-  color: #93c5fd;
-  border-color: rgba(96, 165, 250, 0.4);
+  color: var(--accent-soft-2);
+  border-color: color-mix(in srgb, var(--accent-soft) 40%, transparent);
 }
 
 .kb-docs {
@@ -709,8 +709,8 @@
 }
 
 .provider-row.active {
-  border-color: rgba(96, 165, 250, 0.55);
-  background: rgba(96, 165, 250, 0.08);
+  border-color: color-mix(in srgb, var(--accent-soft) 55%, transparent);
+  background: color-mix(in srgb, var(--accent-soft) 8%, transparent);
 }
 
 .provider-row.add {
@@ -727,7 +727,7 @@
   margin-left: 6px;
   padding: 0 6px;
   border-radius: 999px;
-  background: rgba(96, 165, 250, 0.18);
+  background: color-mix(in srgb, var(--accent-soft) 18%, transparent);
   color: #8ab4ff;
   font-size: 0.7692rem;
 }
@@ -793,7 +793,7 @@
 
 .provider-save-badge.saving {
   color: #8ab4ff;
-  background: rgba(96, 165, 250, 0.14);
+  background: color-mix(in srgb, var(--accent-soft) 14%, transparent);
 }
 
 .provider-save-badge.invalid {
@@ -842,13 +842,13 @@
 
 .provider-save-btn.primary {
   border-color: transparent;
-  background: #3b82f6;
+  background: var(--accent, #3b82f6);
   color: #fff;
   font-weight: 600;
 }
 
 .provider-save-btn.primary:hover:not(:disabled) {
-  background: #2563eb;
+  background: var(--accent-strong);
 }
 
 .provider-save-btn:disabled {
@@ -895,7 +895,7 @@
   margin-top: 10px;
   padding: 10px 12px;
   background: #10131a;
-  border: 1px solid rgba(96, 165, 250, 0.24);
+  border: 1px solid color-mix(in srgb, var(--accent-soft) 24%, transparent);
   border-radius: 9px;
 }
 
@@ -931,7 +931,7 @@
 }
 
 .codex-dot.busy {
-  background: #60a5fa;
+  background: var(--accent-soft);
   animation: breath 0.9s ease-in-out infinite alternate;
 }
 
@@ -960,8 +960,8 @@
   margin-top: 8px;
   padding: 6px 8px;
   border-radius: 6px;
-  background: rgba(96, 165, 250, 0.08);
-  color: #93c5fd;
+  background: color-mix(in srgb, var(--accent-soft) 8%, transparent);
+  color: var(--accent-soft-2);
   font-size: 0.8462rem;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -987,7 +987,7 @@
 }
 
 .codex-link-btn:hover {
-  color: #bfdbfe;
+  color: var(--accent-soft-2);
 }
 
 .model-row {
@@ -1157,7 +1157,7 @@
 }
 
 .upstream-search:focus-within {
-  border-color: rgba(96, 165, 250, 0.6);
+  border-color: color-mix(in srgb, var(--accent-soft) 60%, transparent);
 }
 
 .upstream-search-icon {
@@ -1246,7 +1246,7 @@
 }
 
 .model-combo:focus-within {
-  border-color: rgba(96, 165, 250, 0.65);
+  border-color: color-mix(in srgb, var(--accent-soft) 65%, transparent);
 }
 
 .model-combo-input {
@@ -1310,12 +1310,12 @@
 }
 
 .model-dropdown-item.active {
-  background: rgba(96, 165, 250, 0.16);
+  background: color-mix(in srgb, var(--accent-soft) 16%, transparent);
   color: #9cc7ff;
 }
 
 .model-dd-check {
-  color: #60a5fa;
+  color: var(--accent-soft);
   font-size: 0.8462rem;
 }
 
@@ -1361,7 +1361,7 @@
 }
 
 .ctx-input:focus {
-  border-color: rgba(96, 165, 250, 0.65);
+  border-color: color-mix(in srgb, var(--accent-soft) 65%, transparent);
 }
 
 .model-row-acts {
@@ -1426,7 +1426,7 @@
 }
 
 .check-row input {
-  accent-color: #3b82f6;
+  accent-color: var(--accent, #3b82f6);
 }
 
 .settings-foot {
@@ -1456,7 +1456,7 @@
 .settings-foot .save {
   padding: 7px 18px;
   border-radius: 7px;
-  background: #3b82f6;
+  background: var(--accent, #3b82f6);
   color: #fff;
   font-size: 0.9615rem;
   font-weight: 600;
@@ -1464,7 +1464,7 @@
 }
 
 .settings-foot .save:hover:not(:disabled) {
-  background: #2563eb;
+  background: var(--accent-strong);
 }
 
 .settings-foot .save:disabled {
@@ -1510,7 +1510,7 @@
 }
 
 .dialog-label input:focus {
-  border-color: rgba(96, 165, 250, 0.65);
+  border-color: color-mix(in srgb, var(--accent-soft) 65%, transparent);
 }
 
 /* 「移到分组」可输入下拉：输入框 + 内嵌箭头，菜单复用 .pl-select-menu / .pl-select-opt */
@@ -1730,7 +1730,7 @@
 }
 
 .dialog-delete button:focus-visible {
-  outline: 2px solid rgba(96, 165, 250, 0.7);
+  outline: 2px solid color-mix(in srgb, var(--accent-soft) 70%, transparent);
   outline-offset: 2px;
 }
 
@@ -1848,7 +1848,7 @@
 }
 
 .tool-thumb:hover {
-  border-color: rgba(143, 166, 255, 0.6);
+  border-color: color-mix(in srgb, var(--accent-soft) 60%, transparent);
 }
 
 .tool-thumb img {
@@ -1859,8 +1859,8 @@
 }
 
 .line-chip.running {
-  color: #93c5fd;
-  border-color: rgba(96, 165, 250, 0.35);
+  color: var(--accent-soft-2);
+  border-color: color-mix(in srgb, var(--accent-soft) 35%, transparent);
 }
 
 /* ---------------- 审批 / 提问卡片 ---------------- */
@@ -1874,7 +1874,7 @@
 }
 
 .ask-card.question {
-  border-color: rgba(96, 165, 250, 0.24);
+  border-color: color-mix(in srgb, var(--accent-soft) 24%, transparent);
 }
 
 .ask-card.approval {
@@ -1899,9 +1899,9 @@
 }
 
 .ask-card.question .ask-badge {
-  background: rgba(59, 130, 246, 0.16);
-  border: 1px solid rgba(96, 165, 250, 0.3);
-  color: #93c5fd;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-soft) 30%, transparent);
+  color: var(--accent-soft-2);
 }
 
 .ask-card.approval .ask-badge {
@@ -2078,14 +2078,14 @@
   border: 0;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
   background: rgba(255, 255, 255, 0.03);
-  color: #93c5fd;
+  color: var(--accent-soft-2);
   font-size: 0.8462rem;
   text-align: center;
   transition: background 0.14s ease;
 }
 
 .ap-diff-more:hover {
-  background: rgba(59, 130, 246, 0.12);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .ask-options {
@@ -2109,8 +2109,8 @@
 }
 
 .ask-opt:hover {
-  background: rgba(59, 130, 246, 0.12);
-  border-color: rgba(96, 165, 250, 0.4);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent-soft) 40%, transparent);
 }
 
 .ask-opt:active {
@@ -2134,8 +2134,8 @@
 }
 
 .ask-opt:hover .ask-opt-idx {
-  background: rgba(59, 130, 246, 0.24);
-  color: #bfdbfe;
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  color: var(--accent-soft-2);
 }
 
 .ask-opt-text {
@@ -2158,7 +2158,7 @@
 
 .ask-opt:hover .ask-opt-arrow {
   opacity: 1;
-  color: #93c5fd;
+  color: var(--accent-soft-2);
   transform: translateX(2px);
 }
 
@@ -2190,7 +2190,7 @@
 }
 
 .ask-custom-input:focus {
-  border-color: rgba(96, 165, 250, 0.45);
+  border-color: color-mix(in srgb, var(--accent-soft) 45%, transparent);
   background: rgba(0, 0, 0, 0.32);
 }
 
@@ -2199,8 +2199,8 @@
   height: 31px;
   padding: 0 12px;
   border-radius: 8px;
-  border: 1px solid rgba(96, 165, 250, 0.35);
-  background: rgba(59, 130, 246, 0.2);
+  border: 1px solid color-mix(in srgb, var(--accent-soft) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
   color: #dbeafe;
   font-size: 0.9231rem;
   font-weight: 500;
@@ -2208,7 +2208,7 @@
 }
 
 .ask-custom-send:hover:not(:disabled) {
-  background: rgba(59, 130, 246, 0.34);
+  background: color-mix(in srgb, var(--accent) 34%, transparent);
 }
 
 .ask-custom-send:disabled {
@@ -2239,14 +2239,14 @@
 .ask-actions .session {
   padding: 5px 12px;
   border-radius: 6px;
-  background: rgba(59, 130, 246, 0.16);
-  border: 1px solid rgba(96, 165, 250, 0.35);
-  color: #93c5fd;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-soft) 35%, transparent);
+  color: var(--accent-soft-2);
   font-size: 0.9231rem;
 }
 
 .ask-actions .session:hover {
-  background: rgba(59, 130, 246, 0.28);
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 .ask-actions .no {
@@ -2268,14 +2268,14 @@
   height: 6px;
   margin-right: 6px;
   border-radius: 50%;
-  background: #60a5fa;
+  background: var(--accent-soft);
   vertical-align: middle;
 }
 
 .group-head.drop-over,
 .side-label.drop-over {
   border-radius: 6px;
-  background: rgba(59, 130, 246, 0.18);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
   color: #dbeafe;
 }
 

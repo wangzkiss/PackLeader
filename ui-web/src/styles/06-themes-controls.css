@@ -53,7 +53,10 @@
   background: var(--step);
 }
 .user-bubble {
-  background: var(--blue);
+  background: var(--accent, var(--blue));
+}
+.user-bubble .user-text {
+  color: var(--accent-fg, #ffffff);
 }
 .provider-save-btn.primary,
 .settings-foot .save {
@@ -66,6 +69,15 @@
 }
 
 /* 2) 浅色主题完整适配 */
+
+/* 浅色底上强调色派生层次改向深色混合，否则「强调色 + 白」的浅调文字会糊在白底上 */
+:root[data-theme='light'] {
+  --accent-soft: color-mix(in srgb, var(--accent, #2563eb) 84%, #0f172a);
+  --accent-soft-2: color-mix(in srgb, var(--accent, #2563eb) 70%, #0f172a);
+  --accent-strong: color-mix(in srgb, var(--accent, #2563eb) 90%, #000000);
+  --accent-deep: color-mix(in srgb, var(--accent, #2563eb) 76%, #000000);
+}
+
 :root[data-theme='light'] ::-webkit-scrollbar-thumb {
   background: #cbd5e1;
 }
@@ -120,7 +132,7 @@
   background: rgba(0, 0, 0, 0.04);
 }
 :root[data-theme='light'] .session-row.active {
-  background: rgba(37, 99, 235, 0.12);
+  background: color-mix(in srgb, var(--accent-strong) 12%, transparent);
 }
 :root[data-theme='light'] .ctx-menu button {
   color: var(--text);
@@ -159,18 +171,18 @@
 }
 :root[data-theme='light'] .md code.md-code-ref,
 :root[data-theme='light'] .md a {
-  color: #1d4ed8;
+  color: var(--accent-deep);
 }
 :root[data-theme='light'] .md strong.md-word {
   color: #0f172a;
 }
 :root[data-theme='light'] .md .md-phonetic {
-  background: rgba(29, 78, 216, 0.06);
-  border-color: rgba(29, 78, 216, 0.18);
+  background: color-mix(in srgb, var(--accent-deep) 6%, transparent);
+  border-color: color-mix(in srgb, var(--accent-deep) 18%, transparent);
   color: #3f4c63;
 }
 :root[data-theme='light'] .md .md-phonetic-play {
-  color: #1d4ed8;
+  color: var(--accent-deep);
 }
 :root[data-theme='light'] .md .md-phonetic-play.playing {
   color: #15803d;
@@ -179,11 +191,11 @@
 :root[data-theme='light'] .md h2:has(.md-phonetic),
 :root[data-theme='light'] .md h3:has(.md-phonetic),
 :root[data-theme='light'] .md h4:has(.md-phonetic) {
-  border-left-color: rgba(29, 78, 216, 0.5);
-  background: linear-gradient(90deg, rgba(29, 78, 216, 0.08), rgba(29, 78, 216, 0.01) 70%);
+  border-left-color: color-mix(in srgb, var(--accent-deep) 50%, transparent);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent-deep) 8%, transparent), color-mix(in srgb, var(--accent-deep) 1%, transparent) 70%);
 }
 :root[data-theme='light'] .md a:hover {
-  color: #1e40af;
+  color: var(--accent-deep);
 }
 :root[data-theme='light'] .md pre,
 :root[data-theme='light'] .tool-detail pre {
@@ -229,17 +241,17 @@
   color: #16a34a;
 }
 :root[data-theme='light'] .stage-toggle {
-  background: rgba(37, 99, 235, 0.08);
-  color: #1d4ed8;
+  background: color-mix(in srgb, var(--accent-strong) 8%, transparent);
+  color: var(--accent-deep);
 }
 :root[data-theme='light'] .memory-card {
-  background: rgba(37, 99, 235, 0.08);
-  color: #1e3a8a;
+  background: color-mix(in srgb, var(--accent-strong) 8%, transparent);
+  color: var(--accent-deep);
 }
 :root[data-theme='light'] .memory-card button,
 :root[data-theme='light'] .memory-line,
 :root[data-theme='light'] .turn-stage-badge {
-  color: #1d4ed8;
+  color: var(--accent-deep);
 }
 :root[data-theme='light'] .turn-notice {
   background: rgba(180, 83, 9, 0.07);
@@ -307,7 +319,7 @@
 :root[data-theme='light'] .branch-cur-counts .behind,
 :root[data-theme='light'] .menu-check,
 :root[data-theme='light'] .menu-footer {
-  color: #1d4ed8;
+  color: var(--accent-deep);
 }
 :root[data-theme='light'] .branch-feedback.ok {
   color: #15803d;
@@ -356,7 +368,7 @@
 }
 :root[data-theme='light'] .update-badge.st-available,
 :root[data-theme='light'] .update-badge.st-ready {
-  color: #1d4ed8;
+  color: var(--accent-deep);
 }
 :root[data-theme='light'] .update-badge.st-error,
 :root[data-theme='light'] .settings-err,
@@ -383,7 +395,7 @@
 :root[data-theme='light'] .provider-cur,
 :root[data-theme='light'] .model-dropdown-fetch,
 :root[data-theme='light'] .provider-save-badge.saving {
-  color: #1d4ed8;
+  color: var(--accent-deep);
 }
 :root[data-theme='light'] .provider-save-badge.saved {
   color: #15803d;
@@ -416,9 +428,9 @@
   color: var(--text);
 }
 :root[data-theme='light'] .usage-hover-readout {
-  color: #1d4ed8;
-  background: rgba(37, 99, 235, 0.1);
-  border-color: rgba(37, 99, 235, 0.25);
+  color: var(--accent-deep);
+  background: color-mix(in srgb, var(--accent-strong) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent-strong) 25%, transparent);
 }
 :root[data-theme='light'] .mini-btn {
   background: rgba(15, 23, 42, 0.05);
@@ -481,7 +493,7 @@
 .pl-select-trigger.open,
 .pl-select-trigger:focus-visible {
   border-color: var(--blue);
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 .pl-select-trigger:disabled {
   opacity: 0.45;
@@ -542,7 +554,7 @@
 .pl-select-opt.selected {
   color: var(--text);
   font-weight: 500;
-  background: rgba(59, 130, 246, 0.14);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .pl-select-opt-text {
   overflow: hidden;
@@ -953,9 +965,9 @@
 }
 
 .sc-notice.info {
-  color: #93c5fd;
-  background: rgba(59, 130, 246, 0.12);
-  border: 1px solid rgba(96, 165, 250, 0.28);
+  color: var(--accent-soft-2);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-soft) 28%, transparent);
 }
 
 .sc-notice.warn {
@@ -1051,8 +1063,8 @@
 
 .sc-key-btn.recording {
   border-color: var(--accent, #3b82f6);
-  background: rgba(59, 130, 246, 0.15);
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.22);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .sc-key-btn.empty {
@@ -1087,7 +1099,7 @@
 .sc-rec-hint {
   font-size: 11.5px;
   font-weight: 500;
-  color: #93c5fd;
+  color: var(--accent-soft-2);
 }
 
 .sc-empty-hint {

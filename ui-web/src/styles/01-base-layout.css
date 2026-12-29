@@ -17,8 +17,14 @@
   --divider: rgba(255, 255, 255, 0.06);
   --border: rgba(255, 255, 255, 0.08);
   --border-2: rgba(255, 255, 255, 0.15);
-  --blue: #3b82f6;
-  --blue-2: #2b6cb0;
+  /* 强调色派生层次：--accent 由 theme.ts 按「通用设置 → 强调色」写入 :root 内联样式，
+     下面几档在运行时由它推导，改强调色后全站高亮 / 渐变 / 光晕 / 描边一起联动 */
+  --accent-soft: color-mix(in srgb, var(--accent, #3b82f6) 62%, #ffffff);
+  --accent-soft-2: color-mix(in srgb, var(--accent, #3b82f6) 48%, #ffffff);
+  --accent-strong: color-mix(in srgb, var(--accent, #3b82f6) 86%, #000000);
+  --accent-deep: color-mix(in srgb, var(--accent, #3b82f6) 74%, #000000);
+  --blue: var(--accent, #3b82f6);
+  --blue-2: var(--accent-deep);
   --green: #4ade80;
   --red: #f87171;
   --amber: #f0b860;
@@ -151,7 +157,7 @@ pre,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, #3b82f6, #2b6cb0);
+  background: linear-gradient(135deg, var(--accent, #3b82f6), var(--accent-deep));
   border: 1px solid rgba(125, 186, 255, 0.25);
   color: #fff;
   font-weight: 700;
@@ -452,7 +458,7 @@ pre,
 }
 
 .session-row.active {
-  background: rgba(96, 165, 250, 0.13);
+  background: color-mix(in srgb, var(--accent-soft) 13%, transparent);
 }
 
 .session-main {

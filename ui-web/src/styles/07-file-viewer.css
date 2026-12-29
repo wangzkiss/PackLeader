@@ -220,14 +220,14 @@
 }
 
 .fv-save-btn {
-  background: rgba(59, 130, 246, 0.2);
-  border-color: rgba(96, 165, 250, 0.45);
-  color: #93c5fd;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+  color: var(--accent-soft-2);
   font-weight: 500;
 }
 
 .fv-save-btn:hover:not(:disabled) {
-  background: rgba(59, 130, 246, 0.32);
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
   color: #dbeafe;
 }
 
@@ -389,7 +389,7 @@
 
 .fv-icon-btn.active {
   color: var(--accent, #3b82f6);
-  background: rgba(59, 130, 246, 0.14);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .fv-icon-btn:disabled {
@@ -510,9 +510,9 @@
 }
 
 .fv-nav-btn.active {
-  background: rgba(99, 102, 241, 0.18);
-  border-color: rgba(99, 102, 241, 0.42);
-  color: #a5b4fc;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  color: var(--accent-soft-2);
 }
 
 .fv-nav-btn.starred {
@@ -744,9 +744,9 @@
 }
 
 .fv-nav-pill.active {
-  background: rgba(99, 102, 241, 0.18);
-  border-color: rgba(99, 102, 241, 0.5);
-  color: #a5b4fc;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  color: var(--accent-soft-2);
 }
 
 .fv-nav-dir-sort {
@@ -761,7 +761,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: #93c5fd;
+  color: var(--accent-soft-2);
   opacity: 0.9;
 }
 
@@ -776,12 +776,12 @@
 }
 :root[data-theme='light'] .fv-nav-pill.active,
 :root[data-theme='light'] .fv-nav-btn.active {
-  background: rgba(59, 130, 246, 0.12);
-  border-color: rgba(59, 130, 246, 0.45);
-  color: #2563eb;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent-strong);
 }
 :root[data-theme='light'] .fv-tree-folder {
-  color: #2563eb;
+  color: var(--accent-strong);
 }
 
 .fv-tree-scroll {
@@ -810,7 +810,7 @@
 }
 
 .fv-tree-row.active {
-  background: rgba(59, 130, 246, 0.16);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--accent, #60a5fa);
   font-weight: 500;
 }
@@ -848,7 +848,7 @@
 }
 
 .fv-tree-row.is-git-mod .fv-tree-name {
-  color: #93c5fd;
+  color: var(--accent-soft-2);
 }
 
 .fv-tree-row.active.is-task-mod .fv-tree-name,
@@ -885,9 +885,9 @@
 }
 
 .fv-tree-badge.git-mod {
-  color: #93c5fd;
-  background: rgba(59, 130, 246, 0.14);
-  border: 1px solid rgba(147, 197, 253, 0.3);
+  color: var(--accent-soft-2);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-soft-2) 30%, transparent);
 }
 
 .fv-tree-dir-badge {
@@ -908,8 +908,8 @@
 }
 
 .fv-tree-dir-badge.git {
-  color: #93c5fd;
-  background: rgba(59, 130, 246, 0.14);
+  color: var(--accent-soft-2);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .fv-tree-dir-dot {
@@ -1007,7 +1007,7 @@
 }
 
 .fv-line.hl {
-  background: rgba(59, 130, 246, 0.16);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
   box-shadow: inset 3px 0 0 var(--accent, #3b82f6);
 }
 
@@ -1178,8 +1178,8 @@
 }
 
 .fv-diff-row.hunk {
-  background: rgba(59, 130, 246, 0.1);
-  color: #93c5fd;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent-soft-2);
   margin-top: 4px;
 }
 
@@ -1287,7 +1287,7 @@
 :root[data-theme='light'] .fv-diff-del { color: #dc2626; }
 :root[data-theme='light'] .fv-diff-row.add { background: rgba(34, 197, 94, 0.14); }
 :root[data-theme='light'] .fv-diff-row.del { background: rgba(239, 68, 68, 0.13); }
-:root[data-theme='light'] .fv-diff-row.hunk { background: rgba(59, 130, 246, 0.1); color: #1d4ed8; }
+:root[data-theme='light'] .fv-diff-row.hunk { background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent-deep); }
 :root[data-theme='light'] .fv-diff-row.add .fv-diff-sign { color: #16a34a; }
 :root[data-theme='light'] .fv-diff-row.del .fv-diff-sign { color: #dc2626; }
 
@@ -1448,8 +1448,8 @@
 .tok-fn { color: #fde047; }
 .tok-type { color: #67e8f9; }
 .tok-const { color: #f87171; }
-.tok-tag { color: #60a5fa; }
-.tok-attr { color: #93c5fd; }
+.tok-tag { color: var(--accent-soft); }
+.tok-attr { color: var(--accent-soft-2); }
 .tok-op { color: #94a3b8; }
 
 /* 浅色主题语法高亮适配 */
@@ -1463,7 +1463,7 @@
 :root[data-theme='light'] .tok-fn { color: #a16207; }
 :root[data-theme='light'] .tok-type { color: #0e7490; }
 :root[data-theme='light'] .tok-const { color: #dc2626; }
-:root[data-theme='light'] .tok-tag { color: #2563eb; }
+:root[data-theme='light'] .tok-tag { color: var(--accent-strong); }
 :root[data-theme='light'] .tok-attr { color: #0369a1; }
 :root[data-theme='light'] .tok-op { color: #475569; }
 
@@ -1481,8 +1481,8 @@
   font-size: 0.9em;
   line-height: 1.45;
   color: #7cc4ff;
-  background: rgba(59, 130, 246, 0.13);
-  border: 1px solid rgba(96, 165, 250, 0.28);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-soft) 28%, transparent);
   text-decoration: none;
   cursor: pointer;
   vertical-align: baseline;
@@ -1491,8 +1491,8 @@
 
 .md .md-file-link:hover,
 .md .md-file-chip:hover {
-  background: rgba(59, 130, 246, 0.24);
-  border-color: rgba(96, 165, 250, 0.55);
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  border-color: color-mix(in srgb, var(--accent-soft) 55%, transparent);
   color: #bae6fd;
   text-decoration: none;
 }
@@ -1504,15 +1504,15 @@
 
 :root[data-theme='light'] .md .md-file-link,
 :root[data-theme='light'] .md .md-file-chip {
-  color: #1d4ed8;
-  background: rgba(37, 99, 235, 0.08);
-  border-color: rgba(37, 99, 235, 0.24);
+  color: var(--accent-deep);
+  background: color-mix(in srgb, var(--accent-strong) 8%, transparent);
+  border-color: color-mix(in srgb, var(--accent-strong) 24%, transparent);
 }
 
 :root[data-theme='light'] .md .md-file-link:hover,
 :root[data-theme='light'] .md .md-file-chip:hover {
-  background: rgba(37, 99, 235, 0.16);
-  border-color: rgba(37, 99, 235, 0.45);
-  color: #1e40af;
+  background: color-mix(in srgb, var(--accent-strong) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent-strong) 45%, transparent);
+  color: var(--accent-deep);
 }
 

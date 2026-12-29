@@ -1745,6 +1745,9 @@ namespace PackLeader
             string status = JsonField(json, "status");
             if (string.IsNullOrEmpty(status)) status = "播放中";
             string lyric = JsonField(json, "lyric") ?? "";
+            string[] lyricLines = JsonStringArray(json, "lyricLines");
+            int lyricLineIdx = (int)Math.Round(JsonDouble(json, "lyricLineIdx", 0));
+            double lyricLineProgress = JsonDouble(json, "lyricLineProgress", 0);
             bool playing = JsonBool(json, "playing", false);
             bool loading = JsonBool(json, "loading", false);
             bool canPrev = JsonBool(json, "canPrev", false);
@@ -1757,7 +1760,7 @@ namespace PackLeader
                 _miniPlayer = new MiniPlayerForm(OnMiniPlayerAction);
                 _miniPlayer.PositionNear(this.Bounds);
             }
-            _miniPlayer.UpdateState(status, lyric, playing, loading, canPrev, canNext, progress, rate);
+            _miniPlayer.UpdateState(status, lyric, lyricLines, lyricLineIdx, lyricLineProgress, playing, loading, canPrev, canNext, progress, rate);
             if (!_miniPlayer.Visible)
             {
                 _miniPlayer.ShowInactive();
@@ -1811,6 +1814,39 @@ namespace PackLeader
                 return v;
             }
             return fallback;
+        }
+
+        private static string[] JsonStringArray(string json, string key)
+        {
+            if (string.IsNullOrEmpty(json)) return null;
+            string pat = "\"" + key + "\":";
+            int i = json.IndexOf(pat, StringComparison.Ordinal);
+            if (i < 0) return null;
+            int p = i + pat.Length;
+            while (p < json.Length && (json[p] == ' ' || json[p] == '\t')) p++;
+            if (p >= json.Length || json[p] != '[') return null;
+            p++;
+            List<string> list = new List<string>();
+            while (p < json.Length)
+            {
+                while (p < json.Length && (json[p] == ' ' || json[p] == '\t' || json[p] == ',')) p++;
+                if (p >= json.Length || json[p] == ']') break;
+                if (json[p] != '"') break;
+                int startQuote = p;
+                p++;
+                while (p < json.Length)
+                {
+                    if (json[p] == '\\') { p += 2; continue; }
+                    if (json[p] == '"') break;
+                    p++;
+                }
+                if (p >= json.Length) break;
+                string quoted = json.Substring(startQuote, p - startQuote + 1);
+                object unq = SimpleJson.Unquote(quoted);
+                list.Add(unq != null ? unq.ToString() : "");
+                p++;
+            }
+            return list.ToArray();
         }
 
         private void HandleDetachedViewerMessage(string json)
@@ -2181,11 +2217,14 @@ namespace PackLeader
 
         private const int BaseWidth = 420;
         private const int CompactHeight = 52;
-        private const int LyricExtraHeight = 70;
 
         private readonly Action<string, double?> _onAction;
+        private DesktopLyricForm _lyricForm;
         private string _status = "播放中";
         private string _lyric = "";
+        private string[] _lyricLines = new string[0];
+        private int _lyricLineIdx = 0;
+        private double _lyricLineProgress = 0.0;
         private bool _showLyric;
         private bool _playing;
         private bool _loading;
@@ -2211,7 +2250,6 @@ namespace PackLeader
         private static readonly string[] BtnTips = new string[] { "上一节", "暂停 / 继续", "下一节", "选择朗读速度", "显示 / 隐藏播放字幕", "展开阅读界面", "停止并关闭" };
         private readonly ToolTip _tip;
         private int _tipBtn = -1;
-        private bool _tipOnLyric;
 
         public MiniPlayerForm(Action<string, double?> onAction)
         {
@@ -2222,7 +2260,7 @@ namespace PackLeader
             TopMost = true;
             ShowInTaskbar = false;
             DoubleBuffered = true;
-            ClientSize = new Size(BaseWidth, _showLyric ? (CompactHeight + LyricExtraHeight) : CompactHeight);
+            ClientSize = new Size(BaseWidth, CompactHeight);
             BackColor = Color.FromArgb(0x13, 0x15, 0x1A);
 
             // 布局右侧 7 个按钮（含语速胶囊与矢量字幕框开关）
@@ -2290,12 +2328,34 @@ namespace PackLeader
                 {
                     _animTick++;
                     Invalidate(new Rectangle(10, 10, 30, 30));
-                    if (_showLyric)
-                    {
-                        Invalidate(new Rectangle(10, CompactHeight, 10, LyricExtraHeight));
-                    }
                 }
             };
+        }
+
+        private DesktopLyricForm EnsureLyricForm()
+        {
+            if (_lyricForm == null || _lyricForm.IsDisposed)
+            {
+                _lyricForm = new DesktopLyricForm(
+                    delegate
+                    {
+                        _tipBtn = -2;
+                        Invalidate(_btns[4]);
+                    },
+                    delegate
+                    {
+                        if (_showLyric)
+                        {
+                            _showLyric = false;
+                            SaveShowLyric();
+                            if (_lyricForm != null && !_lyricForm.IsDisposed) _lyricForm.Hide();
+                            _tipBtn = -2;
+                            Invalidate(_btns[4]);
+                        }
+                    });
+                _lyricForm.UpdateLyric(_lyric, _lyricLines, _lyricLineIdx, _lyricLineProgress, _playing, _loading);
+            }
+            return _lyricForm;
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -2329,6 +2389,11 @@ namespace PackLeader
             SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             Visible = true;
             _animTimer.Start();
+            if (_showLyric)
+            {
+                DesktopLyricForm lf = EnsureLyricForm();
+                if (!lf.Visible) lf.ShowInactive();
+            }
             Invalidate();
         }
 
@@ -2339,24 +2404,55 @@ namespace PackLeader
             {
                 _animTimer.Stop();
                 if (_rateMenu != null && _rateMenu.Visible) _rateMenu.Close();
+                if (_lyricForm != null && !_lyricForm.IsDisposed && _lyricForm.Visible) _lyricForm.Hide();
             }
             else
             {
                 _animTimer.Start();
+                if (_showLyric)
+                {
+                    DesktopLyricForm lf = EnsureLyricForm();
+                    if (!lf.Visible) lf.ShowInactive();
+                }
             }
         }
 
-        public void UpdateState(string status, string lyric, bool playing, bool loading, bool canPrev, bool canNext, double progress, double rate)
+        public void UpdateState(
+            string status,
+            string lyric,
+            string[] lyricLines,
+            int lyricLineIdx,
+            double lyricLineProgress,
+            bool playing,
+            bool loading,
+            bool canPrev,
+            bool canNext,
+            double progress,
+            double rate)
         {
+            bool hdrDirty = (_status != status) || (_playing != playing) || (_loading != loading) ||
+                            (_canPrev != canPrev) || (_canNext != canNext) ||
+                            (Math.Abs(_progress - Math.Max(0, Math.Min(100, progress))) >= 0.5) ||
+                            (rate >= 0.5 && rate <= 3.0 && Math.Abs(_rate - rate) >= 0.02);
+
             _status = status;
             _lyric = lyric ?? "";
+            _lyricLines = lyricLines ?? new string[0];
+            _lyricLineIdx = lyricLineIdx;
+            _lyricLineProgress = lyricLineProgress;
             _playing = playing;
             _loading = loading;
             _canPrev = canPrev;
             _canNext = canNext;
             _progress = Math.Max(0, Math.Min(100, progress));
             if (rate >= 0.5 && rate <= 3.0) _rate = rate;
-            Invalidate();
+
+            if (_lyricForm != null && !_lyricForm.IsDisposed)
+            {
+                _lyricForm.UpdateLyric(_lyric, _lyricLines, _lyricLineIdx, _lyricLineProgress, _playing, _loading);
+            }
+
+            if (hdrDirty) Invalidate();
         }
 
         private static string LyricPrefPath()
@@ -2390,26 +2486,29 @@ namespace PackLeader
 
         private void ToggleLyric()
         {
+            // 若当前独立桌面歌词已打开且处于「锁定穿透」状态，单击「词」按钮直接为其解锁并闪烁提示
+            if (_showLyric && _lyricForm != null && !_lyricForm.IsDisposed && _lyricForm.IsLocked)
+            {
+                _lyricForm.SetLocked(false, true);
+                _tipBtn = -2;
+                Invalidate(_btns[4]);
+                return;
+            }
+
             _showLyric = !_showLyric;
             SaveShowLyric();
-            int nextH = _showLyric ? (CompactHeight + LyricExtraHeight) : CompactHeight;
-            int oldH = Height;
-            ClientSize = new Size(BaseWidth, nextH);
             if (_showLyric)
             {
-                Rectangle wa = Screen.FromControl(this).WorkingArea;
-                if (Top + Height > wa.Bottom - 6)
-                {
-                    int newTop = Math.Max(wa.Top + 6, wa.Bottom - Height - 6);
-                    Top = newTop;
-                    SavePos();
-                }
+                DesktopLyricForm lf = EnsureLyricForm();
+                lf.UpdateLyric(_lyric, _lyricLines, _lyricLineIdx, _lyricLineProgress, _playing, _loading);
+                if (Visible) lf.ShowInactive();
             }
-            else if (oldH != nextH)
+            else if (_lyricForm != null && !_lyricForm.IsDisposed)
             {
-                SavePos();
+                _lyricForm.Hide();
             }
-            Invalidate();
+            _tipBtn = -2;
+            Invalidate(_btns[4]);
         }
 
         private static string PosFilePath()
@@ -2533,8 +2632,24 @@ namespace PackLeader
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button != MouseButtons.Left) return;
             int hit = HitButton(e.Location);
+            if (e.Button == MouseButtons.Right)
+            {
+                if (hit == 4)
+                {
+                    DesktopLyricForm lf = EnsureLyricForm();
+                    if (!_showLyric)
+                    {
+                        _showLyric = true;
+                        SaveShowLyric();
+                        lf.ShowInactive();
+                        Invalidate(_btns[4]);
+                    }
+                    lf.OpenSettingsMenuAt(Cursor.Position);
+                }
+                return;
+            }
+            if (e.Button != MouseButtons.Left) return;
             if (hit == 3)
             {
                 if (unchecked(Environment.TickCount - _rateMenuClosedTick) < 180) return;
@@ -2577,18 +2692,16 @@ namespace PackLeader
                 _hoverBtn = hit;
                 Invalidate();
             }
-            bool onLyric = _showLyric && hit < 0 && e.Y >= CompactHeight - 2 && !string.IsNullOrWhiteSpace(_lyric);
-            if (hit != _tipBtn || onLyric != _tipOnLyric)
+            if (hit != _tipBtn)
             {
                 _tipBtn = hit;
-                _tipOnLyric = onLyric;
-                if (hit == 4) _tip.SetToolTip(this, _showLyric ? "隐藏播放字幕" : "显示播放字幕");
-                else if (hit >= 0) _tip.SetToolTip(this, BtnTips[hit]);
-                else if (onLyric)
+                if (hit == 4)
                 {
-                    string full = _lyric.Length > 360 ? (_lyric.Substring(0, 360) + "…") : _lyric;
-                    _tip.SetToolTip(this, full);
+                    bool locked = _showLyric && _lyricForm != null && !_lyricForm.IsDisposed && _lyricForm.IsLocked;
+                    if (locked) _tip.SetToolTip(this, "桌面歌词已锁定穿透（左键点击解锁 · 右键歌词设置）");
+                    else _tip.SetToolTip(this, _showLyric ? "隐藏独立桌面歌词（右键颜色/透明度/行数设置）" : "开启独立桌面歌词（右键歌词设置）");
                 }
+                else if (hit >= 0) _tip.SetToolTip(this, BtnTips[hit]);
                 else _tip.SetToolTip(this, "按住可拖动到桌面任意位置");
             }
         }
@@ -2713,10 +2826,15 @@ namespace PackLeader
                 }
                 else if (isLyric)
                 {
+                    bool locked = _showLyric && _lyricForm != null && !_lyricForm.IsDisposed && _lyricForm.IsLocked;
                     if (_showLyric || hover)
                     {
-                        Color fill = _showLyric ? Color.FromArgb(0x1B, 0x28, 0x3C) : Color.FromArgb(0x24, 0x29, 0x36);
-                        Color stroke = _showLyric ? Color.FromArgb(0x4F, 0x8F, 0xF7) : Color.FromArgb(0x36, 0x3E, 0x4F);
+                        Color fill = locked
+                            ? Color.FromArgb(0x2E, 0x24, 0x16)
+                            : (_showLyric ? Color.FromArgb(0x1B, 0x28, 0x3C) : Color.FromArgb(0x24, 0x29, 0x36));
+                        Color stroke = locked
+                            ? Color.FromArgb(0xF5, 0x9E, 0x0B)
+                            : (_showLyric ? Color.FromArgb(0x4F, 0x8F, 0xF7) : Color.FromArgb(0x36, 0x3E, 0x4F));
                         using (var gp = RoundPath(r, 6))
                         using (SolidBrush br = new SolidBrush(fill))
                         using (Pen pen = new Pen(stroke, 1f))
@@ -2743,73 +2861,14 @@ namespace PackLeader
                         : isRate
                             ? ((hover || _rateMenuOpen) ? Color.FromArgb(0xBF, 0xDB, 0xFE) : Color.FromArgb(0x93, 0xC5, 0xFD))
                             : isLyric
-                                ? (_showLyric ? Color.FromArgb(0x93, 0xC5, 0xFD) : Color.FromArgb(0xB4, 0xBC, 0xCA))
+                                ? ((_showLyric && _lyricForm != null && !_lyricForm.IsDisposed && _lyricForm.IsLocked)
+                                    ? Color.FromArgb(0xFB, 0xBF, 0x24)
+                                    : (_showLyric ? Color.FromArgb(0x93, 0xC5, 0xFD) : Color.FromArgb(0xB4, 0xBC, 0xCA)))
                                 : isPrimary
                                     ? Color.FromArgb(0xF1, 0xF5, 0xF9)
                                     : Color.FromArgb(0xB4, 0xBC, 0xCA);
 
                 DrawButtonGlyph(g, i, r, fg);
-            }
-
-            // 展开的歌词字幕区（微渐变深底 + 左右留白柔和分隔线 + 左侧冰蓝呼吸光条 + 宽松排版）
-            if (_showLyric)
-            {
-                int sepY = CompactHeight - 2;
-                Rectangle lyricArea = new Rectangle(1, sepY, Width - 2, Height - sepY - 3);
-                using (var lgb = new System.Drawing.Drawing2D.LinearGradientBrush(
-                    lyricArea,
-                    Color.FromArgb(0x10, 0x13, 0x19),
-                    Color.FromArgb(0x0C, 0x0E, 0x13),
-                    90f))
-                {
-                    g.FillRectangle(lgb, lyricArea);
-                }
-                using (Pen sep = new Pen(Color.FromArgb(0x23, 0x28, 0x36), 1f))
-                {
-                    g.DrawLine(sep, 12, sepY, Width - 13, sepY);
-                }
-
-                // 左侧 2.5px 圆角冰蓝呼吸光条（播放中柔和律动，暂停时静谧灰蓝）
-                Rectangle accentBar = new Rectangle(13, sepY + 11, 3, Height - sepY - 25);
-                Color accentColor;
-                if (_playing)
-                {
-                    int alpha = 155 + (int)(Math.Abs(Math.Sin(_animTick * 0.22)) * 100);
-                    accentColor = Color.FromArgb(alpha, 0x60, 0xA5, 0xFA);
-                }
-                else if (_loading)
-                {
-                    int alpha = 110 + (int)(Math.Abs(Math.Sin(_animTick * 0.18)) * 90);
-                    accentColor = Color.FromArgb(alpha, 0x93, 0xC5, 0xFD);
-                }
-                else
-                {
-                    accentColor = Color.FromArgb(0x4B, 0x55, 0x68);
-                }
-                using (SolidBrush ab = new SolidBrush(accentColor))
-                using (var gp = RoundPath(accentBar, 1))
-                {
-                    g.FillPath(ab, gp);
-                }
-
-                Rectangle lyricRect = new Rectangle(23, sepY + 8, Width - 37, Height - sepY - 16);
-                bool hasLyric = !string.IsNullOrWhiteSpace(_lyric);
-                string display = hasLyric ? _lyric : (_loading ? "正在合成语音…" : "暂无正在朗读的内容");
-                Color lyricColor = !hasLyric
-                    ? Color.FromArgb(0x6E, 0x77, 0x8A)
-                    : _playing
-                        ? Color.FromArgb(0xEE, 0xF2, 0xFA)
-                        : Color.FromArgb(0x98, 0xA2, 0xB6);
-                using (Font lf = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular))
-                {
-                    TextRenderer.DrawText(
-                        g,
-                        display,
-                        lf,
-                        lyricRect,
-                        lyricColor,
-                        TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                }
             }
 
             // 底部 2px 进度条
@@ -2916,7 +2975,8 @@ namespace PackLeader
                     }
                     if (_showLyric)
                     {
-                        using (SolidBrush dot = new SolidBrush(Color.FromArgb(0x60, 0xA5, 0xFA)))
+                        bool locked = _lyricForm != null && !_lyricForm.IsDisposed && _lyricForm.IsLocked;
+                        using (SolidBrush dot = new SolidBrush(locked ? Color.FromArgb(0xFB, 0xBF, 0x24) : Color.FromArgb(0x60, 0xA5, 0xFA)))
                         {
                             g.FillEllipse(dot, cx - 1.5f, by + boxH + 2f, 3f, 3f);
                         }
@@ -2957,6 +3017,7 @@ namespace PackLeader
                 _tip.Dispose();
                 if (_rateMenu != null) _rateMenu.Dispose();
                 if (_rateMenuFont != null) _rateMenuFont.Dispose();
+                if (_lyricForm != null && !_lyricForm.IsDisposed) _lyricForm.Dispose();
             }
             base.Dispose(disposing);
         }

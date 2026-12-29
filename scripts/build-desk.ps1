@@ -52,6 +52,7 @@ $refArgs = $refs | ForEach-Object { if ($_.Contains('\')) { "/r:`"$_`"" } else {
 $src = Join-Path $root 'build\desk.cs'
 $viewerSrc = Join-Path $root 'build\desk-viewer.cs'
 $pluginSrc = Join-Path $root 'build\web-plugin.cs'
+$lyricSrc = Join-Path $root 'build\desktop-lyric.cs'
 $exe = Join-Path $out 'PackLeaderDesk.exe'
 $icon = Join-Path $root 'ui\packleader.ico'
 $appVer = (Get-Content (Join-Path $root 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
@@ -74,6 +75,7 @@ $cscArgs += $refArgs
 $cscArgs += $src
 if (Test-Path $viewerSrc) { $cscArgs += $viewerSrc }
 if (Test-Path $pluginSrc) { $cscArgs += $pluginSrc }
+if (Test-Path $lyricSrc) { $cscArgs += $lyricSrc }
 $cscArgs += $asmInfo
 & $csc @cscArgs
 Remove-Item $asmInfo -Force -ErrorAction SilentlyContinue

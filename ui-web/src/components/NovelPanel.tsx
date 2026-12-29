@@ -43,6 +43,8 @@ function callBookHost<T>(cmd: Record<string, unknown>, expectType: string, timeo
   })
 }
 import {
+  buildParagraphLyricModel,
+  getChunkWeightSpan,
   listReaderVoices,
   pickDefaultVoice,
   pickOfflineFallbackVoice,
@@ -50,9 +52,13 @@ import {
   requestBackendTts,
   requestInstallEdgeTts,
   requestInstallSapiAdapter,
-  splitParagraphForTts,
+  resolveLyricProgressAtWeight,
+  splitParagraphForTtsWithOffsets,
+  trackAudioElementProgress,
+  trackUtteranceProgress,
   type ReaderVoice,
 } from '../tts'
+import { FloatingLyricBar } from './FloatingLyricBar'
 
 interface Props {
   enabled: boolean
@@ -285,6 +291,12 @@ export function NovelPanel({
       return next
     })
   }, [])
+  const [webLyricLocked, setWebLyricLocked] = useState(false)
+  const [lyricFrame, setLyricFrame] = useState<{ lineIdx: number; lineProgress: number }>({
+    lineIdx: 0,
+    lineProgress: 0,
+  })
+  const lyricTrackerOffRef = useRef<(() => void) | null>(null)
   const [miniPos, setMiniPos] = useState<{ x: number; y: number } | null>(() => {
     try {
       const raw = localStorage.getItem('pl.novel.miniPos')
@@ -536,6 +548,11 @@ export function NovelPanel({
   const stopTts = useCallback(() => {
     ttsRunIdRef.current++
     autoStartNextRef.current = false
+    if (lyricTrackerOffRef.current) {
+      lyricTrackerOffRef.current()
+      lyricTrackerOffRef.current = null
+    }
+    setLyricFrame({ lineIdx: 0, lineProgress: 0 })
     try {
       window.speechSynthesis?.cancel()
     } catch {
@@ -668,7 +685,13 @@ export function NovelPanel({
 
   /** 用本机 speechSynthesis 朗读一段子句 */
   const speakViaNative = useCallback(
-    (text: string, voice: SpeechSynthesisVoice | undefined, rate: number, runId: number): Promise<void> =>
+    (
+      text: string,
+      voice: SpeechSynthesisVoice | undefined,
+      rate: number,
+      runId: number,
+      onRatio?: (ratio: number) => void,
+    ): Promise<void> =>
       new Promise((resolve, reject) => {
         const synth = window.speechSynthesis
         if (!synth) {
@@ -683,8 +706,22 @@ export function NovelPanel({
           u.lang = 'zh-CN'
         }
         u.rate = rate
-        u.onend = () => resolve()
+        if (lyricTrackerOffRef.current) lyricTrackerOffRef.current()
+        const offTrack = onRatio ? trackUtteranceProgress(u, text, rate, onRatio) : null
+        lyricTrackerOffRef.current = offTrack
+        const cleanup = () => {
+          if (offTrack) {
+            offTrack()
+            if (lyricTrackerOffRef.current === offTrack) lyricTrackerOffRef.current = null
+          }
+        }
+        u.onend = () => {
+          cleanup()
+          onRatio?.(1)
+          resolve()
+        }
         u.onerror = (ev) => {
+          cleanup()
           if (ttsRunIdRef.current !== runId || ev.error === 'canceled' || ev.error === 'interrupted') {
             resolve()
           } else {
@@ -698,19 +735,30 @@ export function NovelPanel({
 
   /** 播放已预解码的 Audio 元素 */
   const playAudioEl = useCallback(
-    (audio: HTMLAudioElement, runId: number): Promise<void> =>
+    (audio: HTMLAudioElement, runId: number, onRatio?: (ratio: number) => void): Promise<void> =>
       new Promise((resolve, reject) => {
         if (ttsRunIdRef.current !== runId) {
           resolve()
           return
         }
         ttsAudioRef.current = audio
-        audio.onended = () => {
+        if (lyricTrackerOffRef.current) lyricTrackerOffRef.current()
+        const offTrack = onRatio ? trackAudioElementProgress(audio, onRatio) : null
+        lyricTrackerOffRef.current = offTrack
+        const cleanup = () => {
+          if (offTrack) {
+            offTrack()
+            if (lyricTrackerOffRef.current === offTrack) lyricTrackerOffRef.current = null
+          }
           if (ttsAudioRef.current === audio) ttsAudioRef.current = null
+        }
+        audio.onended = () => {
+          cleanup()
+          onRatio?.(1)
           resolve()
         }
         audio.onerror = () => {
-          if (ttsAudioRef.current === audio) ttsAudioRef.current = null
+          cleanup()
           if (ttsRunIdRef.current !== runId) {
             resolve()
             return
@@ -719,7 +767,7 @@ export function NovelPanel({
           reject(new Error(code ? `音频播放失败（code=${code}）` : '音频播放失败'))
         }
         void audio.play().catch((e) => {
-          if (ttsAudioRef.current === audio) ttsAudioRef.current = null
+          cleanup()
           if (ttsRunIdRef.current !== runId) {
             resolve()
             return
@@ -780,6 +828,15 @@ export function NovelPanel({
           if (item.kind === 'hr' || !isSpeakable(item.text)) continue
 
           setTtsParaIdx(i)
+          const paraModel = buildParagraphLyricModel(item.text)
+          setLyricFrame({ lineIdx: 0, lineProgress: 0 })
+          const updateWeightProgress = (startW: number, spanW: number, ratio: number) => {
+            if (ttsRunIdRef.current !== runId) return
+            const next = resolveLyricProgressAtWeight(paraModel, startW + ratio * spanW)
+            setLyricFrame((prev) =>
+              prev.lineIdx === next.lineIdx && Math.abs(prev.lineProgress - next.lineProgress) < 0.008 ? prev : next,
+            )
+          }
           const el = paraRefs.current.get(i)
           el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 
@@ -797,7 +854,7 @@ export function NovelPanel({
               // 播放本段的同时立刻把后续段落挂进预取队列
               schedulePrefetch(i + 1, backendVoice)
               setTtsState('playing')
-              await playAudioEl(audio, runId)
+              await playAudioEl(audio, runId, (r) => updateWeightProgress(0, paraModel.totalWeight, r))
               continue
             } catch (err) {
               if (ttsRunIdRef.current !== runId) return
@@ -818,11 +875,15 @@ export function NovelPanel({
           }
 
           // WebView2 原生 Edge Online Natural 神经语音 / 本机离线语音（按短句分段防长句截断）
-          const chunks = splitParagraphForTts(item.text)
-          for (const chunk of chunks) {
+          const chunks = splitParagraphForTtsWithOffsets(item.text)
+          for (const chunkObj of chunks) {
             if (ttsRunIdRef.current !== runId) return
+            const { startWeight, spanWeight } = getChunkWeightSpan(paraModel, chunkObj.startChar, chunkObj.endChar)
+            updateWeightProgress(startWeight, spanWeight, 0)
             try {
-              await speakViaNative(chunk, curVoice?.nativeVoice, chosenRate, runId)
+              await speakViaNative(chunkObj.text, curVoice?.nativeVoice, chosenRate, runId, (r) =>
+                updateWeightProgress(startWeight, spanWeight, r),
+              )
             } catch {
               if (ttsRunIdRef.current !== runId) return
               const fb = pickOfflineFallbackVoice(voices)
@@ -832,7 +893,9 @@ export function NovelPanel({
                   didFallback = true
                   setTtsNotice(`在线神经语音暂不可用，已自动切换离线语音（${fb.label}）`)
                 }
-                await speakViaNative(chunk, fb.nativeVoice, chosenRate, runId).catch(() => {})
+                await speakViaNative(chunkObj.text, fb.nativeVoice, chosenRate, runId, (r) =>
+                  updateWeightProgress(startWeight, spanWeight, r),
+                ).catch(() => {})
               } else {
                 setTtsNotice('当前环境无可用语音包，请在 Windows 设置中安装中文语音')
                 stopTts()
@@ -1072,6 +1135,15 @@ export function NovelPanel({
   )
     .replace(/\s+/g, ' ')
     .trim()
+  const currentLyricModel = useMemo(() => buildParagraphLyricModel(currentLyricText), [currentLyricText])
+
+  const handleMiniLyricBtn = useCallback(() => {
+    if (miniShowLyric && webLyricLocked) {
+      setWebLyricLocked(false)
+      return
+    }
+    toggleMiniLyric()
+  }, [miniShowLyric, webLyricLocked, toggleMiniLyric])
 
   // 桌面壳模式下，把后台迷你播放器交给原生置顶悬浮窗（支持拖到整个桌面任意位置、主窗口最小化仍可见）
   useEffect(() => {
@@ -1084,6 +1156,9 @@ export function NovelPanel({
       visible: true,
       status: miniStatusText,
       lyric: currentLyricText,
+      lyricLines: currentLyricModel.lines,
+      lyricLineIdx: lyricFrame.lineIdx,
+      lyricLineProgress: lyricFrame.lineProgress,
       playing: ttsState === 'playing',
       loading: ttsState === 'loading',
       canPrev: Boolean(prevChapter),
@@ -1091,7 +1166,20 @@ export function NovelPanel({
       progress: ttsProgressPct,
       rate: ttsRate,
     })
-  }, [useNativeMini, minimized, miniStatusText, currentLyricText, ttsState, prevChapter, nextChapter, ttsProgressPct, ttsRate])
+  }, [
+    useNativeMini,
+    minimized,
+    miniStatusText,
+    currentLyricText,
+    currentLyricModel.lines,
+    lyricFrame.lineIdx,
+    lyricFrame.lineProgress,
+    ttsState,
+    prevChapter,
+    nextChapter,
+    ttsProgressPct,
+    ttsRate,
+  ])
 
   useEffect(() => {
     if (!useNativeMini) return
@@ -1157,14 +1245,15 @@ export function NovelPanel({
       ? { left: `${miniPos.x}px`, top: `${miniPos.y}px`, right: 'auto', bottom: 'auto' }
       : undefined
     return (
-      <div
-        ref={miniRef}
-        className={`novel-mini-player${miniDragging ? ' dragging' : ''}${miniShowLyric ? ' has-lyric' : ''}`}
-        style={miniStyle}
-        role="region"
-        aria-label="后台音频控制条"
-        onPointerDown={onMiniPointerDown}
-      >
+      <>
+        <div
+          ref={miniRef}
+          className={`novel-mini-player${miniDragging ? ' dragging' : ''}`}
+          style={miniStyle}
+          role="region"
+          aria-label="后台音频控制条"
+          onPointerDown={onMiniPointerDown}
+        >
         <div className="novel-mini-top">
           <div
             className="novel-mini-main"
@@ -1239,16 +1328,22 @@ export function NovelPanel({
             <button
               type="button"
               className={`novel-mini-btn lyric-btn${miniShowLyric ? ' active' : ''}`}
-              title={miniShowLyric ? '隐藏播放字幕' : '显示播放字幕'}
-              aria-label={miniShowLyric ? '隐藏播放字幕' : '显示播放字幕'}
+              title={
+                miniShowLyric && webLyricLocked
+                  ? '桌面歌词已锁定穿透（点击解锁）'
+                  : miniShowLyric
+                    ? '隐藏独立歌词'
+                    : '显示独立歌词'
+              }
+              aria-label={miniShowLyric ? '隐藏独立歌词' : '显示独立歌词'}
               aria-pressed={miniShowLyric}
-              onClick={toggleMiniLyric}
+              onClick={handleMiniLyricBtn}
             >
               <svg width="16" height="15" viewBox="0 0 16 15" fill="none" aria-hidden>
                 <rect x="1.2" y="1.2" width="13.6" height="9.6" rx="2.4" stroke="currentColor" strokeWidth="1.35" />
                 <line x1="4.2" y1="4.7" x2="11.8" y2="4.7" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
                 <line x1="4.2" y1="7.7" x2="9.3" y2="7.7" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-                {miniShowLyric && <circle cx="8" cy="13.4" r="1.4" fill="#60A5FA" />}
+                {miniShowLyric && <circle cx="8" cy="13.4" r="1.4" fill={webLyricLocked ? '#FBBF24' : '#60A5FA'} />}
               </svg>
             </button>
             <button
@@ -1273,22 +1368,27 @@ export function NovelPanel({
           </div>
         </div>
 
-        {miniShowLyric && (
-          <div
-            className={`novel-mini-lyric${ttsState === 'playing' ? ' playing' : ttsState === 'loading' ? ' loading' : ' paused'}`}
-            title={currentLyricText || undefined}
-          >
-            <span className="novel-mini-lyric-bar" aria-hidden />
-            <span className="novel-mini-lyric-text">
-              {currentLyricText || (ttsState === 'loading' ? '正在合成语音…' : '暂无正在朗读的内容')}
-            </span>
-          </div>
-        )}
-
         <div className="novel-mini-progress">
           <div className="novel-mini-progress-fill" style={{ width: `${ttsProgressPct}%` }} />
         </div>
       </div>
+
+      {miniShowLyric && (
+        <FloatingLyricBar
+          lines={currentLyricModel.lines}
+          lineIdx={lyricFrame.lineIdx}
+          lineProgress={lyricFrame.lineProgress}
+          fallbackText={currentLyricText}
+          loading={ttsState === 'loading'}
+          locked={webLyricLocked}
+          onLockedChange={setWebLyricLocked}
+          onClose={() => {
+            setWebLyricLocked(false)
+            toggleMiniLyric()
+          }}
+        />
+      )}
+      </>
     )
   }
 

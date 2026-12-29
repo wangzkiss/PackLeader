@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { hasBridge, onHostLine, onShellMessage, pickTxtBook, sendCmd, syncMiniPlayer } from '../bridge'
+import { hasBridge, hasWebView, onHostLine, onShellMessage, pickTxtBook, sendCmd, syncMiniPlayer } from '../bridge'
 import {
+  buildParagraphLyricModel,
+  getChunkWeightSpan,
   listReaderVoices,
   pickDefaultVoice,
   queryEdgeTtsStatus,
   requestBackendTts,
   requestInstallSapiAdapter,
-  splitParagraphForTts,
+  resolveLyricProgressAtWeight,
+  splitParagraphForTtsWithOffsets,
+  trackAudioElementProgress,
+  trackUtteranceProgress,
   type ReaderVoice,
   type SapiNaturalVoice,
 } from '../tts'
+import { FloatingLyricBar } from './FloatingLyricBar'
 
 export interface BookBookmark {
   id: string
@@ -335,8 +341,19 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
   }, [refreshVoices])
 
   // 停止 TTS
+  const lyricTrackerOffRef = useRef<(() => void) | null>(null)
+  const [lyricFrame, setLyricFrame] = useState<{ lineIdx: number; lineProgress: number }>({
+    lineIdx: 0,
+    lineProgress: 0,
+  })
+  const [webLyricLocked, setWebLyricLocked] = useState(false)
+
   const stopTts = useCallback((resetPara = true) => {
     ttsRunIdRef.current++
+    if (lyricTrackerOffRef.current) {
+      lyricTrackerOffRef.current()
+      lyricTrackerOffRef.current = null
+    }
     try {
       window.speechSynthesis?.cancel()
     } catch {
@@ -352,7 +369,10 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
       audioRef.current = null
     }
     setTtsState('idle')
-    if (resetPara) setTtsParaIdx(-1)
+    if (resetPara) {
+      setTtsParaIdx(-1)
+      setLyricFrame({ lineIdx: 0, lineProgress: 0 })
+    }
   }, [])
 
   // 卸载时清理
@@ -369,27 +389,44 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
         return false
       }
 
+      const paraModel = buildParagraphLyricModel(text)
+      const chunks = splitParagraphForTtsWithOffsets(text)
+      setLyricFrame({ lineIdx: 0, lineProgress: 0 })
+
+      const updateChunkRatio = (startWeight: number, spanWeight: number, ratio: number) => {
+        if (ttsRunIdRef.current !== runId) return
+        const next = resolveLyricProgressAtWeight(paraModel, startWeight + ratio * spanWeight)
+        setLyricFrame((prev) =>
+          prev.lineIdx === next.lineIdx && Math.abs(prev.lineProgress - next.lineProgress) < 0.008 ? prev : next,
+        )
+      }
+
       if (voice.backendVoiceId || voice.edgeShortName) {
         const backendId = voice.backendVoiceId ?? voice.edgeShortName!
-        const chunks = splitParagraphForTts(text)
-        for (const chunk of chunks) {
+        for (const chunkObj of chunks) {
           if (ttsRunIdRef.current !== runId) return false
+          const { startWeight, spanWeight } = getChunkWeightSpan(paraModel, chunkObj.startChar, chunkObj.endChar)
+          updateChunkRatio(startWeight, spanWeight, 0)
           try {
-            const { dataUrl } = await requestBackendTts(chunk, backendId, ttsRateRef.current)
+            const { dataUrl } = await requestBackendTts(chunkObj.text, backendId, ttsRateRef.current)
             if (ttsRunIdRef.current !== runId) return false
             await new Promise<void>((resolve, reject) => {
               const audio = new Audio(dataUrl)
               audioRef.current = audio
               setTtsState('playing')
-              audio.onended = () => {
+              if (lyricTrackerOffRef.current) lyricTrackerOffRef.current()
+              const offTrack = trackAudioElementProgress(audio, (r) => updateChunkRatio(startWeight, spanWeight, r))
+              lyricTrackerOffRef.current = offTrack
+              const finish = (err?: Error) => {
+                offTrack()
+                if (lyricTrackerOffRef.current === offTrack) lyricTrackerOffRef.current = null
                 audioRef.current = null
-                resolve()
+                if (err) reject(err)
+                else resolve()
               }
-              audio.onerror = () => {
-                audioRef.current = null
-                reject(new Error('音频播放失败'))
-              }
-              audio.play().catch(reject)
+              audio.onended = () => finish()
+              audio.onerror = () => finish(new Error('音频播放失败'))
+              audio.play().catch((err) => finish(err instanceof Error ? err : new Error(String(err))))
             })
           } catch (e) {
             if (ttsRunIdRef.current !== runId) return false
@@ -407,16 +444,31 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
         return false
       }
       setTtsState('playing')
-      const chunks = splitParagraphForTts(text)
-      for (const chunk of chunks) {
+      for (const chunkObj of chunks) {
         if (ttsRunIdRef.current !== runId) return false
+        const { startWeight, spanWeight } = getChunkWeightSpan(paraModel, chunkObj.startChar, chunkObj.endChar)
+        updateChunkRatio(startWeight, spanWeight, 0)
         await new Promise<void>((resolve, reject) => {
-          const u = new SpeechSynthesisUtterance(chunk)
+          const u = new SpeechSynthesisUtterance(chunkObj.text)
           if (voice.nativeVoice) u.voice = voice.nativeVoice
           u.lang = voice.lang || 'zh-CN'
           u.rate = ttsRateRef.current
-          u.onend = () => resolve()
-          u.onerror = (ev) => reject(new Error(ev.error || '朗读异常'))
+          if (lyricTrackerOffRef.current) lyricTrackerOffRef.current()
+          const offTrack = trackUtteranceProgress(u, chunkObj.text, ttsRateRef.current, (r) =>
+            updateChunkRatio(startWeight, spanWeight, r),
+          )
+          lyricTrackerOffRef.current = offTrack
+          const finish = (err?: Error) => {
+            offTrack()
+            if (lyricTrackerOffRef.current === offTrack) lyricTrackerOffRef.current = null
+            if (err) reject(err)
+            else {
+              updateChunkRatio(startWeight, spanWeight, 1)
+              resolve()
+            }
+          }
+          u.onend = () => finish()
+          u.onerror = (ev) => finish(new Error(ev.error || '朗读异常'))
           synth.cancel()
           synth.speak(u)
         }).catch(() => {
@@ -605,10 +657,19 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
     })
   }, [])
 
-  // 桌面原生悬浮迷你播放器同步
+  const handleMiniLyricBtn = useCallback(() => {
+    if (miniShowLyric && webLyricLocked) {
+      setWebLyricLocked(false)
+      return
+    }
+    toggleMiniLyric()
+  }, [miniShowLyric, webLyricLocked, toggleMiniLyric])
+
+  // 桌面原生悬浮迷你播放器同步（仅在桌面 WebView2 壳中启用原生双窗，纯浏览器模式使用网页端回退）
   const showMini = minimized && Boolean(activeBook) && (ttsState !== 'idle' || ttsOpen)
-  const useNativeMini = hasBridge()
+  const useNativeMini = hasWebView()
   const currentLyricText = ((ttsParaIdx >= 0 ? paragraphs[ttsParaIdx] : '') || '').replace(/\s+/g, ' ').trim()
+  const currentLyricModel = useMemo(() => buildParagraphLyricModel(currentLyricText), [currentLyricText])
 
   useEffect(() => {
     if (!useNativeMini) return
@@ -626,6 +687,9 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
       visible: true,
       status: statusText,
       lyric: currentLyricText,
+      lyricLines: currentLyricModel.lines,
+      lyricLineIdx: lyricFrame.lineIdx,
+      lyricLineProgress: lyricFrame.lineProgress,
       playing: ttsState === 'playing',
       loading: ttsState === 'loading',
       canPrev: ttsParaIdx > 0,
@@ -633,7 +697,18 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
       progress: paragraphs.length > 0 ? Math.round(((Math.max(0, ttsParaIdx) + 1) / paragraphs.length) * 100) : 0,
       rate: ttsRate,
     })
-  }, [useNativeMini, showMini, ttsState, ttsParaIdx, paragraphs.length, currentLyricText, ttsRate])
+  }, [
+    useNativeMini,
+    showMini,
+    ttsState,
+    ttsParaIdx,
+    paragraphs.length,
+    currentLyricText,
+    currentLyricModel.lines,
+    lyricFrame.lineIdx,
+    lyricFrame.lineProgress,
+    ttsRate,
+  ])
 
   const applyTtsRate = useCallback((next: number) => {
     if (!Number.isFinite(next) || next < 0.5 || next > 3.0) return
@@ -754,59 +829,71 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
     return activeBook.chapters.filter((c) => c.title.toLowerCase().includes(q) || String(c.num).includes(q))
   }, [activeBook, tocFilter])
 
-  // 仅浏览器无壳时的迷你播放器兜底
+  // 仅浏览器无壳时的迷你播放器与独立悬浮歌词兜底
   if (!open || minimized) {
     if (showMini && !useNativeMini) {
       return (
-        <div className={`tr-mini-fallback${miniShowLyric ? ' has-lyric' : ''}`}>
-          <div className="tr-mini-top">
-            <span className="tr-mini-title">
-              {ttsState === 'paused' ? '已暂停' : '播放中'} · {Math.max(1, ttsParaIdx + 1)}/{paragraphs.length}
-            </span>
-            <button type="button" onClick={togglePlayPause}>{ttsState === 'playing' ? '⏸' : '▶'}</button>
-            <select
-              className="tr-mini-rate-select"
-              value={ttsRate}
-              title="选择朗读速度"
-              aria-label="选择朗读速度"
-              onChange={(e) => applyTtsRate(Number(e.target.value))}
-            >
-              {TTS_RATES.map((r) => (
-                <option key={r} value={r}>
-                  {r.toFixed(1)}x
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className={`tr-mini-lyric-btn${miniShowLyric ? ' active' : ''}`}
-              title={miniShowLyric ? '隐藏播放字幕' : '显示播放字幕'}
-              aria-label={miniShowLyric ? '隐藏播放字幕' : '显示播放字幕'}
-              aria-pressed={miniShowLyric}
-              onClick={toggleMiniLyric}
-            >
-              <svg width="16" height="15" viewBox="0 0 16 15" fill="none" aria-hidden>
-                <rect x="1.2" y="1.2" width="13.6" height="9.6" rx="2.4" stroke="currentColor" strokeWidth="1.35" />
-                <line x1="4.2" y1="4.7" x2="11.8" y2="4.7" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-                <line x1="4.2" y1="7.7" x2="9.3" y2="7.7" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-                {miniShowLyric && <circle cx="8" cy="13.4" r="1.4" fill="#60A5FA" />}
-              </svg>
-            </button>
-            <button type="button" onClick={() => { setMinimized(false); onOpen() }} title="展开阅读器">⤢</button>
-            <button type="button" onClick={() => { stopTts(true); setTtsOpen(false); setMinimized(false) }} title="停止并关闭">×</button>
+        <>
+          <div className="tr-mini-fallback">
+            <div className="tr-mini-top">
+              <span className="tr-mini-title">
+                {ttsState === 'paused' ? '已暂停' : '播放中'} · {Math.max(1, ttsParaIdx + 1)}/{paragraphs.length}
+              </span>
+              <button type="button" onClick={togglePlayPause}>{ttsState === 'playing' ? '⏸' : '▶'}</button>
+              <select
+                className="tr-mini-rate-select"
+                value={ttsRate}
+                title="选择朗读速度"
+                aria-label="选择朗读速度"
+                onChange={(e) => applyTtsRate(Number(e.target.value))}
+              >
+                {TTS_RATES.map((r) => (
+                  <option key={r} value={r}>
+                    {r.toFixed(1)}x
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className={`tr-mini-lyric-btn${miniShowLyric ? ' active' : ''}`}
+                title={
+                  miniShowLyric && webLyricLocked
+                    ? '桌面歌词已锁定穿透（点击解锁）'
+                    : miniShowLyric
+                      ? '隐藏独立歌词'
+                      : '显示独立歌词'
+                }
+                aria-label={miniShowLyric ? '隐藏独立歌词' : '显示独立歌词'}
+                aria-pressed={miniShowLyric}
+                onClick={handleMiniLyricBtn}
+              >
+                <svg width="16" height="15" viewBox="0 0 16 15" fill="none" aria-hidden>
+                  <rect x="1.2" y="1.2" width="13.6" height="9.6" rx="2.4" stroke="currentColor" strokeWidth="1.35" />
+                  <line x1="4.2" y1="4.7" x2="11.8" y2="4.7" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+                  <line x1="4.2" y1="7.7" x2="9.3" y2="7.7" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+                  {miniShowLyric && <circle cx="8" cy="13.4" r="1.4" fill={webLyricLocked ? '#FBBF24' : '#60A5FA'} />}
+                </svg>
+              </button>
+              <button type="button" onClick={() => { setMinimized(false); onOpen() }} title="展开阅读器">⤢</button>
+              <button type="button" onClick={() => { stopTts(true); setTtsOpen(false); setMinimized(false) }} title="停止并关闭">×</button>
+            </div>
           </div>
           {miniShowLyric && (
-            <div
-              className={`tr-mini-lyric${ttsState === 'playing' ? ' playing' : ttsState === 'loading' ? ' loading' : ' paused'}`}
-              title={currentLyricText || undefined}
-            >
-              <span className="tr-mini-lyric-bar" aria-hidden />
-              <span className="tr-mini-lyric-text">
-                {currentLyricText || (ttsState === 'loading' ? '正在合成语音…' : '暂无正在朗读的内容')}
-              </span>
-            </div>
+            <FloatingLyricBar
+              lines={currentLyricModel.lines}
+              lineIdx={lyricFrame.lineIdx}
+              lineProgress={lyricFrame.lineProgress}
+              fallbackText={currentLyricText}
+              loading={ttsState === 'loading'}
+              locked={webLyricLocked}
+              onLockedChange={setWebLyricLocked}
+              onClose={() => {
+                setWebLyricLocked(false)
+                toggleMiniLyric()
+              }}
+            />
           )}
-        </div>
+        </>
       )
     }
     return null

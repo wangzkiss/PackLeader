@@ -1479,3 +1479,235 @@
   border-color: rgba(96, 165, 250, 0.75);
 }
 
+/* ================= 独立悬浮桌面级歌词条（网页端回退，与桌面端原生分层歌词一致） ================= */
+.flyric-floating {
+  position: fixed;
+  left: 50%;
+  bottom: 44px;
+  transform: translateX(-50%);
+  z-index: 9850;
+  padding: 36px 20px 12px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  background: transparent;
+  user-select: none;
+  cursor: move;
+  transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.flyric-floating.has-backdrop .flyric-body {
+  background: rgba(11, 14, 21, 0.56);
+  border-radius: 12px;
+  padding: 8px 14px;
+}
+
+.flyric-floating:not(.is-locked):hover {
+  background: rgba(14, 18, 27, 0.62);
+  border-color: rgba(96, 165, 250, 0.45);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+}
+
+.flyric-floating.is-locked {
+  pointer-events: none;
+  cursor: default;
+}
+
+.flyric-toolbar {
+  position: absolute;
+  top: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+  white-space: nowrap;
+}
+
+.flyric-floating:not(.is-locked):hover .flyric-toolbar {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.flyric-tbtn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(71, 85, 105, 0.55);
+  background: rgba(22, 27, 38, 0.88);
+  color: #f1f5f9;
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.flyric-tbtn:hover {
+  background: rgba(40, 50, 69, 0.96);
+  border-color: rgba(96, 165, 250, 0.78);
+}
+
+.flyric-tbtn.active {
+  background: rgba(30, 58, 95, 0.92);
+  border-color: rgba(96, 165, 250, 0.7);
+}
+
+.flyric-tbtn.close:hover {
+  background: rgba(127, 29, 29, 0.92);
+  border-color: rgba(248, 113, 113, 0.75);
+}
+
+.flyric-color-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.flyric-color-pop {
+  position: absolute;
+  top: 34px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(18, 22, 31, 0.96);
+  border: 1px solid rgba(96, 165, 250, 0.4);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: default;
+}
+
+.flyric-preset-row,
+.flyric-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.flyric-preset-chip {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(71, 85, 105, 0.5);
+  background: rgba(30, 36, 48, 0.85);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.flyric-preset-chip.active {
+  border-color: #60a5fa;
+  background: rgba(37, 99, 235, 0.25);
+  color: #fff;
+}
+
+.flyric-hidden-color {
+  position: absolute;
+  width: 0;
+  height: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.flyric-op-slider {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+  margin-left: 4px;
+}
+
+.flyric-op-slider input[type='range'] {
+  width: 78px;
+  accent-color: #38bdf8;
+}
+
+.flyric-resize-handle {
+  position: absolute;
+  top: 32px;
+  bottom: 8px;
+  width: 10px;
+  cursor: ew-resize;
+}
+
+.flyric-resize-handle.left {
+  left: 0;
+}
+
+.flyric-resize-handle.right {
+  right: 0;
+}
+
+.flyric-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.flyric-row {
+  display: flex;
+  width: 100%;
+  overflow: hidden;
+}
+
+.flyric-row.align-center {
+  justify-content: center;
+}
+
+.flyric-row.align-left {
+  justify-content: flex-start;
+  padding-left: 8px;
+}
+
+.flyric-row.align-right {
+  justify-content: flex-end;
+  padding-right: 8px;
+}
+
+.flyric-line-wrap {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  font-weight: 700;
+  line-height: 1.42;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flyric-line-base {
+  display: block;
+  text-shadow:
+    -1.2px -1.2px 0 rgba(8, 12, 22, 0.94),
+    1.2px -1.2px 0 rgba(8, 12, 22, 0.94),
+    -1.2px 1.2px 0 rgba(8, 12, 22, 0.94),
+    1.2px 1.2px 0 rgba(8, 12, 22, 0.94),
+    0 2px 5px rgba(0, 0, 0, 0.72);
+}
+
+.flyric-line-active {
+  position: absolute;
+  inset: 0;
+  display: block;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.25));
+  pointer-events: none;
+}
+

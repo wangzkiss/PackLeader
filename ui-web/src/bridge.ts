@@ -141,6 +141,12 @@ export interface MiniPlayerPayload {
   visible: boolean
   status?: string
   lyric?: string
+  /** 智能断句后的当前段歌词短句列表 */
+  lyricLines?: string[]
+  /** 当前正在朗读的短句索引（0-based） */
+  lyricLineIdx?: number
+  /** 当前短句内朗读视觉进度（0 ~ 1，用于桌面歌词卡拉 OK 逐字平滑变色） */
+  lyricLineProgress?: number
   playing?: boolean
   loading?: boolean
   canPrev?: boolean

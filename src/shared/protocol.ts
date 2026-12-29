@@ -230,6 +230,10 @@ export const KNOWN_CLIENT_COMMANDS = [
   'sync-novel-upload',
   'sync-novel-pull',
   'sync-all',
+  'daily-report-list',
+  'daily-report-collect',
+  'daily-report-generate',
+  'daily-report-save',
   'new-session',
   'delete-session',
   'rename-session',
@@ -296,6 +300,10 @@ export const FAST_CLIENT_COMMANDS: ReadonlySet<ClientCommandName> = new Set<Clie
   'sync-novel-upload',
   'sync-novel-pull',
   'sync-all',
+  'daily-report-list',
+  'daily-report-collect',
+  'daily-report-generate',
+  'daily-report-save',
   'agy-status',
   'agy-usage',
   'agy-models',
@@ -424,6 +432,10 @@ export type ClientCommand =
   | { cmd: 'sync-novel-upload'; requestId?: unknown }
   | { cmd: 'sync-novel-pull'; slug: string; requestId?: unknown }
   | { cmd: 'sync-all'; requestId?: unknown }
+  | { cmd: 'daily-report-list'; requestId?: unknown }
+  | { cmd: 'daily-report-collect'; date?: string; requestId?: unknown }
+  | { cmd: 'daily-report-generate'; date?: string; excludeSessionIds?: string[]; extraPrompt?: string; requestId?: unknown }
+  | { cmd: 'daily-report-save'; date?: string; content: string; requestId?: unknown }
   | { cmd: 'new-session'; group?: string }
   | { cmd: 'delete-session'; id: string }
   | { cmd: 'rename-session'; id: string; title: string }

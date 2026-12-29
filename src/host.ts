@@ -70,6 +70,7 @@ import { handleAgyCommand } from './host/cli-agents.ts'
 import { createUpdateController } from './host/handlers/update.ts'
 import { handleBookTtsCommand } from './host/handlers/books.ts'
 import { handleSyncCommand } from './host/handlers/sync.ts'
+import { handleDailyReportCommand } from './host/handlers/daily-report.ts'
 import { handleNovelCommand } from './host/handlers/novel.ts'
 import { handlePluginsCommand } from './host/handlers/plugins.ts'
 import { handleProxyCommand } from './host/handlers/proxy.ts'
@@ -1140,6 +1141,15 @@ async function main(): Promise<void> {
           if (activeNovelDir && existsSync(join(activeNovelDir, 'novel.json'))) return basename(activeNovelDir)
           return sub
         },
+        send,
+      })
+    ) return
+    if (
+      await handleDailyReportCommand(cmd, {
+        dataDir: opts.dataDir,
+        getSkillState: () => skillStates?.['daily-report'],
+        createLlm: () => createSessionLlm(session),
+        getModelName: () => sessionLlmConfig(session).model,
         send,
       })
     ) return

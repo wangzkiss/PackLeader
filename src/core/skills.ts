@@ -272,6 +272,32 @@ export const SKILL_DEFS: SkillDef[] = [
     fields: [],
   },
   {
+    id: 'daily-report',
+    title: '每日工作日报',
+    summary: '每天自动汇总当天所有历史对话记录，总结为结构化工作日报列表（支持顶栏一键生成、勾选筛选、复制与归档）。',
+    tool: 'daily_report',
+    files: [],
+    entry: '',
+    fields: [
+      { key: 'defaultTag', label: '默认项目标签（可选）', placeholder: '无法识别项目名时使用，如：数智能效' },
+      {
+        key: 'tagRules',
+        label: '目录/关键词标签映射（可选）',
+        placeholder: 'datawarehouse=数智能效,shuguang=曙光医院',
+      },
+      {
+        key: 'extraPrompt',
+        label: '补充汇总要求（可选）',
+        placeholder: '如：重点突出修复的问题和结论，每条不超过40字',
+      },
+    ],
+    contextHint: (cfg) =>
+      '- daily_report：每日工作日报插件已启用。当用户要求写日报/总结今日工作时，先调用 daily_report(action="collect", date="YYYY-MM-DD") 获取当天全部历史对话摘要，' +
+      '再严格按「MM-DD\\n1、【项目名】具体完成的工作内容；\\n2、【项目名】...」的简洁列表格式输出（合并同类调试，过滤闲聊），' +
+      (cfg.defaultTag ? `未明确项目名时默认用【${cfg.defaultTag}】，` : '') +
+      '生成后可调用 daily_report(action="save") 归档保存。',
+  },
+  {
     id: 'clash-proxy',
     title: '网络代理（Clash / Mihomo）',
     summary: '内置 Clash/Mihomo 代理插件：订阅管理、节点测速与切换、规则覆写、实时连接监控；支持仅代理 PackLeader 与 CLI（内网自动直连）或开启 Windows 系统代理。',

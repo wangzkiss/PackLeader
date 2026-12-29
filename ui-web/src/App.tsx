@@ -35,6 +35,7 @@ import { UpdatePanel } from './components/UpdatePanel'
 import { Sidebar } from './components/Sidebar'
 import { ScheduledTasksView, type ScheduledTaskItem } from './components/ScheduledTasksView'
 import { ProxyModal, type ProxyStatusView } from './components/ProxyModal'
+import { DailyReportModal } from './components/DailyReportModal'
 import { IndexRail } from './components/IndexRail'
 import { TurnCard } from './components/TurnCard'
 import { LiveTurnCard } from './components/LiveTurnCard'
@@ -142,6 +143,7 @@ export default function App() {
   const [schedulesOpen, setSchedulesOpen] = useState(false)
   const [schedules, setSchedules] = useState<ScheduledTaskItem[]>([])
   const [proxyOpen, setProxyOpen] = useState(false)
+  const [dailyReportOpen, setDailyReportOpen] = useState(false)
   const [proxyStatus, setProxyStatus] = useState<ProxyStatusView | null>(null)
   const [webPlugins, setWebPlugins] = useState<WebPluginItem[]>(() => loadWebPlugins())
   const [webPluginOpenIds, setWebPluginOpenIds] = useState<string[]>([])
@@ -672,6 +674,7 @@ export default function App() {
       if (folderOpen) { setFolderOpen(false); return }
       if (settingsOpen) { setSettingsOpen(false); return }
       if (proxyOpen) { setProxyOpen(false); return }
+      if (dailyReportOpen) { setDailyReportOpen(false); return }
       if (generalOpen) { setGeneralOpen(false); return }
       if (updateOpen) { setUpdateOpen(false); return }
       if (skillsOpen) { setSkillsOpen(false); return }
@@ -682,7 +685,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [preview, menu, folderOpen, settingsOpen, proxyOpen, generalOpen, updateOpen, skillsOpen, usageOpen, memoryOpen, state.dialog, state.running, state.sessionId])
+  }, [preview, menu, folderOpen, settingsOpen, proxyOpen, dailyReportOpen, generalOpen, updateOpen, skillsOpen, usageOpen, memoryOpen, state.dialog, state.running, state.sessionId])
 
   const { displayTurns, liveContinuedFrom } = useMemo(() => {
     const merged = mergeContinuedTurns(state.turns)
@@ -1393,6 +1396,11 @@ export default function App() {
           setNovelLoading(true)
           void sendCmd({ cmd: 'novel-status', requestId: ++reqRef.current })
         }}
+        onDailyReport={
+          state.skills.some((sk) => sk.id === 'daily-report' && sk.enabled)
+            ? () => setDailyReportOpen(true)
+            : undefined
+        }
         onProxy={
           state.skills.some((sk) => sk.id === 'clash-proxy' && sk.enabled)
             ? () => {
@@ -1630,6 +1638,7 @@ export default function App() {
                 skillsOpen ||
                 folderOpen ||
                 (novelOpen && !novelMinimized) ||
+                dailyReportOpen ||
                 memoryOpen ||
                 Boolean(state.dialog) ||
                 Boolean(preview)
@@ -1833,6 +1842,7 @@ export default function App() {
           onClose={() => setProxyOpen(false)}
         />
       )}
+      {dailyReportOpen && <DailyReportModal onClose={() => setDailyReportOpen(false)} />}
       {generalOpen && (
         <div className="settings-mask" onClick={() => setGeneralOpen(false)}>
           <div className="settings" onClick={(e) => e.stopPropagation()}>

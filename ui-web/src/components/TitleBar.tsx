@@ -34,6 +34,7 @@ export function TitleBar({
   onMemory,
   onUsage,
   onNovel,
+  onDailyReport,
   onProxy,
   proxyRunning,
   webPlugins,
@@ -54,6 +55,7 @@ export function TitleBar({
   onMemory?: () => void
   onUsage: () => void
   onNovel?: () => void
+  onDailyReport?: () => void
   onProxy?: () => void
   proxyRunning?: boolean
   webPlugins?: WebPluginItem[]
@@ -162,6 +164,18 @@ export function TitleBar({
                 strokeWidth="1.3"
                 strokeLinejoin="round"
               />
+            </svg>
+          </button>
+        )}
+        {onDailyReport && (
+          <button
+            className="win-btn gear-btn"
+            title="每日工作日报（汇总当天历史对话记录）"
+            onClick={onDailyReport}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+              <rect x="2.6" y="2.2" width="10.8" height="11.6" rx="1.8" stroke="currentColor" strokeWidth="1.3" />
+              <path d="M5.2 5.6h5.6M5.2 8.2h5.6M5.2 10.8h3.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
             </svg>
           </button>
         )}

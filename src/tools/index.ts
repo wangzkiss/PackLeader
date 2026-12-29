@@ -15,6 +15,7 @@ import { createWebTools } from './web.ts'
 import { createSubagentControlTools, createSubagentTool, type SubagentRunner } from './subagent.ts'
 import { createScheduleTools } from './schedule.ts'
 import { createProxyTools } from './proxy.ts'
+import { createDailyReportTool } from './daily-report.ts'
 import type { ProxyManager } from '../core/proxy-manager.ts'
 import type { SubagentManager } from '../core/subagent-manager.ts'
 import type { TaskScheduler } from '../core/scheduler.ts'
@@ -46,6 +47,7 @@ const SKILL_TOOL_TO_ID: Record<string, string> = {
   novel: 'novel',
   novel_write: 'novel',
   proxy: 'clash-proxy',
+  daily_report: 'daily-report',
 }
 
 export function createDefaultTools(opts: {
@@ -120,6 +122,14 @@ export function createDefaultTools(opts: {
     if (opts.proxyManager) {
       for (const t of createProxyTools(opts.proxyManager)) registry.register(bindSkillToggle(t))
     }
+    registry.register(
+      bindSkillToggle(
+        createDailyReportTool({
+          dataDir: opts.dataDir,
+          getSkillConfig: () => getSkills()?.['daily-report'],
+        }),
+      ),
+    )
   }
   // 外部 MCP 工具：来自已连接的 MCP 服务
   if (opts.mcp) {

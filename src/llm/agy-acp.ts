@@ -54,6 +54,8 @@ export interface AgyAcpTurnOptions {
   addDirs?: string[]
   requestSecs?: number
   idleSecs?: number
+  /** `session/set_model` 瞬时失败后的重试等待毫秒数（默认 1000ms，测试可设短值） */
+  setModelRetryDelayMs?: number
   renderer?: Renderer
   approver?: Approver
   insertQueue?: PendingInsert[]
@@ -443,6 +445,58 @@ function hasEffortSuffix(model?: string): boolean {
   return Boolean(m && /-(none|low|medium|high|xhigh|max)$/i.test(m))
 }
 
+const FATAL_EXECUTOR_PREFIX = '⚠ failed to construct executor:'
+
+/** 判断起始流式片段是否可能属于 `⚠ failed to construct executor:` 伪回复 */
+function isSuspectFatalExecutorPrefix(buf: string): boolean {
+  const trimmed = buf.trimStart()
+  if (!trimmed) return true
+  const lower = trimmed.toLowerCase()
+  if (lower.startsWith(FATAL_EXECUTOR_PREFIX)) return true
+  if (lower.startsWith('failed to construct executor:')) return true
+  return (
+    FATAL_EXECUTOR_PREFIX.startsWith(lower) ||
+    'failed to construct executor:'.startsWith(lower)
+  )
+}
+
+/**
+ * 识别 Antigravity ACP 伪装成普通 `agent_message_chunk` 文本的致命执行器初始化错误
+ * （例如网络/代理瞬时 `EOF` 导致 `availableModels` 拉取失败时的 `plan model not specified`），
+ * 返回可读中文错误说明；普通正常回复返回 `null`。
+ */
+export function classifyAgyFatalReply(
+  rawText: string,
+  opts?: { model?: string; setModelError?: string },
+): string | null {
+  const trimmed = rawText.trim()
+  if (!trimmed) return null
+  const m = /^(?:⚠\s*)?failed to construct executor:\s*([\s\S]+)$/i.exec(trimmed)
+  if (!m) return null
+  const detail = m[1]!.trim()
+  const cleanModel = (opts?.model ?? '').trim()
+  const setErr = (opts?.setModelError ?? '').trim()
+
+  if (/plan model not specified/i.test(detail)) {
+    if (!cleanModel) {
+      return 'Antigravity 未指定有效模型（plan model not specified），请在模型选择器中选择一个可用模型后重试'
+    }
+    const looksLikeNetwork =
+      !setErr ||
+      /\b(EOF|timeout|timed\s*out|ECONN|ENOTFOUND|EAI_AGAIN|network|socket|loadCodeAssist|model config|fetch)\b/i.test(
+        setErr,
+      )
+    if (looksLikeNetwork) {
+      const cause = setErr ? `（${setErr}）` : ''
+      return `Antigravity 连接 Google 模型服务瞬时中断，未能为会话绑定模型「${cleanModel}」${cause}。请检查网络或代理后重试`
+    }
+    return `Antigravity 未能绑定模型「${cleanModel}」（${setErr}），请在模型选择器中切换有效模型后重试`
+  }
+
+  const cause = setErr ? `（${setErr}）` : ''
+  return `Antigravity 执行器初始化失败：${detail}${cause}`
+}
+
 /** 将 ACP session/load 回放出的原始 session/update 列表整理为结构化轮次 */
 export function groupAcpReplayUpdates(updates: Array<Record<string, unknown>>): AgyReplayTurn[] {
   const turns: AgyReplayTurn[] = []
@@ -648,6 +702,7 @@ export async function runAgyAcpTurn(
     addDirs,
     requestSecs,
     idleSecs,
+    setModelRetryDelayMs,
     renderer,
     approver,
     insertQueue,
@@ -668,6 +723,9 @@ export async function runAgyAcpTurn(
   renderer?.onStepStart?.(currentStep)
 
   let finalText = ''
+  let suspectFatalBuf = ''
+  let emittedAnyText = false
+  let setModelError = ''
   let reasoningText = ''
   let conversationId = session.meta.agyConversationId ?? ''
   let usage = { prompt: 0, completion: 0, cacheRead: 0, cacheWrite: 0 }
@@ -774,6 +832,18 @@ export async function runAgyAcpTurn(
       const content = update.content as Record<string, unknown> | undefined
       const delta = content?.type === 'text' && typeof content.text === 'string' ? content.text : ''
       if (delta) {
+        if (!emittedAnyText && totalCalls === 0) {
+          const nextBuf = suspectFatalBuf + delta
+          if (isSuspectFatalExecutorPrefix(nextBuf)) {
+            suspectFatalBuf = nextBuf
+            return
+          }
+          emittedAnyText = true
+          suspectFatalBuf = ''
+          finalText += nextBuf
+          renderer?.onText?.(nextBuf)
+          return
+        }
         finalText += delta
         renderer?.onText?.(delta)
       }
@@ -978,10 +1048,53 @@ export async function runAgyAcpTurn(
       }
     }
 
-    if (model && model.trim()) {
-      await client
-        .request('session/set_model', { sessionId: conversationId, modelId: model.trim() }, 10_000)
-        .catch(() => undefined)
+    const cleanModel = model.trim()
+    const retryDelayMs =
+      typeof setModelRetryDelayMs === 'number' && Number.isFinite(setModelRetryDelayMs) && setModelRetryDelayMs >= 0
+        ? Math.round(setModelRetryDelayMs)
+        : 1000
+
+    const sleepAbortable = (ms: number): Promise<void> =>
+      new Promise((resolveSleep) => {
+        if (ms <= 0 || aborted || idleTimedOut || signal?.aborted) {
+          resolveSleep()
+          return
+        }
+        const onStop = () => {
+          clearTimeout(t)
+          resolveSleep()
+        }
+        const t = setTimeout(() => {
+          signal?.removeEventListener('abort', onStop)
+          resolveSleep()
+        }, ms)
+        signal?.addEventListener('abort', onStop, { once: true })
+      })
+
+    const applyModelWithRetry = async (): Promise<boolean> => {
+      if (!cleanModel) return false
+      try {
+        await client.request('session/set_model', { sessionId: conversationId, modelId: cleanModel }, 10_000)
+        setModelError = ''
+        return true
+      } catch (firstErr) {
+        setModelError = (firstErr as Error).message || String(firstErr)
+        if (aborted || idleTimedOut || signal?.aborted) return false
+        await sleepAbortable(retryDelayMs)
+        if (aborted || idleTimedOut || signal?.aborted) return false
+        try {
+          await client.request('session/set_model', { sessionId: conversationId, modelId: cleanModel }, 10_000)
+          setModelError = ''
+          return true
+        } catch (secondErr) {
+          setModelError = (secondErr as Error).message || setModelError
+          return false
+        }
+      }
+    }
+
+    if (cleanModel) {
+      await applyModelWithRetry()
     }
     if (reasoning && reasoning !== 'auto' && !hasEffortSuffix(model)) {
       await client
@@ -1044,6 +1157,14 @@ export async function runAgyAcpTurn(
       }
     }
 
+    const waitAllPrompts = async () => {
+      while (inFlightPrompts.size > 0) {
+        await Promise.all([...inFlightPrompts])
+        await drainInserts()
+      }
+      await client.flushEvents()
+    }
+
     dispatchPrompt(userText, files)
     if (insertQueue) {
       insertTimer = setInterval(() => {
@@ -1052,13 +1173,41 @@ export async function runAgyAcpTurn(
     }
 
     // 等待所有已派发的 prompt（含中途插话派发的 prompt）全部结束
-    while (inFlightPrompts.size > 0) {
-      await Promise.all([...inFlightPrompts])
-      await drainInserts()
+    await waitAllPrompts()
+
+    // 若首轮因瞬时模型列表未就绪吐出 `⚠ failed to construct executor: plan model not specified`，
+    // 自动延迟重绑一次模型并重发本轮 prompt；若仍失败则归类为明确错误而非绿点「已完成」
+    let fatalReplyErr =
+      !emittedAnyText && totalCalls === 0
+        ? classifyAgyFatalReply(suspectFatalBuf, { model: cleanModel, setModelError })
+        : null
+    if (fatalReplyErr && cleanModel && !promptErr && !aborted && !idleTimedOut && !signal?.aborted) {
+      await sleepAbortable(retryDelayMs)
+      if (!aborted && !idleTimedOut && !signal?.aborted) {
+        const recovered = await applyModelWithRetry()
+        if (recovered) {
+          suspectFatalBuf = ''
+          lastMessageId = ''
+          dispatchPrompt(userText, files)
+          await waitAllPrompts()
+          fatalReplyErr =
+            !emittedAnyText && totalCalls === 0
+              ? classifyAgyFatalReply(suspectFatalBuf, { model: cleanModel, setModelError })
+              : null
+        }
+      }
     }
 
-    await client.flushEvents()
-    if (promptErr && !aborted && !idleTimedOut) {
+    if (fatalReplyErr && !aborted && !idleTimedOut) {
+      suspectFatalBuf = ''
+      resultError = fatalReplyErr
+    } else if (suspectFatalBuf) {
+      finalText += suspectFatalBuf
+      renderer?.onText?.(suspectFatalBuf)
+      suspectFatalBuf = ''
+    }
+
+    if (promptErr && !aborted && !idleTimedOut && !resultError) {
       resultError = (promptErr as Error).message
     }
   } catch (e) {

@@ -99,6 +99,8 @@ export interface AgyRunOptions {
   addDirs?: string[]
   requestSecs?: number
   idleSecs?: number
+  /** ACP `session/set_model` 瞬时失败后的重试等待毫秒数（默认 1000ms） */
+  setModelRetryDelayMs?: number
   renderer?: Renderer
   approver?: Approver
   insertQueue?: PendingInsert[]
@@ -611,6 +613,7 @@ export async function runAgyTurn(
         addDirs: effectiveAddDirs,
         requestSecs: opts.requestSecs,
         idleSecs: opts.idleSecs,
+        setModelRetryDelayMs: opts.setModelRetryDelayMs,
         renderer: opts.renderer,
         approver: opts.approver,
         insertQueue: opts.insertQueue,

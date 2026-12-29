@@ -10,6 +10,7 @@ import type { PendingInsert } from '../src/core/loop.ts'
 import {
   agyAcpModeId,
   buildAgyAcpArgs,
+  classifyAgyFatalReply,
   extractAcpToolOutput,
   groupAcpReplayUpdates,
   mapDecisionToAcpOutcome,
@@ -673,6 +674,166 @@ rl.on('line', (line) => {
     const calledArgs = JSON.parse(await readFile(markerFile, 'utf8')) as string[]
     assert.deepEqual(calledArgs, ['conversations', 'compact', '--yes', 'conv-big-120k'])
     assert.ok(notices.some((n) => n.includes('自动压缩历史会话') && n.includes('135k')))
+  } finally {
+    audit.close()
+  }
+})
+
+test('agy-acp: classifyAgyFatalReply 精确识别执行器初始化失败并区分网络 EOF 与未指定模型', () => {
+  assert.equal(classifyAgyFatalReply('正常回复内容'), null)
+  assert.equal(classifyAgyFatalReply('⚠ Individual quota reached. Resets in 1h.'), null)
+
+  const netMsg = classifyAgyFatalReply(
+    '\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n',
+    {
+      model: 'gemini-4-neon-medium',
+      setModelError: 'failed to get model config: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF',
+    },
+  )
+  assert.ok(netMsg)
+  assert.match(netMsg, /瞬时中断/)
+  assert.match(netMsg, /gemini-4-neon-medium/)
+  assert.match(netMsg, /EOF/)
+
+  const emptyModelMsg = classifyAgyFatalReply(
+    '⚠ failed to construct executor: plan model not specified; you must specify a valid model',
+    { model: '' },
+  )
+  assert.ok(emptyModelMsg)
+  assert.match(emptyModelMsg, /未指定有效模型/)
+})
+
+test('agy-acp: session/set_model 遭遇瞬时 EOF 时自动重试恢复，且持续失败不会误标为绿点完成', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pl-agy-acp-model-retry-'))
+
+  // 场景 A：第 1 次 set_model 因瞬时 EOF 报错，第 2 次重试成功 -> 本轮无感恢复正常完成
+  const fakeRecover = join(dir, 'fake-acp-recover.mjs')
+  await writeFile(
+    fakeRecover,
+    `
+import { createInterface } from 'node:readline'
+const rl = createInterface({ input: process.stdin })
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n')
+let setModelCalls = 0
+let boundModel = ''
+rl.on('line', (line) => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } })
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'acp-recover-1' } })
+  } else if (msg.method === 'session/set_model') {
+    setModelCalls++
+    if (setModelCalls === 1) {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'failed to get model config: loadCodeAssist: EOF' } })
+    } else {
+      boundModel = msg.params.modelId
+      send({ jsonrpc: '2.0', id: msg.id, result: {} })
+    }
+  } else if (msg.method === 'session/set_mode') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} })
+  } else if (msg.method === 'session/prompt') {
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-recover-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '重试绑定成功:' + boundModel + ' (calls=' + setModelCalls + ')' } } } })
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
+  }
+})
+`,
+    'utf8',
+  )
+
+  const s1 = await Session.create(dir, {
+    cwd: dir,
+    model: 'gemini-4-carbon-medium',
+    baseURL: 'agy://local',
+    mode: 'full',
+    version: 'test',
+  })
+  const audit = await Audit.open(join(dir, 'audit.db'))
+  try {
+    const r1 = await runAgyTurn(
+      {
+        dataDir: dir,
+        cwd: dir,
+        session: s1,
+        audit,
+        mode: 'full',
+        model: 'gemini-4-carbon-medium',
+        transport: 'acp',
+        setModelRetryDelayMs: 15,
+        commandOverride: { command: process.execPath, prefixArgs: [fakeRecover] },
+      },
+      '测试瞬时抖动恢复',
+    )
+    assert.equal(r1.reason, 'done')
+    assert.equal(r1.text, '重试绑定成功:gemini-4-carbon-medium (calls=2)')
+
+    // 场景 B：持续 EOF 导致 set_model 始终失败且 prompt 吐出 `⚠ failed to construct executor: plan model not specified`
+    // -> 绝不能当普通文本绿点完成，必须抛可读中文错误并落 turn/end reason='error'
+    const fakeFail = join(dir, 'fake-acp-plan-err.mjs')
+    await writeFile(
+      fakeFail,
+      `
+import { createInterface } from 'node:readline'
+const rl = createInterface({ input: process.stdin })
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n')
+rl.on('line', (line) => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } })
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'acp-fail-1' } })
+  } else if (msg.method === 'session/set_model') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'failed to get model config: Post loadCodeAssist: EOF' } })
+  } else if (msg.method === 'session/set_mode') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} })
+  } else if (msg.method === 'session/prompt') {
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-fail-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\\n' } } } })
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
+  }
+})
+`,
+      'utf8',
+    )
+
+    const s2 = await Session.create(dir, {
+      cwd: dir,
+      model: 'gemini-4-neon-medium',
+      baseURL: 'agy://local',
+      mode: 'full',
+      version: 'test',
+    })
+    const streamedChunks: string[] = []
+    await assert.rejects(
+      () =>
+        runAgyTurn(
+          {
+            dataDir: dir,
+            cwd: dir,
+            session: s2,
+            audit,
+            mode: 'full',
+            model: 'gemini-4-neon-medium',
+            transport: 'acp',
+            setModelRetryDelayMs: 15,
+            commandOverride: { command: process.execPath, prefixArgs: [fakeFail] },
+            renderer: {
+              onText: (d) => streamedChunks.push(d),
+            },
+          },
+          '测试持续断连报错',
+        ),
+      /瞬时中断.*gemini-4-neon-medium/,
+    )
+    // 伪装成正文文本的英文报错不应刷进流式正文，且 turn/end 必须明确记录 reason='error'
+    assert.deepEqual(streamedChunks, [])
+    const endEv = [...s2.events].reverse().find((e) => e.kind === 'turn/end')
+    assert.equal(endEv?.kind, 'turn/end')
+    if (endEv?.kind === 'turn/end') {
+      assert.equal(endEv.reason, 'error')
+      assert.match(endEv.error ?? '', /瞬时中断/)
+    }
   } finally {
     audit.close()
   }

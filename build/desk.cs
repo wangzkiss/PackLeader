@@ -1822,6 +1822,7 @@ namespace PackLeader
             string[] lyricLines = JsonStringArray(json, "lyricLines");
             int lyricLineIdx = (int)Math.Round(JsonDouble(json, "lyricLineIdx", 0));
             double lyricLineProgress = JsonDouble(json, "lyricLineProgress", 0);
+            double lyricParaProgress = JsonDouble(json, "lyricParaProgress", -1);
             bool playing = JsonBool(json, "playing", false);
             bool loading = JsonBool(json, "loading", false);
             bool canPrev = JsonBool(json, "canPrev", false);
@@ -1835,7 +1836,7 @@ namespace PackLeader
                 _miniPlayer.PositionNear(this.Bounds);
             }
             _miniPlayer.BeginOrKeepSession();
-            _miniPlayer.UpdateState(status, lyric, lyricLines, lyricLineIdx, lyricLineProgress, playing, loading, canPrev, canNext, progress, rate);
+            _miniPlayer.UpdateState(status, lyric, lyricLines, lyricLineIdx, lyricLineProgress, lyricParaProgress, playing, loading, canPrev, canNext, progress, rate);
             if (!_miniPlayer.Visible && !_miniPlayer.IsMinimizedToTray)
             {
                 _miniPlayer.ShowInactive();
@@ -2304,6 +2305,7 @@ namespace PackLeader
         private string[] _lyricLines = new string[0];
         private int _lyricLineIdx = 0;
         private double _lyricLineProgress = 0.0;
+        private double _lyricParaProgress = -1.0;
         private bool _showLyric;
         private bool _playing;
         private bool _loading;
@@ -2531,7 +2533,7 @@ namespace PackLeader
                             Invalidate(_btns[4]);
                         }
                     });
-                _lyricForm.UpdateLyric(_lyric, _lyricLines, _lyricLineIdx, _lyricLineProgress, _playing, _loading);
+                _lyricForm.UpdateLyric(_lyric, _lyricLines, _lyricLineIdx, _lyricLineProgress, _lyricParaProgress, _playing, _loading);
             }
             return _lyricForm;
         }
@@ -2605,6 +2607,7 @@ namespace PackLeader
             string[] lyricLines,
             int lyricLineIdx,
             double lyricLineProgress,
+            double lyricParaProgress,
             bool playing,
             bool loading,
             bool canPrev,
@@ -2622,6 +2625,7 @@ namespace PackLeader
             _lyricLines = lyricLines ?? new string[0];
             _lyricLineIdx = lyricLineIdx;
             _lyricLineProgress = lyricLineProgress;
+            _lyricParaProgress = lyricParaProgress;
             _playing = playing;
             _loading = loading;
             _canPrev = canPrev;
@@ -2631,7 +2635,7 @@ namespace PackLeader
 
             if (_lyricForm != null && !_lyricForm.IsDisposed)
             {
-                _lyricForm.UpdateLyric(_lyric, _lyricLines, _lyricLineIdx, _lyricLineProgress, _playing, _loading);
+                _lyricForm.UpdateLyric(_lyric, _lyricLines, _lyricLineIdx, _lyricLineProgress, _lyricParaProgress, _playing, _loading);
             }
 
             if (hdrDirty) Invalidate();
@@ -2682,7 +2686,7 @@ namespace PackLeader
             if (_showLyric)
             {
                 DesktopLyricForm lf = EnsureLyricForm();
-                lf.UpdateLyric(_lyric, _lyricLines, _lyricLineIdx, _lyricLineProgress, _playing, _loading);
+                lf.UpdateLyric(_lyric, _lyricLines, _lyricLineIdx, _lyricLineProgress, _lyricParaProgress, _playing, _loading);
                 if (Visible || (_sessionActive && _minimizedToTray)) lf.ShowInactive();
             }
             else if (_lyricForm != null && !_lyricForm.IsDisposed)

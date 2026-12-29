@@ -307,8 +307,20 @@ namespace PackLeader
         private int _winWidth = 780;
         private Point _savedLocation = new Point(int.MinValue, int.MinValue);
 
-        // 实时歌词状态
+        // 实时歌词状态（按当前窗口宽度与字号动态排满多行）
+        private sealed class WrappedLine
+        {
+            public string Text;
+            public double StartWeight;
+            public double Weight;
+            public double[] CharWeights;
+        }
+
         private string[] _lines = new string[0];
+        private WrappedLine[] _wrapped = new WrappedLine[0];
+        private double _totalWeight = 1.0;
+        private bool _hasParaProgress = false;
+        private double _paraProgress = 0.0;
         private string _fallbackText = "";
         private int _lineIdx = 0;
         private double _targetProgress = 0.0;
@@ -452,35 +464,56 @@ namespace PackLeader
             string[] lines,
             int lineIdx,
             double lineProgress,
+            double paraProgress,
             bool playing,
             bool loading)
         {
-            string cleanFallback = fallbackText ?? "";
-            string[] nextLines = (lines != null && lines.Length > 0) ? lines : SplitFallbackLines(cleanFallback);
-            int clampedIdx = nextLines.Length > 0 ? Math.Max(0, Math.Min(nextLines.Length - 1, lineIdx)) : 0;
-            double clampedProg = Math.Max(0.0, Math.Min(1.0, lineProgress));
+            string cleanFallback = (fallbackText ?? "").Trim();
+            bool textChanged = !string.Equals(_fallbackText, cleanFallback, StringComparison.Ordinal);
 
-            bool lineChanged = !AreLinesEqual(_lines, nextLines) || _lineIdx != clampedIdx || _fallbackText != cleanFallback;
-            if (lineChanged)
+            if (paraProgress >= 0.0 && !string.IsNullOrEmpty(cleanFallback))
             {
-                _lines = nextLines;
-                _fallbackText = cleanFallback;
-                _lineIdx = clampedIdx;
-                _displayProgress = clampedProg;
-                _targetProgress = clampedProg;
-                _dirty = true;
+                _hasParaProgress = true;
+                _paraProgress = Math.Max(0.0, Math.Min(1.0, paraProgress));
+                if (textChanged || _wrapped.Length == 0)
+                {
+                    _fallbackText = cleanFallback;
+                    RebuildWrappedLines(true);
+                    _dirty = true;
+                }
+                else
+                {
+                    ApplyParaProgress(false);
+                }
             }
             else
             {
-                // 同句内前进时交给帧插值平滑追赶，回退时直接对齐
-                if (clampedProg < _targetProgress - 0.08)
+                _hasParaProgress = false;
+                string[] nextLines = (lines != null && lines.Length > 0) ? lines : SplitFallbackLines(cleanFallback);
+                int clampedIdx = nextLines.Length > 0 ? Math.Max(0, Math.Min(nextLines.Length - 1, lineIdx)) : 0;
+                double clampedProg = Math.Max(0.0, Math.Min(1.0, lineProgress));
+
+                bool lineChanged = !AreLinesEqual(_lines, nextLines) || _lineIdx != clampedIdx || textChanged;
+                if (lineChanged)
                 {
+                    _lines = nextLines;
+                    _fallbackText = cleanFallback;
+                    _lineIdx = clampedIdx;
                     _displayProgress = clampedProg;
-                }
-                if (Math.Abs(_targetProgress - clampedProg) >= 0.003)
-                {
                     _targetProgress = clampedProg;
                     _dirty = true;
+                }
+                else
+                {
+                    if (clampedProg < _targetProgress - 0.08)
+                    {
+                        _displayProgress = clampedProg;
+                    }
+                    if (Math.Abs(_targetProgress - clampedProg) >= 0.003)
+                    {
+                        _targetProgress = clampedProg;
+                        _dirty = true;
+                    }
                 }
             }
 
@@ -494,6 +527,187 @@ namespace PackLeader
             if (_dirty && Visible && !_playing)
             {
                 RenderLayered();
+            }
+        }
+
+        private static double EstimateSpeakWeight(char ch)
+        {
+            if ("。！？!?；;…".IndexOf(ch) >= 0) return 2.8;
+            if ("，,、：:—".IndexOf(ch) >= 0) return 1.65;
+            if (char.IsWhiteSpace(ch) || "*＊“”‘’\"'（）()《》【】[]<>「」『』".IndexOf(ch) >= 0) return 0.12;
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) return 0.45;
+            return 1.0;
+        }
+
+        private static float EstimateVisualWidthPx(char ch, float emPx)
+        {
+            if (ch == ' ' || ch == '\t') return emPx * 0.32f;
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) return emPx * 0.56f;
+            if (ch >= 0x21 && ch <= 0x7E) return emPx * 0.48f;
+            return emPx * 1.02f;
+        }
+
+        private static bool IsAsciiWordChar(char ch)
+        {
+            return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+        }
+
+        /** 按当前窗口可用像素宽度和字号把整段文本尽可能排满每一行（字体越小、窗口越宽，每行容纳字数越多） */
+        private void RebuildWrappedLines(bool snapProgress)
+        {
+            if (string.IsNullOrWhiteSpace(_fallbackText))
+            {
+                _wrapped = new WrappedLine[0];
+                _lines = new string[0];
+                _totalWeight = 1.0;
+                _lineIdx = 0;
+                _targetProgress = 0.0;
+                _displayProgress = 0.0;
+                return;
+            }
+
+            float availW = Math.Max(240f, Width - 48f);
+            float emPx = _fontSizePt * 96f / 72f;
+            float capW = Math.Max(emPx * 6f, availW * 0.96f);
+
+            string clean = _fallbackText;
+            int len = clean.Length;
+            List<string> rawLines = new List<string>();
+            int i = 0;
+            while (i < len)
+            {
+                while (i < len && char.IsWhiteSpace(clean[i])) i++;
+                if (i >= len) break;
+                float w = 0f;
+                int j = i;
+                int lastSoftBreak = -1;
+                while (j < len)
+                {
+                    char ch = clean[j];
+                    float cw = EstimateVisualWidthPx(ch, emPx);
+                    if (j > i && w + cw > capW) break;
+                    w += cw;
+                    j++;
+                    if (w >= capW * 0.74f && (char.IsWhiteSpace(ch) || "。！？!?；;：:，,、…—·".IndexOf(ch) >= 0))
+                    {
+                        lastSoftBreak = j;
+                    }
+                }
+                int cut = j;
+                if (cut < len)
+                {
+                    if (lastSoftBreak > i)
+                    {
+                        cut = lastSoftBreak;
+                    }
+                    else
+                    {
+                        // 避免在英文单词中间硬断开
+                        if (cut > i && IsAsciiWordChar(clean[cut - 1]) && IsAsciiWordChar(clean[cut]))
+                        {
+                            int back = cut - 1;
+                            while (back > i && IsAsciiWordChar(clean[back])) back--;
+                            if (back > i + 2) cut = back + 1;
+                        }
+                        // 吸收紧随其后的闭引号/标点
+                        while (cut < len && "”’\"'）)》】]>」』。！？!?；;，,、：:—…·".IndexOf(clean[cut]) >= 0)
+                        {
+                            cut++;
+                        }
+                    }
+                }
+                string piece = clean.Substring(i, cut - i).Trim();
+                if (piece.Length > 0) rawLines.Add(piece);
+                i = cut;
+            }
+
+            List<WrappedLine> wrapped = new List<WrappedLine>(rawLines.Count);
+            double accW = 0.0;
+            for (int r = 0; r < rawLines.Count; r++)
+            {
+                string t = rawLines[r];
+                double[] cws = new double[t.Length];
+                double sum = 0.0;
+                for (int k = 0; k < t.Length; k++)
+                {
+                    double cw = EstimateSpeakWeight(t[k]);
+                    cws[k] = cw;
+                    sum += cw;
+                }
+                if (sum <= 0.0) sum = 1.0;
+                wrapped.Add(new WrappedLine
+                {
+                    Text = t,
+                    StartWeight = accW,
+                    Weight = sum,
+                    CharWeights = cws,
+                });
+                accW += sum;
+            }
+
+            _wrapped = wrapped.ToArray();
+            _lines = rawLines.ToArray();
+            _totalWeight = accW > 0.0 ? accW : 1.0;
+
+            if (_hasParaProgress)
+            {
+                ApplyParaProgress(snapProgress);
+            }
+            else if (_lineIdx >= _lines.Length)
+            {
+                _lineIdx = Math.Max(0, _lines.Length - 1);
+            }
+        }
+
+        private void ApplyParaProgress(bool snapDisplay)
+        {
+            if (_wrapped.Length == 0) return;
+            double targetW = Math.Max(0.0, Math.Min(1.0, _paraProgress)) * _totalWeight;
+            int picked = _wrapped.Length - 1;
+            for (int i = 0; i < _wrapped.Length; i++)
+            {
+                WrappedLine wl = _wrapped[i];
+                if (targetW <= wl.StartWeight + wl.Weight || i == _wrapped.Length - 1)
+                {
+                    picked = i;
+                    break;
+                }
+            }
+            WrappedLine seg = _wrapped[picked];
+            double localW = Math.Max(0.0, Math.Min(seg.Weight, targetW - seg.StartWeight));
+            int n = seg.CharWeights.Length;
+            double sweep = 1.0;
+            if (n > 0)
+            {
+                double acc = 0.0;
+                for (int k = 0; k < n; k++)
+                {
+                    double cw = seg.CharWeights[k];
+                    if (localW <= acc + cw || k == n - 1)
+                    {
+                        double frac = cw > 0.0 ? Math.Min(1.0, Math.Max(0.0, (localW - acc) / cw)) : 1.0;
+                        sweep = Math.Min(1.0, Math.Max(0.0, (k + frac) / n));
+                        break;
+                    }
+                    acc += cw;
+                }
+            }
+
+            if (_lineIdx != picked || snapDisplay)
+            {
+                _lineIdx = picked;
+                _targetProgress = sweep;
+                _displayProgress = sweep;
+                _dirty = true;
+            }
+            else
+            {
+                if (sweep < _targetProgress - 0.08) _displayProgress = sweep;
+                if (Math.Abs(_targetProgress - sweep) >= 0.003)
+                {
+                    _targetProgress = sweep;
+                    _dirty = true;
+                }
             }
         }
 
@@ -608,6 +822,10 @@ namespace PackLeader
             Point loc = _savedLocation.X == int.MinValue ? Location : _savedLocation;
             Bounds = new Rectangle(loc.X, loc.Y, desiredW, desiredH);
             LayoutToolbarButtons();
+            if (_hasParaProgress && !string.IsNullOrEmpty(_fallbackText))
+            {
+                RebuildWrappedLines(true);
+            }
         }
 
         private static bool IsOnAnyScreen(Point loc, Size sz)
@@ -716,6 +934,10 @@ namespace PackLeader
                     Bounds = new Rectangle(nextX, _dragStartBounds.Y, nextW, _dragStartBounds.Height);
                 }
                 LayoutToolbarButtons();
+                if (_hasParaProgress && !string.IsNullOrEmpty(_fallbackText))
+                {
+                    RebuildWrappedLines(true);
+                }
                 _dirty = true;
                 RenderLayered();
                 return;
@@ -839,7 +1061,7 @@ namespace PackLeader
 
         public void SetFontSize(float pt)
         {
-            float clamped = Math.Max(15f, Math.Min(38f, pt));
+            float clamped = Math.Max(12f, Math.Min(38f, pt));
             if (Math.Abs(clamped - _fontSizePt) < 0.1f) return;
             _fontSizePt = clamped;
             RecalcHeightAndBounds(false);
@@ -966,7 +1188,7 @@ namespace PackLeader
 
             // 字号子菜单
             ToolStripMenuItem sizeRoot = new ToolStripMenuItem("字体大小");
-            foreach (int sz in new int[] { 16, 18, 21, 24, 28, 32, 36 })
+            foreach (int sz in new int[] { 12, 14, 16, 18, 21, 24, 28, 32, 36 })
             {
                 int sVal = sz;
                 AddMenuOption(sizeRoot, sVal + " pt", "sz:" + sVal, delegate { SetFontSize(sVal); });
@@ -1133,7 +1355,7 @@ namespace PackLeader
                 "A+",
                 _opacityPct + "%",
                 _alwaysBackdrop ? "有底衬" : "纯透明",
-                "🔒 锁定",
+                "锁定",
                 "×"
             };
 
@@ -1173,6 +1395,18 @@ namespace PackLeader
                         using (SolidBrush dotBr = new SolidBrush(rEnd))
                         {
                             g.FillEllipse(dotBr, dotR);
+                        }
+                        textR = new Rectangle(r.X + 16, r.Y, r.Width - 18, r.Height);
+                    }
+                    else if (i == 6)
+                    {
+                        // 锁定按钮左侧用矢量绘制精致小锁图标（避免 GDI+ 渲染 Emoji 显示为方框）
+                        float lx = r.X + 7f;
+                        float ly = r.Y + (r.Height - 10f) / 2f;
+                        using (Pen lockPen = new Pen(Color.FromArgb(230, 0xCB, 0xD5, 0xE1), 1.25f))
+                        {
+                            g.DrawArc(lockPen, lx + 1.5f, ly, 5f, 5f, 180, 180);
+                            g.DrawRectangle(lockPen, lx, ly + 4.2f, 8f, 5.5f);
                         }
                         textR = new Rectangle(r.X + 16, r.Y, r.Width - 18, r.Height);
                     }
@@ -1518,7 +1752,7 @@ namespace PackLeader
                         _customReadColor = Color.FromArgb(255, Color.FromArgb(iv));
                     else if (k == "unreadColor" && int.TryParse(v, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out iv))
                         _customUnreadColor = Color.FromArgb(255, Color.FromArgb(iv));
-                    else if (k == "fontSize" && float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out fv) && fv >= 15f && fv <= 38f)
+                    else if (k == "fontSize" && float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out fv) && fv >= 12f && fv <= 38f)
                         _fontSizePt = fv;
                     else if (k == "opacity" && int.TryParse(v, out iv) && iv >= 25 && iv <= 100) _opacityPct = iv;
                     else if (k == "backdrop") _alwaysBackdrop = (v == "1");

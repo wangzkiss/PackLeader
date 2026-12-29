@@ -293,9 +293,10 @@ export function NovelPanel({
     })
   }, [])
   const [webLyricLocked, setWebLyricLocked] = useState(false)
-  const [lyricFrame, setLyricFrame] = useState<{ lineIdx: number; lineProgress: number }>({
+  const [lyricFrame, setLyricFrame] = useState<{ lineIdx: number; lineProgress: number; paraProgress: number }>({
     lineIdx: 0,
     lineProgress: 0,
+    paraProgress: 0,
   })
   const lyricTrackerOffRef = useRef<(() => void) | null>(null)
   const [miniPos, setMiniPos] = useState<{ x: number; y: number } | null>(() => {
@@ -553,7 +554,7 @@ export function NovelPanel({
       lyricTrackerOffRef.current()
       lyricTrackerOffRef.current = null
     }
-    setLyricFrame({ lineIdx: 0, lineProgress: 0 })
+    setLyricFrame({ lineIdx: 0, lineProgress: 0, paraProgress: 0 })
     try {
       window.speechSynthesis?.cancel()
     } catch {
@@ -836,12 +837,18 @@ export function NovelPanel({
 
           setTtsParaIdx(i)
           const paraModel = buildParagraphLyricModel(item.text)
-          setLyricFrame({ lineIdx: 0, lineProgress: 0 })
+          setLyricFrame({ lineIdx: 0, lineProgress: 0, paraProgress: 0 })
           const updateWeightProgress = (startW: number, spanW: number, ratio: number) => {
             if (ttsRunIdRef.current !== runId) return
-            const next = resolveLyricProgressAtWeight(paraModel, startW + ratio * spanW)
+            const targetW = startW + ratio * spanW
+            const next = resolveLyricProgressAtWeight(paraModel, targetW)
+            const paraProgress = Math.min(1, Math.max(0, targetW / (paraModel.totalWeight || 1)))
             setLyricFrame((prev) =>
-              prev.lineIdx === next.lineIdx && Math.abs(prev.lineProgress - next.lineProgress) < 0.008 ? prev : next,
+              prev.lineIdx === next.lineIdx &&
+              Math.abs(prev.lineProgress - next.lineProgress) < 0.006 &&
+              Math.abs(prev.paraProgress - paraProgress) < 0.004
+                ? prev
+                : { ...next, paraProgress },
             )
           }
           const el = paraRefs.current.get(i)
@@ -1166,6 +1173,7 @@ export function NovelPanel({
       lyricLines: currentLyricModel.lines,
       lyricLineIdx: lyricFrame.lineIdx,
       lyricLineProgress: lyricFrame.lineProgress,
+      lyricParaProgress: lyricFrame.paraProgress,
       playing: ttsState === 'playing',
       loading: ttsState === 'loading',
       canPrev: Boolean(prevChapter),
@@ -1181,6 +1189,7 @@ export function NovelPanel({
     currentLyricModel.lines,
     lyricFrame.lineIdx,
     lyricFrame.lineProgress,
+    lyricFrame.paraProgress,
     ttsState,
     prevChapter,
     nextChapter,
@@ -1385,6 +1394,7 @@ export function NovelPanel({
           lines={currentLyricModel.lines}
           lineIdx={lyricFrame.lineIdx}
           lineProgress={lyricFrame.lineProgress}
+          paraProgress={lyricFrame.paraProgress}
           fallbackText={currentLyricText}
           loading={ttsState === 'loading'}
           locked={webLyricLocked}

@@ -1,6 +1,83 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { charSpeakWeight } from '../tts'
 
 export type WebLyricLayoutMode = 'two-center' | 'two-ktv' | 'one' | 'three'
+
+function visualCharWidthPx(ch: string, fontSizePx: number): number {
+  if (!ch) return 0
+  if (ch === ' ') return fontSizePx * 0.32
+  if (/[A-Za-z0-9]/.test(ch)) return fontSizePx * 0.56
+  if (/[\x21-\x7e]/.test(ch)) return fontSizePx * 0.48
+  return fontSizePx * 1.02
+}
+
+interface DynamicWrappedLine {
+  text: string
+  startWeight: number
+  weight: number
+  charWeights: number[]
+}
+
+function wrapParagraphToFillWidth(rawText: string, maxWidthPx: number, fontSizePx: number): {
+  lines: DynamicWrappedLine[]
+  totalWeight: number
+} {
+  const clean = rawText.replace(/\s+/g, ' ').trim()
+  if (!clean) return { lines: [], totalWeight: 1 }
+  const chars = Array.from(clean)
+  const capW = Math.max(fontSizePx * 6, maxWidthPx)
+  const breakRe = /[。！？!?；;：:，,、…—·\s]/
+  const noLineStartRe = /^[”’"'）)》】\]>」』。！？!?；;，,、：:—…·]$/
+
+  const rawLines: string[] = []
+  let i = 0
+  while (i < chars.length) {
+    while (i < chars.length && chars[i] === ' ') i++
+    if (i >= chars.length) break
+    let w = 0
+    let j = i
+    let lastSoftBreak = -1
+    while (j < chars.length) {
+      const ch = chars[j]!
+      const cw = visualCharWidthPx(ch, fontSizePx)
+      if (j > i && w + cw > capW) break
+      w += cw
+      j++
+      if (w >= capW * 0.72 && breakRe.test(ch)) {
+        lastSoftBreak = j
+      }
+    }
+    let cut = j
+    if (cut < chars.length) {
+      if (lastSoftBreak > i) {
+        cut = lastSoftBreak
+      } else {
+        // 避免在英文单词中间截断
+        if (/[A-Za-z0-9]/.test(chars[cut - 1]!) && /[A-Za-z0-9]/.test(chars[cut]!)) {
+          let back = cut - 1
+          while (back > i && /[A-Za-z0-9]/.test(chars[back]!)) back--
+          if (back > i + 2) cut = back + 1
+        }
+        // 吸收紧随其后的闭引号/标点
+        while (cut < chars.length && noLineStartRe.test(chars[cut]!)) cut++
+      }
+    }
+    const piece = chars.slice(i, cut).join('').trim()
+    if (piece) rawLines.push(piece)
+    i = cut
+  }
+
+  const lines: DynamicWrappedLine[] = []
+  let accW = 0
+  for (const text of rawLines) {
+    const cs = Array.from(text)
+    const charWeights = cs.map((c) => charSpeakWeight(c))
+    const weight = charWeights.reduce((a, b) => a + b, 0) || 1
+    lines.push({ text, startWeight: accW, weight, charWeights })
+    accW += weight
+  }
+  return { lines, totalWeight: accW || 1 }
+}
 
 interface LyricColorPreset {
   name: string
@@ -64,7 +141,7 @@ function loadLyricCfg(): StoredLyricCfg {
       useCustom: Boolean(parsed.useCustom),
       customRead: typeof parsed.customRead === 'string' && /^#[0-9a-f]{6}$/i.test(parsed.customRead) ? parsed.customRead : def.customRead,
       customUnread: typeof parsed.customUnread === 'string' && /^#[0-9a-f]{6}$/i.test(parsed.customUnread) ? parsed.customUnread : def.customUnread,
-      fontSize: typeof parsed.fontSize === 'number' ? Math.max(15, Math.min(38, parsed.fontSize)) : def.fontSize,
+      fontSize: typeof parsed.fontSize === 'number' ? Math.max(12, Math.min(38, parsed.fontSize)) : def.fontSize,
       opacity: typeof parsed.opacity === 'number' ? Math.max(25, Math.min(100, parsed.opacity)) : def.opacity,
       backdrop: Boolean(parsed.backdrop),
       width: typeof parsed.width === 'number' ? Math.max(360, Math.min(1400, parsed.width)) : def.width,
@@ -130,6 +207,7 @@ export function FloatingLyricBar({
   lines,
   lineIdx,
   lineProgress,
+  paraProgress,
   fallbackText,
   loading,
   locked,
@@ -139,6 +217,7 @@ export function FloatingLyricBar({
   lines: string[]
   lineIdx: number
   lineProgress: number
+  paraProgress?: number
   fallbackText?: string
   loading?: boolean
   locked: boolean
@@ -179,13 +258,47 @@ export function FloatingLyricBar({
     return LYRIC_PRESETS[cfg.presetIdx] ?? LYRIC_PRESETS[0]!
   }, [cfg.useCustom, cfg.customRead, cfg.customUnread, cfg.presetIdx])
 
-  const effectiveLines = useMemo(() => {
-    if (lines.length > 0) return lines
-    const fb = (fallbackText ?? '').trim()
-    return fb ? [fb] : []
-  }, [lines, fallbackText])
+  const wrappedModel = useMemo(() => {
+    const raw = (fallbackText ?? '').trim()
+    if (!raw) return null
+    const availW = Math.max(240, Math.min(cfg.width, window.innerWidth - 24) - 48)
+    return wrapParagraphToFillWidth(raw, availW, cfg.fontSize)
+  }, [fallbackText, cfg.width, cfg.fontSize])
 
-  const idx = effectiveLines.length > 0 ? Math.max(0, Math.min(effectiveLines.length - 1, lineIdx)) : 0
+  const { effectiveLines, idx, activeSweep } = useMemo(() => {
+    if (wrappedModel && wrappedModel.lines.length > 0 && typeof paraProgress === 'number') {
+      const targetW = Math.max(0, Math.min(1, paraProgress)) * wrappedModel.totalWeight
+      let picked = wrappedModel.lines.length - 1
+      for (let i = 0; i < wrappedModel.lines.length; i++) {
+        const ln = wrappedModel.lines[i]!
+        if (targetW <= ln.startWeight + ln.weight || i === wrappedModel.lines.length - 1) {
+          picked = i
+          break
+        }
+      }
+      const seg = wrappedModel.lines[picked]!
+      const localW = Math.max(0, Math.min(seg.weight, targetW - seg.startWeight))
+      const n = seg.charWeights.length
+      let sweep = 1
+      if (n > 0) {
+        let acc = 0
+        for (let k = 0; k < n; k++) {
+          const cw = seg.charWeights[k] ?? 1
+          if (localW <= acc + cw || k === n - 1) {
+            const frac = cw > 0 ? Math.min(1, Math.max(0, (localW - acc) / cw)) : 1
+            sweep = Math.min(1, Math.max(0, (k + frac) / n))
+            break
+          }
+          acc += cw
+        }
+      }
+      return { effectiveLines: wrappedModel.lines.map((l) => l.text), idx: picked, activeSweep: sweep }
+    }
+    const list = lines.length > 0 ? lines : (fallbackText ?? '').trim() ? [(fallbackText ?? '').trim()] : []
+    const clampedIdx = list.length > 0 ? Math.max(0, Math.min(list.length - 1, lineIdx)) : 0
+    return { effectiveLines: list, idx: clampedIdx, activeSweep: lineProgress }
+  }, [wrappedModel, paraProgress, lines, fallbackText, lineIdx, lineProgress])
+
   const curr = effectiveLines[idx] ?? ''
   const prev = idx > 0 ? effectiveLines[idx - 1] ?? '' : ''
   const next = idx + 1 < effectiveLines.length ? effectiveLines[idx + 1] ?? '' : ''
@@ -302,7 +415,7 @@ export function FloatingLyricBar({
               type="button"
               className="flyric-tbtn"
               title="减小字号"
-              onClick={() => updateCfg({ fontSize: Math.max(15, cfg.fontSize - 2) })}
+              onClick={() => updateCfg({ fontSize: Math.max(12, cfg.fontSize - 2) })}
             >
               A-
             </button>
@@ -421,7 +534,7 @@ export function FloatingLyricBar({
         ) : cfg.mode === 'one' ? (
           <KaraokeText
             text={curr}
-            sweep={lineProgress}
+            sweep={activeSweep}
             align="center"
             readStart={effectiveColors.readStart}
             readEnd={effectiveColors.readEnd}
@@ -432,7 +545,7 @@ export function FloatingLyricBar({
           <>
             <KaraokeText
               text={curr}
-              sweep={lineProgress}
+              sweep={activeSweep}
               align="center"
               readStart={effectiveColors.readStart}
               readEnd={effectiveColors.readEnd}
@@ -458,7 +571,7 @@ export function FloatingLyricBar({
             {(evenActive ? curr : next) && (
               <KaraokeText
                 text={evenActive ? curr : next}
-                sweep={evenActive ? lineProgress : 0}
+                sweep={evenActive ? activeSweep : 0}
                 align="left"
                 scale={evenActive ? 1 : 0.92}
                 dim={evenActive ? 1 : 0.84}
@@ -471,7 +584,7 @@ export function FloatingLyricBar({
             {(!evenActive ? curr : next) && (
               <KaraokeText
                 text={!evenActive ? curr : next}
-                sweep={!evenActive ? lineProgress : 0}
+                sweep={!evenActive ? activeSweep : 0}
                 align="right"
                 scale={!evenActive ? 1 : 0.92}
                 dim={!evenActive ? 1 : 0.84}
@@ -499,7 +612,7 @@ export function FloatingLyricBar({
             )}
             <KaraokeText
               text={curr}
-              sweep={lineProgress}
+              sweep={activeSweep}
               align="center"
               readStart={effectiveColors.readStart}
               readEnd={effectiveColors.readEnd}

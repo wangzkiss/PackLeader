@@ -147,6 +147,8 @@ export interface MiniPlayerPayload {
   lyricLineIdx?: number
   /** 当前短句内朗读视觉进度（0 ~ 1，用于桌面歌词卡拉 OK 逐字平滑变色） */
   lyricLineProgress?: number
+  /** 当前整段朗读加权进度（0 ~ 1，供桌面歌词按窗口宽度与字号动态排满多行） */
+  lyricParaProgress?: number
   playing?: boolean
   loading?: boolean
   canPrev?: boolean

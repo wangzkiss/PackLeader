@@ -343,9 +343,10 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
 
   // 停止 TTS
   const lyricTrackerOffRef = useRef<(() => void) | null>(null)
-  const [lyricFrame, setLyricFrame] = useState<{ lineIdx: number; lineProgress: number }>({
+  const [lyricFrame, setLyricFrame] = useState<{ lineIdx: number; lineProgress: number; paraProgress: number }>({
     lineIdx: 0,
     lineProgress: 0,
+    paraProgress: 0,
   })
   const [webLyricLocked, setWebLyricLocked] = useState(false)
 
@@ -372,7 +373,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
     setTtsState('idle')
     if (resetPara) {
       setTtsParaIdx(-1)
-      setLyricFrame({ lineIdx: 0, lineProgress: 0 })
+      setLyricFrame({ lineIdx: 0, lineProgress: 0, paraProgress: 0 })
     }
   }, [])
 
@@ -392,13 +393,19 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
 
       const paraModel = buildParagraphLyricModel(text)
       const chunks = splitParagraphForTtsWithOffsets(text)
-      setLyricFrame({ lineIdx: 0, lineProgress: 0 })
+      setLyricFrame({ lineIdx: 0, lineProgress: 0, paraProgress: 0 })
 
       const updateChunkRatio = (startWeight: number, spanWeight: number, ratio: number) => {
         if (ttsRunIdRef.current !== runId) return
-        const next = resolveLyricProgressAtWeight(paraModel, startWeight + ratio * spanWeight)
+        const targetW = startWeight + ratio * spanWeight
+        const next = resolveLyricProgressAtWeight(paraModel, targetW)
+        const paraProgress = Math.min(1, Math.max(0, targetW / (paraModel.totalWeight || 1)))
         setLyricFrame((prev) =>
-          prev.lineIdx === next.lineIdx && Math.abs(prev.lineProgress - next.lineProgress) < 0.008 ? prev : next,
+          prev.lineIdx === next.lineIdx &&
+          Math.abs(prev.lineProgress - next.lineProgress) < 0.006 &&
+          Math.abs(prev.paraProgress - paraProgress) < 0.004
+            ? prev
+            : { ...next, paraProgress },
         )
       }
 
@@ -695,6 +702,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
       lyricLines: currentLyricModel.lines,
       lyricLineIdx: lyricFrame.lineIdx,
       lyricLineProgress: lyricFrame.lineProgress,
+      lyricParaProgress: lyricFrame.paraProgress,
       playing: ttsState === 'playing',
       loading: ttsState === 'loading',
       canPrev: ttsParaIdx > 0,
@@ -712,6 +720,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
     currentLyricModel.lines,
     lyricFrame.lineIdx,
     lyricFrame.lineProgress,
+    lyricFrame.paraProgress,
     ttsRate,
   ])
 
@@ -888,6 +897,7 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
               lines={currentLyricModel.lines}
               lineIdx={lyricFrame.lineIdx}
               lineProgress={lyricFrame.lineProgress}
+              paraProgress={lyricFrame.paraProgress}
               fallbackText={currentLyricText}
               loading={ttsState === 'loading'}
               locked={webLyricLocked}

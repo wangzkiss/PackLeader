@@ -1663,9 +1663,9 @@ namespace PackLeader
             {
                 using (OpenFileDialog dlg = new OpenFileDialog())
                 {
-                    dlg.Title = "导入 TXT 文档（可多选）";
+                    dlg.Title = "导入 TXT 书籍或 Markdown 文章（可多选）";
                     dlg.Multiselect = true;
-                    dlg.Filter = "TXT 文档 (*.txt)|*.txt|所有文件 (*.*)|*.*";
+                    dlg.Filter = "文本与文章 (*.txt;*.md)|*.txt;*.md|TXT 书籍 (*.txt)|*.txt|Markdown 文章 (*.md)|*.md|所有文件 (*.*)|*.*";
                     if (dlg.ShowDialog(this) == DialogResult.OK && dlg.FileNames != null && dlg.FileNames.Length > 0)
                     {
                         if (_web != null && _web.CoreWebView2 != null)

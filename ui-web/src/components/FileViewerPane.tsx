@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { highlightLines } from '../highlight'
+import { onHostLine } from '../bridge'
+import { triggerQuickUploadArticle } from './CloudSyncDrawer'
 import { Markdown } from './Markdown'
 
 export interface FsTreeEntry {
@@ -288,7 +290,36 @@ export function FileViewerPane({
   const [fontSize, setFontSize] = useState<number>(loadFvFontSize)
   const [copied, setCopied] = useState(false)
   const [justSaved, setJustSaved] = useState(false)
+  const [cloudUploadState, setCloudUploadState] = useState<'idle' | 'busy' | 'ok' | 'err'>('idle')
+  const [cloudUploadMsg, setCloudUploadMsg] = useState('')
   const [tocOpen, setTocOpen] = useState(false)
+
+  useEffect(() => {
+    setCloudUploadState('idle')
+    setCloudUploadMsg('')
+  }, [file?.path])
+
+  useEffect(() => {
+    if (cloudUploadState !== 'busy') return
+    const off = onHostLine((line) => {
+      try {
+        const ev = JSON.parse(line) as { type?: string; ok?: boolean; error?: string }
+        if (ev.type !== 'sync-book-upload') return
+        if (ev.ok) {
+          setCloudUploadState('ok')
+          setCloudUploadMsg('已上传到云端书架')
+          window.setTimeout(() => setCloudUploadState('idle'), 2600)
+        } else {
+          setCloudUploadState('err')
+          setCloudUploadMsg(ev.error || '上传失败，请先在创作与阅读中心配置 S3/MinIO')
+          window.setTimeout(() => setCloudUploadState('idle'), 4000)
+        }
+      } catch {
+        /* ignore */
+      }
+    })
+    return off
+  }, [cloudUploadState])
   const codeBodyRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<HTMLTextAreaElement>(null)
   const prevCwdRef = useRef(cwd)
@@ -828,6 +859,43 @@ export function FileViewerPane({
                   A+
                 </button>
               </div>
+              {canEdit && file && !file.binary && !file.error && (
+                <button
+                  type="button"
+                  className={`fv-icon-btn${cloudUploadState === 'ok' ? ' active' : ''}`}
+                  title={
+                    cloudUploadState === 'busy'
+                      ? '正在上传到云端书架…'
+                      : cloudUploadMsg || '导入并上传当前文章到云端书架 (S3 / MinIO)'
+                  }
+                  disabled={cloudUploadState === 'busy'}
+                  onClick={() => {
+                    setCloudUploadState('busy')
+                    setCloudUploadMsg('')
+                    triggerQuickUploadArticle(file.path)
+                  }}
+                >
+                  {cloudUploadState === 'ok' ? (
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                      <path d="M3.2 8.4 6.5 11.6 12.8 4.6" stroke="#22c55e" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  ) : cloudUploadState === 'err' ? (
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                      <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="#f87171" strokeWidth="1.5" strokeLinecap="round" />
+                    </svg>
+                  ) : (
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                      <path
+                        d="M4.6 12.5h7a2.6 2.6 0 0 0 .4-5.16A3.7 3.7 0 0 0 5 6.3a2.9 2.9 0 0 0-.4 6.2Z"
+                        stroke="currentColor"
+                        strokeWidth="1.25"
+                        strokeLinejoin="round"
+                      />
+                      <path d="M8 10.6V6.8m0 0-1.6 1.6M8 6.8l1.6 1.6" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  )}
+                </button>
+              )}
               <button
                 type="button"
                 className="fv-icon-btn"

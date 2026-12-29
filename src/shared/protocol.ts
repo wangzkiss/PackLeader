@@ -218,6 +218,18 @@ export const KNOWN_CLIENT_COMMANDS = [
   'book-search',
   'book-chapter',
   'book-delete',
+  'sync-config-get',
+  'sync-config-save',
+  'sync-test',
+  'sync-catalog',
+  'sync-book-upload',
+  'sync-book-progress',
+  'sync-book-download',
+  'sync-book-delete',
+  'sync-article-upload-path',
+  'sync-novel-upload',
+  'sync-novel-pull',
+  'sync-all',
   'new-session',
   'delete-session',
   'rename-session',
@@ -272,6 +284,18 @@ export const FAST_CLIENT_COMMANDS: ReadonlySet<ClientCommandName> = new Set<Clie
   'book-import',
   'book-chapter',
   'book-delete',
+  'sync-config-get',
+  'sync-config-save',
+  'sync-test',
+  'sync-catalog',
+  'sync-book-upload',
+  'sync-book-progress',
+  'sync-book-download',
+  'sync-book-delete',
+  'sync-article-upload-path',
+  'sync-novel-upload',
+  'sync-novel-pull',
+  'sync-all',
   'agy-status',
   'agy-usage',
   'agy-models',
@@ -388,6 +412,18 @@ export type ClientCommand =
   | { cmd: 'book-search'; bookId: string; query: string; requestId?: unknown }
   | { cmd: 'book-chapter'; bookId: string; chapter: number; requestId?: unknown }
   | { cmd: 'book-delete'; bookId: string; requestId?: unknown }
+  | { cmd: 'sync-config-get'; requestId?: unknown }
+  | { cmd: 'sync-config-save'; enabled?: boolean; endpoint?: string; bucket?: string; prefix?: string; region?: string; accessKey?: string; secretKey?: string; clearSecretKey?: boolean; pathStyle?: boolean; autoSync?: boolean; requestId?: unknown }
+  | { cmd: 'sync-test'; requestId?: unknown }
+  | { cmd: 'sync-catalog'; requestId?: unknown }
+  | { cmd: 'sync-book-upload'; bookId: string; requestId?: unknown }
+  | { cmd: 'sync-book-progress'; bookId: string; requestId?: unknown }
+  | { cmd: 'sync-book-download'; contentHash: string; requestId?: unknown }
+  | { cmd: 'sync-book-delete'; contentHash: string; requestId?: unknown }
+  | { cmd: 'sync-article-upload-path'; path: string; requestId?: unknown }
+  | { cmd: 'sync-novel-upload'; requestId?: unknown }
+  | { cmd: 'sync-novel-pull'; slug: string; requestId?: unknown }
+  | { cmd: 'sync-all'; requestId?: unknown }
   | { cmd: 'new-session'; group?: string }
   | { cmd: 'delete-session'; id: string }
   | { cmd: 'rename-session'; id: string; title: string }

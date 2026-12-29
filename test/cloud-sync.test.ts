@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, before, describe, it } from 'node:test'
+import { CloudSyncManager } from '../src/core/cloud-sync.ts'
+import { importTxtBook, listImportedBooks, updateBookMeta } from '../src/core/novel-books.ts'
+
+interface StoredObj {
+  body: Buffer
+  contentType: string
+}
+
+function readReqBody(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+}
+
+describe('CloudSyncManager (S3 / MinIO SigV4)', () => {
+  const store = new Map<string, StoredObj>()
+  const putCounts = new Map<string, number>()
+  const seenAuthHeaders: string[] = []
+  let server: ReturnType<typeof createServer>
+  let endpoint = ''
+  let tempRoot = ''
+
+  before(async () => {
+    tempRoot = await mkdtemp(join(tmpdir(), 'pl-cloud-sync-'))
+    server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      const auth = String(req.headers.authorization ?? '')
+      seenAuthHeaders.push(auth)
+      if (!auth.startsWith('AWS4-HMAC-SHA256 ')) {
+        res.writeHead(403)
+        res.end('Missing SigV4')
+        return
+      }
+      const key = (req.url || '/').split('?')[0]!.replace(/^\/+/, '')
+      const method = req.method || 'GET'
+      if (method === 'PUT') {
+        const body = await readReqBody(req)
+        store.set(key, {
+          body,
+          contentType: String(req.headers['content-type'] ?? 'application/octet-stream'),
+        })
+        putCounts.set(key, (putCounts.get(key) ?? 0) + 1)
+        res.writeHead(200)
+        res.end()
+        return
+      }
+      if (method === 'HEAD') {
+        const hit = store.get(key)
+        if (!hit) {
+          res.writeHead(404)
+          res.end()
+          return
+        }
+        res.writeHead(200, { 'content-length': String(hit.body.length), 'content-type': hit.contentType })
+        res.end()
+        return
+      }
+      if (method === 'GET') {
+        const hit = store.get(key)
+        if (!hit) {
+          res.writeHead(404)
+          res.end('Not found')
+          return
+        }
+        res.writeHead(200, { 'content-length': String(hit.body.length), 'content-type': hit.contentType })
+        res.end(hit.body)
+        return
+      }
+      if (method === 'DELETE') {
+        store.delete(key)
+        res.writeHead(204)
+        res.end()
+        return
+      }
+      res.writeHead(405)
+      res.end()
+    })
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve())
+    })
+    const addr = server.address()
+    assert(addr && typeof addr === 'object')
+    endpoint = `http://127.0.0.1:${addr.port}`
+  })
+
+  after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await rm(tempRoot, { recursive: true, force: true })
+  })
+
+  it('connects with SigV4 and tests read/write', async () => {
+    const dataDir = join(tempRoot, 'd1')
+    const mgr = new CloudSyncManager(dataDir)
+    await mgr.updateConfig({
+      enabled: true,
+      endpoint,
+      bucket: 'packleader-test',
+      prefix: 'sync/u1',
+      region: 'us-east-1',
+      accessKey: 'AKIAEXAMPLE',
+      secretKey: 'SECRETEXAMPLE123456',
+      pathStyle: true,
+      autoSync: true,
+    })
+    const view = mgr.getConfigView()
+    assert.equal(view.configured, true)
+    assert.equal(view.hasSecretKey, true)
+    assert.notEqual(view.secretKeyMasked, 'SECRETEXAMPLE123456')
+
+    const res = await mgr.testConnection()
+    assert.equal(res.ok, true, res.message)
+    assert.ok(seenAuthHeaders.some((h) => h.includes('Credential=AKIAEXAMPLE/')))
+  })
+
+  it('uploads TXT/article once (gzip dedup), syncs progress, and restores on another device', async () => {
+    const dataA = join(tempRoot, 'device-a')
+    const dataB = join(tempRoot, 'device-b')
+    const srcArticle = join(tempRoot, 'demo-article.md')
+    await writeFile(srcArticle, '# 测试文章\n\n第一段内容，用于验证独立文章上传与跨端同步。\n', 'utf8')
+
+    const book = await importTxtBook(dataA, srcArticle)
+    assert.equal(book.kind, 'article')
+    assert.ok(book.contentHash)
+
+    const mgrA = new CloudSyncManager(dataA)
+    await mgrA.updateConfig({
+      enabled: true,
+      endpoint,
+      bucket: 'packleader-test',
+      prefix: 'sync/u1',
+      accessKey: 'AKIAEXAMPLE',
+      secretKey: 'SECRETEXAMPLE123456',
+      pathStyle: true,
+    })
+
+    // 首次上传：上传 bundle.json.gz + progress.json
+    const up1 = await mgrA.uploadBook(book.id)
+    assert.equal(up1.uploadedBundle, true)
+    const bundleKey = `packleader-test/sync/u1/books/${book.contentHash}/bundle.json.gz`
+    assert.equal(putCounts.get(bundleKey), 1)
+
+    // 更新进度后二次上传：正文去重跳过，不再重传 bundle
+    await updateBookMeta(dataA, book.id, {
+      lastChapter: 1,
+      lastPara: 2,
+      lastReadAt: Date.now() + 1000,
+      bookmarks: [{ id: 'bm1', chapter: 1, chapterTitle: '测试文章', excerpt: '第一段', createdAt: Date.now() }],
+    })
+    const up2 = await mgrA.uploadBook(book.id)
+    assert.equal(up2.uploadedBundle, false)
+    assert.equal(putCounts.get(bundleKey), 1)
+
+    // 设备 B 下载恢复
+    const mgrB = new CloudSyncManager(dataB)
+    await mgrB.updateConfig({
+      enabled: true,
+      endpoint,
+      bucket: 'packleader-test',
+      prefix: 'sync/u1',
+      accessKey: 'AKIAEXAMPLE',
+      secretKey: 'SECRETEXAMPLE123456',
+      pathStyle: true,
+    })
+    const catalog = await mgrB.listCloudCatalog()
+    assert.ok(catalog.books.some((b) => b.contentHash === book.contentHash))
+
+    const dl = await mgrB.downloadCloudBook(book.contentHash!)
+    assert.equal(dl.title, book.title)
+    assert.equal(dl.bookmarks?.length, 1)
+    assert.equal(dl.lastPara, 2)
+
+    const listB = await listImportedBooks(dataB)
+    assert.equal(listB.length, 1)
+  })
+
+  it('uploads novel project incrementally and preserves .conflict backup on pull', async () => {
+    const dataDir = join(tempRoot, 'novel-data')
+    const rootA = join(tempRoot, 'root-a')
+    const rootB = join(tempRoot, 'root-b')
+    const novelA = join(rootA, 'novel')
+    const novelB = join(rootB, 'novel')
+    await mkdir(join(novelA, 'chapters', 'v01'), { recursive: true })
+    await writeFile(join(novelA, 'novel.json'), JSON.stringify({ title: '云端测试书', currentVolume: 'v01', currentChapter: 1 }), 'utf8')
+    await writeFile(join(novelA, 'chapters', 'v01', 'c0001.md'), '# 第一章\n\n云端初始正文。\n', 'utf8')
+
+    const mgr = new CloudSyncManager(dataDir)
+    await mgr.updateConfig({
+      enabled: true,
+      endpoint,
+      bucket: 'packleader-test',
+      prefix: 'sync/u1',
+      accessKey: 'AKIAEXAMPLE',
+      secretKey: 'SECRETEXAMPLE123456',
+      pathStyle: true,
+    })
+
+    // 首次上传 2 个文件
+    const up1 = await mgr.uploadNovelProject(rootA, 'novel')
+    assert.equal(up1.uploaded, 2)
+    assert.equal(up1.skipped, 0)
+
+    // 未改动再次上传：全部跳过
+    const up2 = await mgr.uploadNovelProject(rootA, 'novel')
+    assert.equal(up2.uploaded, 0)
+    assert.equal(up2.skipped, 2)
+
+    // 设备 B 本地存在冲突修改，拉取时应保留 .conflict 备份
+    await mkdir(join(novelB, 'chapters', 'v01'), { recursive: true })
+    await writeFile(join(novelB, 'chapters', 'v01', 'c0001.md'), '# 第一章\n\n本地冲突修改。\n', 'utf8')
+    const pull = await mgr.pullNovelProject(up1.slug, rootB, 'novel')
+    assert.equal(pull.downloaded, 2)
+    assert.equal(pull.conflicts.length, 1)
+    assert.equal(pull.conflicts[0], 'chapters/v01/c0001.md')
+    const afterPull = await readFile(join(novelB, 'chapters', 'v01', 'c0001.md'), 'utf8')
+    assert.match(afterPull, /云端初始正文/)
+    const { readdir } = await import('node:fs/promises')
+    const v01Entries = await readdir(join(novelB, 'chapters', 'v01'))
+    const conflictName = v01Entries.find((f) => f.includes('.conflict-'))
+    assert.ok(conflictName, `expected .conflict backup in ${v01Entries.join(', ')}`)
+    const backupText = await readFile(join(novelB, 'chapters', 'v01', conflictName!), 'utf8')
+    assert.match(backupText, /本地冲突修改/)
+  })
+})

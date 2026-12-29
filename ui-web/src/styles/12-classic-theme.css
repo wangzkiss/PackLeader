@@ -533,14 +533,14 @@
 :root[data-ui-style='classic'] .user-bubble {
   max-width: min(760px, 86%);
   padding: 10px 14px;
-  background: var(--cl-accent-surface);
-  border: 1px solid var(--cl-accent-border);
+  background: var(--accent, #3b82f6);
+  border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 82%, #000000);
   border-radius: var(--cl-r-md) var(--cl-r-md) 2px var(--cl-r-md);
   box-shadow: none;
 }
 
 :root[data-ui-style='classic'] .user-text {
-  color: var(--text);
+  color: var(--accent-fg, #ffffff);
   line-height: 1.6;
 }
 

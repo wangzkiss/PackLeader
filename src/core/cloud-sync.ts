@@ -1,0 +1,723 @@
+/**
+ * PackLeader 零依赖 S3 / MinIO 云端同步引擎：
+ *   - 原生 Node.js AWS SigV4 签名，兼容 MinIO、阿里云 OSS、腾讯云 COS、Cloudflare R2
+ *   - 支持三大内容跨端同步：
+ *       1) 创作小说工程（<prefix>/novels/<slug>/）：基于 manifest.json 的 sha256 按文件增量上传与拉取，冲突自动留本地 .conflict 备份
+ *       2) 导入 TXT 书籍与独立本地文章（<prefix>/books/<contentHash>/）：正文 gzip 压缩按内容哈希去重只传一次；progress.json 仅 ~1KB 毫秒级同步阅读进度与书签
+ *   - 凭据独立持久化在 <dataDir>/cloud-sync.json，经 registerSecret 脱敏保护，绝不落入对话日志
+ */
+
+import { createHash, createHmac } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { dirname, join, relative, resolve } from 'node:path'
+import { gunzipSync, gzipSync } from 'node:zlib'
+import {
+  exportBookBundle,
+  listImportedBooks,
+  restoreBookFromBundle,
+  updateBookMeta,
+  type BookBookmark,
+  type BookSyncBundle,
+  type ImportedBookMeta,
+} from './novel-books.ts'
+import { registerSecret } from './redact.ts'
+
+export interface CloudSyncConfig {
+  enabled: boolean
+  endpoint: string
+  bucket: string
+  prefix: string
+  region: string
+  accessKey: string
+  secretKey: string
+  pathStyle: boolean
+  autoSync: boolean
+}
+
+export interface CloudSyncConfigView {
+  enabled: boolean
+  configured: boolean
+  endpoint: string
+  bucket: string
+  prefix: string
+  region: string
+  accessKey: string
+  secretKeyMasked: string
+  hasSecretKey: boolean
+  pathStyle: boolean
+  autoSync: boolean
+  lastSyncAt?: number
+}
+
+export interface CloudBookIndexItem {
+  contentHash: string
+  bookId: string
+  title: string
+  kind: 'txt' | 'article'
+  chapterCount: number
+  totalChars: number
+  lastChapter?: number
+  lastPara?: number
+  lastReadAt?: number
+  bookmarkCount: number
+  updatedAt: number
+}
+
+export interface CloudBookProgress {
+  title: string
+  lastChapter?: number
+  lastPara?: number
+  lastReadAt?: number
+  bookmarks?: BookBookmark[]
+  updatedAt: number
+}
+
+export interface CloudNovelIndexItem {
+  slug: string
+  title: string
+  chapterCount: number
+  totalWords: number
+  currentVolume?: string
+  currentChapter?: number
+  updatedAt: number
+}
+
+export interface CloudNovelManifest {
+  version: 1
+  slug: string
+  title: string
+  chapterCount: number
+  totalWords: number
+  currentVolume?: string
+  currentChapter?: number
+  updatedAt: number
+  files: Record<string, { sha256: string; size: number; mtimeMs: number }>
+}
+
+const DEFAULT_SYNC_CONFIG: CloudSyncConfig = {
+  enabled: false,
+  endpoint: 'http://47.119.57.113:9000',
+  bucket: 'packleader',
+  prefix: 'sync/default',
+  region: 'us-east-1',
+  accessKey: '',
+  secretKey: '',
+  pathStyle: true,
+  autoSync: true,
+}
+
+const hmac = (key: Buffer | string, data: string): Buffer => createHmac('sha256', key).update(data).digest()
+const sha256Hex = (data: Buffer | string): string => createHash('sha256').update(data).digest('hex')
+
+function maskSecret(s: string): string {
+  const t = s.trim()
+  if (!t) return ''
+  if (t.length <= 6) return '******'
+  return `${t.slice(0, 3)}••••${t.slice(-3)}`
+}
+
+function cleanPrefix(p: string): string {
+  return p.trim().replace(/^\/+|\/+$/g, '')
+}
+
+function encodeS3Path(key: string): string {
+  return key
+    .split('/')
+    .filter((seg) => seg.length > 0)
+    .map((seg) => encodeURIComponent(seg))
+    .join('/')
+}
+
+export function slugifyNovelTitle(title: string): string {
+  const clean = title.trim()
+  const base = clean
+    .replace(/[\\/:*?"<>|\s]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 48)
+  const suffix = sha256Hex(clean || 'novel').slice(0, 6)
+  return base ? `${base}-${suffix}` : `novel-${suffix}`
+}
+
+/** 原生零依赖 AWS SigV4 S3/MinIO HTTP 客户端 */
+async function s3Fetch(
+  cfg: CloudSyncConfig,
+  method: 'GET' | 'HEAD' | 'PUT' | 'DELETE',
+  objectKey: string,
+  body: Buffer = Buffer.alloc(0),
+  contentType?: string,
+  timeoutMs = 25_000,
+): Promise<{ status: number; body: Buffer }> {
+  const ep = cfg.endpoint.trim().replace(/\/+$/, '')
+  const bucket = cfg.bucket.trim()
+  if (!ep || !bucket || !cfg.accessKey.trim() || !cfg.secretKey.trim()) {
+    throw new Error('云同步配置不完整（需填写服务器地址、存储桶、AccessKey 与 SecretKey）')
+  }
+
+  const encodedKey = encodeS3Path(objectKey)
+  const epUrl = new URL(ep)
+  let targetUrl: URL
+  if (cfg.pathStyle) {
+    const basePath = epUrl.pathname.replace(/\/+$/, '')
+    targetUrl = new URL(`${basePath}/${encodeURIComponent(bucket)}/${encodedKey}`, `${epUrl.protocol}//${epUrl.host}`)
+  } else {
+    targetUrl = new URL(`/${encodedKey}`, `${epUrl.protocol}//${bucket}.${epUrl.host}`)
+  }
+
+  const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '')
+  const dateStamp = amzDate.slice(0, 8)
+  const payloadHash = sha256Hex(body)
+  const headers: Record<string, string> = {
+    host: targetUrl.host,
+    'x-amz-content-sha256': payloadHash,
+    'x-amz-date': amzDate,
+  }
+  if (contentType) headers['content-type'] = contentType
+
+  const lowerMap = new Map<string, string>()
+  for (const [k, v] of Object.entries(headers)) lowerMap.set(k.toLowerCase(), v.trim())
+  const signedKeys = [...lowerMap.keys()].sort()
+  const canonicalHeaders = signedKeys.map((k) => `${k}:${lowerMap.get(k)}\n`).join('')
+  const signedHeaders = signedKeys.join(';')
+  const qs = [...targetUrl.searchParams.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join('&')
+  const canonicalReq = [method, targetUrl.pathname, qs, canonicalHeaders, signedHeaders, payloadHash].join('\n')
+  const region = cfg.region.trim() || 'us-east-1'
+  const scope = `${dateStamp}/${region}/s3/aws4_request`
+  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalReq)].join('\n')
+  const kDate = hmac(`AWS4${cfg.secretKey.trim()}`, dateStamp)
+  const kRegion = hmac(kDate, region)
+  const kService = hmac(kRegion, 's3')
+  const kSigning = hmac(kService, 'aws4_request')
+  const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex')
+  headers.authorization = `AWS4-HMAC-SHA256 Credential=${cfg.accessKey.trim()}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
+
+  const resp = await fetch(targetUrl, {
+    method,
+    headers,
+    body: method === 'PUT' ? new Uint8Array(body) : undefined,
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+  const arr = method === 'HEAD' ? new ArrayBuffer(0) : await resp.arrayBuffer()
+  return { status: resp.status, body: Buffer.from(arr) }
+}
+
+const SKIP_NOVEL_ENTRIES = new Set(['.index', '.git', 'node_modules', 'exports'])
+
+async function collectNovelProjectFiles(
+  novelDir: string,
+): Promise<Record<string, { absPath: string; sha256: string; size: number; mtimeMs: number }>> {
+  const out: Record<string, { absPath: string; sha256: string; size: number; mtimeMs: number }> = {}
+  const walk = async (curDir: string) => {
+    let items
+    try {
+      items = await readdir(curDir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const ent of items) {
+      if (SKIP_NOVEL_ENTRIES.has(ent.name)) continue
+      if (ent.name.includes('.conflict-')) continue
+      const abs = join(curDir, ent.name)
+      if (ent.isDirectory()) {
+        await walk(abs)
+      } else if (ent.isFile()) {
+        const st = await stat(abs)
+        if (st.size > 10 * 1024 * 1024) continue
+        const buf = await readFile(abs)
+        const rel = relative(novelDir, abs).replace(/\\/g, '/')
+        out[rel] = {
+          absPath: abs,
+          sha256: sha256Hex(buf),
+          size: st.size,
+          mtimeMs: Math.round(st.mtimeMs),
+        }
+      }
+    }
+  }
+  await walk(novelDir)
+  return out
+}
+
+export class CloudSyncManager {
+  readonly dataDir: string
+  readonly configFile: string
+  private cfg: CloudSyncConfig = { ...DEFAULT_SYNC_CONFIG }
+  private lastSyncAt = 0
+
+  constructor(dataDir: string) {
+    this.dataDir = resolve(dataDir)
+    this.configFile = join(this.dataDir, 'cloud-sync.json')
+  }
+
+  private registerSecrets(): void {
+    if (this.cfg.secretKey) registerSecret(this.cfg.secretKey)
+  }
+
+  async load(): Promise<void> {
+    try {
+      const raw = JSON.parse(await readFile(this.configFile, 'utf8')) as Partial<CloudSyncConfig> & { lastSyncAt?: number }
+      this.cfg = {
+        ...DEFAULT_SYNC_CONFIG,
+        ...raw,
+        enabled: raw.enabled === true,
+        endpoint: typeof raw.endpoint === 'string' ? raw.endpoint.trim() : DEFAULT_SYNC_CONFIG.endpoint,
+        bucket: typeof raw.bucket === 'string' ? raw.bucket.trim() : DEFAULT_SYNC_CONFIG.bucket,
+        prefix: typeof raw.prefix === 'string' ? cleanPrefix(raw.prefix) : DEFAULT_SYNC_CONFIG.prefix,
+        region: typeof raw.region === 'string' && raw.region.trim() ? raw.region.trim() : 'us-east-1',
+        accessKey: typeof raw.accessKey === 'string' ? raw.accessKey.trim() : '',
+        secretKey: typeof raw.secretKey === 'string' ? raw.secretKey.trim() : '',
+        pathStyle: raw.pathStyle !== false,
+        autoSync: raw.autoSync !== false,
+      }
+      if (typeof raw.lastSyncAt === 'number' && raw.lastSyncAt > 0) this.lastSyncAt = raw.lastSyncAt
+      this.registerSecrets()
+    } catch {
+      this.cfg = { ...DEFAULT_SYNC_CONFIG }
+    }
+  }
+
+  private async save(): Promise<void> {
+    await mkdir(this.dataDir, { recursive: true })
+    await writeFile(
+      this.configFile,
+      `${JSON.stringify({ ...this.cfg, lastSyncAt: this.lastSyncAt || undefined }, null, 2)}\n`,
+      'utf8',
+    )
+    this.registerSecrets()
+  }
+
+  isConfigured(): boolean {
+    return Boolean(
+      this.cfg.endpoint.trim() &&
+        this.cfg.bucket.trim() &&
+        this.cfg.accessKey.trim() &&
+        this.cfg.secretKey.trim(),
+    )
+  }
+
+  isAutoSyncActive(): boolean {
+    return this.cfg.enabled && this.cfg.autoSync && this.isConfigured()
+  }
+
+  getConfigView(): CloudSyncConfigView {
+    return {
+      enabled: this.cfg.enabled,
+      configured: this.isConfigured(),
+      endpoint: this.cfg.endpoint,
+      bucket: this.cfg.bucket,
+      prefix: this.cfg.prefix,
+      region: this.cfg.region,
+      accessKey: this.cfg.accessKey,
+      secretKeyMasked: maskSecret(this.cfg.secretKey),
+      hasSecretKey: Boolean(this.cfg.secretKey),
+      pathStyle: this.cfg.pathStyle,
+      autoSync: this.cfg.autoSync,
+      ...(this.lastSyncAt ? { lastSyncAt: this.lastSyncAt } : {}),
+    }
+  }
+
+  async updateConfig(patch: Partial<CloudSyncConfig> & { clearSecretKey?: boolean }): Promise<CloudSyncConfigView> {
+    if (typeof patch.enabled === 'boolean') this.cfg.enabled = patch.enabled
+    if (typeof patch.endpoint === 'string') this.cfg.endpoint = patch.endpoint.trim().replace(/\/+$/, '')
+    if (typeof patch.bucket === 'string') this.cfg.bucket = patch.bucket.trim()
+    if (typeof patch.prefix === 'string') this.cfg.prefix = cleanPrefix(patch.prefix) || 'sync/default'
+    if (typeof patch.region === 'string') this.cfg.region = patch.region.trim() || 'us-east-1'
+    if (typeof patch.accessKey === 'string') this.cfg.accessKey = patch.accessKey.trim()
+    if (patch.clearSecretKey) {
+      this.cfg.secretKey = ''
+    } else if (typeof patch.secretKey === 'string' && patch.secretKey.trim()) {
+      this.cfg.secretKey = patch.secretKey.trim()
+    }
+    if (typeof patch.pathStyle === 'boolean') this.cfg.pathStyle = patch.pathStyle
+    if (typeof patch.autoSync === 'boolean') this.cfg.autoSync = patch.autoSync
+    await this.save()
+    return this.getConfigView()
+  }
+
+  private key(sub: string): string {
+    const p = cleanPrefix(this.cfg.prefix)
+    const s = sub.replace(/^\/+/, '')
+    return p ? `${p}/${s}` : s
+  }
+
+  private async getJson<T>(subKey: string): Promise<T | null> {
+    const r = await s3Fetch(this.cfg, 'GET', this.key(subKey))
+    if (r.status === 404) return null
+    if (r.status < 200 || r.status >= 300) {
+      throw new Error(`云端读取失败（HTTP ${r.status}）：${r.body.toString('utf8').slice(0, 160)}`)
+    }
+    return JSON.parse(r.body.toString('utf8')) as T
+  }
+
+  private async putJson(subKey: string, data: unknown): Promise<void> {
+    const buf = Buffer.from(`${JSON.stringify(data, null, 2)}\n`, 'utf8')
+    const r = await s3Fetch(this.cfg, 'PUT', this.key(subKey), buf, 'application/json; charset=utf-8')
+    if (r.status < 200 || r.status >= 300) {
+      throw new Error(`云端写入失败（HTTP ${r.status}）：${r.body.toString('utf8').slice(0, 160)}`)
+    }
+  }
+
+  private async headExists(subKey: string): Promise<boolean> {
+    const r = await s3Fetch(this.cfg, 'HEAD', this.key(subKey))
+    return r.status >= 200 && r.status < 300
+  }
+
+  /** 连通性测试：读写一个轻量探测对象 */
+  async testConnection(): Promise<{ ok: boolean; message: string }> {
+    try {
+      const probeKey = '.packleader-sync-probe.json'
+      await this.putJson(probeKey, { ok: true, at: Date.now() })
+      const got = await this.getJson<{ ok?: boolean }>(probeKey)
+      if (!got?.ok) return { ok: false, message: '写入成功但读取校验失败' }
+      return { ok: true, message: `连接成功（${this.cfg.endpoint}/${this.cfg.bucket}）` }
+    } catch (e) {
+      return { ok: false, message: (e as Error).message || '连接失败' }
+    }
+  }
+
+  /** 拉取云端书架与创作工程目录索引 */
+  async listCloudCatalog(): Promise<{
+    books: CloudBookIndexItem[]
+    novels: CloudNovelIndexItem[]
+    config: CloudSyncConfigView
+  }> {
+    if (!this.isConfigured()) {
+      return { books: [], novels: [], config: this.getConfigView() }
+    }
+    const [booksIdx, novelsIdx] = await Promise.all([
+      this.getJson<{ items?: CloudBookIndexItem[] }>('books/index.json').catch(() => null),
+      this.getJson<{ items?: CloudNovelIndexItem[] }>('novels/index.json').catch(() => null),
+    ])
+    const books = Array.isArray(booksIdx?.items) ? booksIdx!.items! : []
+    const novels = Array.isArray(novelsIdx?.items) ? novelsIdx!.items! : []
+    books.sort((a, b) => Math.max(b.lastReadAt || 0, b.updatedAt || 0) - Math.max(a.lastReadAt || 0, a.updatedAt || 0))
+    novels.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    return { books, novels, config: this.getConfigView() }
+  }
+
+  /** 上传一本本地导入的 TXT 书籍或独立文章到云端（正文按 contentHash 去重只传一次） */
+  async uploadBook(bookId: string): Promise<{ book: ImportedBookMeta; uploadedBundle: boolean }> {
+    const bundle = await exportBookBundle(this.dataDir, bookId)
+    const hash = bundle.contentHash
+    const bundleKey = `books/${hash}/bundle.json.gz`
+    const progressKey = `books/${hash}/progress.json`
+
+    let uploadedBundle = false
+    if (!(await this.headExists(bundleKey))) {
+      const gz = gzipSync(Buffer.from(JSON.stringify(bundle), 'utf8'), { level: 6 })
+      const putRes = await s3Fetch(this.cfg, 'PUT', this.key(bundleKey), gz, 'application/gzip', 60_000)
+      if (putRes.status < 200 || putRes.status >= 300) {
+        throw new Error(`上传书籍正文失败（HTTP ${putRes.status}）`)
+      }
+      uploadedBundle = true
+    }
+
+    const now = Date.now()
+    const progress: CloudBookProgress = {
+      title: bundle.meta.title,
+      lastChapter: bundle.meta.lastChapter,
+      lastPara: bundle.meta.lastPara,
+      lastReadAt: bundle.meta.lastReadAt,
+      bookmarks: bundle.meta.bookmarks ?? [],
+      updatedAt: now,
+    }
+    await this.putJson(progressKey, progress)
+
+    // 更新云端书架总索引
+    const existingIdx = (await this.getJson<{ items?: CloudBookIndexItem[] }>('books/index.json').catch(() => null))?.items ?? []
+    const item: CloudBookIndexItem = {
+      contentHash: hash,
+      bookId: bundle.meta.id,
+      title: bundle.meta.title,
+      kind: bundle.meta.kind === 'article' ? 'article' : 'txt',
+      chapterCount: bundle.meta.chapterCount,
+      totalChars: bundle.meta.totalChars,
+      lastChapter: bundle.meta.lastChapter,
+      lastPara: bundle.meta.lastPara,
+      lastReadAt: bundle.meta.lastReadAt,
+      bookmarkCount: bundle.meta.bookmarks?.length ?? 0,
+      updatedAt: now,
+    }
+    const nextIdx = [item, ...existingIdx.filter((x) => x.contentHash !== hash)]
+    await this.putJson('books/index.json', { updatedAt: now, items: nextIdx })
+
+    const updated = await updateBookMeta(this.dataDir, bookId, { contentHash: hash, cloudSyncedAt: now })
+    this.lastSyncAt = now
+    await this.save()
+    return { book: updated, uploadedBundle }
+  }
+
+  /** 仅同步一本书的阅读进度与书签（~1KB 轻量请求，支持双向比较时间戳） */
+  async syncBookProgress(bookId: string): Promise<{ book: ImportedBookMeta; direction: 'pushed' | 'pulled' | 'noop' }> {
+    const books = await listImportedBooks(this.dataDir)
+    const local = books.find((b) => b.id === bookId)
+    if (!local) throw new Error('未找到本地书籍')
+
+    // 若该书从未上传过正文，自动升级为完整 uploadBook
+    if (!local.contentHash) {
+      const r = await this.uploadBook(bookId)
+      return { book: r.book, direction: 'pushed' }
+    }
+    const hash = local.contentHash
+    const progressKey = `books/${hash}/progress.json`
+    const remote = await this.getJson<CloudBookProgress>(progressKey).catch(() => null)
+    const localAt = local.lastReadAt || local.importedAt || 0
+    const remoteAt = remote?.lastReadAt || remote?.updatedAt || 0
+
+    if (remote && remoteAt > localAt + 1000) {
+      // 云端进度更新：拉取覆盖本地进度与书签
+      const merged = await updateBookMeta(this.dataDir, bookId, {
+        title: remote.title || local.title,
+        lastChapter: remote.lastChapter,
+        lastPara: remote.lastPara,
+        lastReadAt: remote.lastReadAt,
+        bookmarks: remote.bookmarks,
+        cloudSyncedAt: Date.now(),
+      })
+      this.lastSyncAt = Date.now()
+      await this.save()
+      return { book: merged, direction: 'pulled' }
+    }
+
+    // 本地进度更新或首次推送：写回云端 progress.json 与 books/index.json
+    const now = Date.now()
+    const payload: CloudBookProgress = {
+      title: local.title,
+      lastChapter: local.lastChapter,
+      lastPara: local.lastPara,
+      lastReadAt: local.lastReadAt || now,
+      bookmarks: local.bookmarks ?? [],
+      updatedAt: now,
+    }
+    await this.putJson(progressKey, payload)
+    const existingIdx = (await this.getJson<{ items?: CloudBookIndexItem[] }>('books/index.json').catch(() => null))?.items ?? []
+    const idxHit = existingIdx.find((x) => x.contentHash === hash)
+    if (idxHit) {
+      const nextItem: CloudBookIndexItem = {
+        ...idxHit,
+        title: local.title,
+        lastChapter: payload.lastChapter,
+        lastPara: payload.lastPara,
+        lastReadAt: payload.lastReadAt,
+        bookmarkCount: payload.bookmarks?.length ?? 0,
+        updatedAt: now,
+      }
+      await this.putJson('books/index.json', {
+        updatedAt: now,
+        items: [nextItem, ...existingIdx.filter((x) => x.contentHash !== hash)],
+      })
+    }
+    const merged = await updateBookMeta(this.dataDir, bookId, { cloudSyncedAt: now })
+    this.lastSyncAt = now
+    await this.save()
+    return { book: merged, direction: 'pushed' }
+  }
+
+  /** 从云端下载指定书籍/文章到本地书架（含最新进度与书签） */
+  async downloadCloudBook(contentHash: string): Promise<ImportedBookMeta> {
+    const bundleRes = await s3Fetch(this.cfg, 'GET', this.key(`books/${contentHash}/bundle.json.gz`), Buffer.alloc(0), undefined, 60_000)
+    if (bundleRes.status < 200 || bundleRes.status >= 300) {
+      throw new Error(`下载云端书籍失败（HTTP ${bundleRes.status}）`)
+    }
+    const jsonText = gunzipSync(bundleRes.body).toString('utf8')
+    const bundle = JSON.parse(jsonText) as BookSyncBundle
+    const progress = await this.getJson<CloudBookProgress>(`books/${contentHash}/progress.json`).catch(() => null)
+    const meta = await restoreBookFromBundle(this.dataDir, bundle, progress ?? undefined)
+    this.lastSyncAt = Date.now()
+    await this.save()
+    return meta
+  }
+
+  /** 删除云端书架中的指定书籍/文章 */
+  async deleteCloudBook(contentHash: string): Promise<void> {
+    const existingIdx = (await this.getJson<{ items?: CloudBookIndexItem[] }>('books/index.json').catch(() => null))?.items ?? []
+    const nextIdx = existingIdx.filter((x) => x.contentHash !== contentHash)
+    await this.putJson('books/index.json', { updatedAt: Date.now(), items: nextIdx })
+    await s3Fetch(this.cfg, 'DELETE', this.key(`books/${contentHash}/bundle.json.gz`)).catch(() => {})
+    await s3Fetch(this.cfg, 'DELETE', this.key(`books/${contentHash}/progress.json`)).catch(() => {})
+  }
+
+  /** 增量上传本地创作小说工程（<rootDir>/<subDir>/）到云端 */
+  async uploadNovelProject(
+    rootDir: string,
+    subDir = 'novel',
+  ): Promise<{ slug: string; title: string; uploaded: number; skipped: number; totalFiles: number }> {
+    const novelDir = resolve(rootDir, subDir || 'novel')
+    const metaPath = join(novelDir, 'novel.json')
+    if (!existsSync(metaPath)) {
+      throw new Error(`当前目录未找到创作工程（${metaPath}）`)
+    }
+    const novelMeta = JSON.parse(await readFile(metaPath, 'utf8')) as {
+      title?: string
+      currentVolume?: string
+      currentChapter?: number
+    }
+    const title = (novelMeta.title || '未命名工程').trim()
+    const slug = slugifyNovelTitle(title)
+    const localFiles = await collectNovelProjectFiles(novelDir)
+    const remoteManifest = await this.getJson<CloudNovelManifest>(`novels/${slug}/manifest.json`).catch(() => null)
+
+    let uploaded = 0
+    let skipped = 0
+    let chapterCount = 0
+    let totalWords = 0
+    const nextFiles: CloudNovelManifest['files'] = {}
+
+    for (const [rel, info] of Object.entries(localFiles)) {
+      nextFiles[rel] = { sha256: info.sha256, size: info.size, mtimeMs: info.mtimeMs }
+      if (/^chapters\/.+\.md$/i.test(rel)) {
+        chapterCount++
+        try {
+          const txt = await readFile(info.absPath, 'utf8')
+          totalWords += txt.replace(/^---[\s\S]*?---\s*/, '').replace(/\s+/g, '').length
+        } catch {
+          /* ignore */
+        }
+      }
+      if (remoteManifest?.files?.[rel]?.sha256 === info.sha256) {
+        skipped++
+        continue
+      }
+      const buf = await readFile(info.absPath)
+      const ct = rel.endsWith('.json') ? 'application/json; charset=utf-8' : 'text/markdown; charset=utf-8'
+      const putRes = await s3Fetch(this.cfg, 'PUT', this.key(`novels/${slug}/files/${rel}`), buf, ct)
+      if (putRes.status < 200 || putRes.status >= 300) {
+        throw new Error(`上传 ${rel} 失败（HTTP ${putRes.status}）`)
+      }
+      uploaded++
+    }
+
+    const now = Date.now()
+    const manifest: CloudNovelManifest = {
+      version: 1,
+      slug,
+      title,
+      chapterCount,
+      totalWords,
+      currentVolume: novelMeta.currentVolume,
+      currentChapter: novelMeta.currentChapter,
+      updatedAt: now,
+      files: nextFiles,
+    }
+    await this.putJson(`novels/${slug}/manifest.json`, manifest)
+
+    const existingIdx = (await this.getJson<{ items?: CloudNovelIndexItem[] }>('novels/index.json').catch(() => null))?.items ?? []
+    const item: CloudNovelIndexItem = {
+      slug,
+      title,
+      chapterCount,
+      totalWords,
+      currentVolume: novelMeta.currentVolume,
+      currentChapter: novelMeta.currentChapter,
+      updatedAt: now,
+    }
+    await this.putJson('novels/index.json', {
+      updatedAt: now,
+      items: [item, ...existingIdx.filter((x) => x.slug !== slug)],
+    })
+
+    this.lastSyncAt = now
+    await this.save()
+    return { slug, title, uploaded, skipped, totalFiles: Object.keys(localFiles).length }
+  }
+
+  /** 从云端拉取创作小说工程到本地工作目录（本地有未同步改动时自动保留 .conflict 备份） */
+  async pullNovelProject(
+    slug: string,
+    rootDir: string,
+    subDir = 'novel',
+  ): Promise<{ slug: string; title: string; downloaded: number; skipped: number; conflicts: string[] }> {
+    const manifest = await this.getJson<CloudNovelManifest>(`novels/${slug}/manifest.json`)
+    if (!manifest || !manifest.files) {
+      throw new Error(`云端未找到创作工程清单：${slug}`)
+    }
+    const novelDir = resolve(rootDir, subDir || 'novel')
+    await mkdir(novelDir, { recursive: true })
+
+    let downloaded = 0
+    let skipped = 0
+    const conflicts: string[] = []
+
+    for (const [rel, remoteInfo] of Object.entries(manifest.files)) {
+      if (rel.includes('..') || rel.startsWith('/')) continue
+      const target = resolve(novelDir, rel)
+      if (!target.startsWith(novelDir)) continue
+
+      if (existsSync(target)) {
+        const localBuf = await readFile(target)
+        const localHash = sha256Hex(localBuf)
+        if (localHash === remoteInfo.sha256) {
+          skipped++
+          continue
+        }
+        // 本地文件与云端不同：若为章节或设定 Markdown，保留冲突备份防止丢稿
+        if (rel.endsWith('.md')) {
+          const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+          const backupPath = target.replace(/\.md$/i, `.conflict-${stamp}.md`)
+          await writeFile(backupPath, localBuf)
+          conflicts.push(rel)
+        }
+      }
+
+      const res = await s3Fetch(this.cfg, 'GET', this.key(`novels/${slug}/files/${rel}`))
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(`拉取 ${rel} 失败（HTTP ${res.status}）`)
+      }
+      await mkdir(dirname(target), { recursive: true })
+      await writeFile(target, res.body)
+      downloaded++
+    }
+
+    this.lastSyncAt = Date.now()
+    await this.save()
+    return { slug, title: manifest.title, downloaded, skipped, conflicts }
+  }
+
+  /** 一键全量同步：同步当前创作工程（如有）+ 全部本地书籍进度与未上传书籍 + 刷新云端目录 */
+  async syncAll(
+    rootDir: string,
+    subDir = 'novel',
+  ): Promise<{
+    novel?: { title: string; uploaded: number; skipped: number }
+    booksUploaded: number
+    progressSynced: number
+    cloudBooks: CloudBookIndexItem[]
+    cloudNovels: CloudNovelIndexItem[]
+    localBooks: ImportedBookMeta[]
+  }> {
+    let novelRes: { title: string; uploaded: number; skipped: number } | undefined
+    const novelMetaPath = join(resolve(rootDir, subDir || 'novel'), 'novel.json')
+    if (existsSync(novelMetaPath)) {
+      const r = await this.uploadNovelProject(rootDir, subDir)
+      novelRes = { title: r.title, uploaded: r.uploaded, skipped: r.skipped }
+    }
+
+    const localBooks = await listImportedBooks(this.dataDir)
+    let booksUploaded = 0
+    let progressSynced = 0
+    for (const b of localBooks) {
+      if (!b.cloudSyncedAt) {
+        await this.uploadBook(b.id)
+        booksUploaded++
+      } else {
+        await this.syncBookProgress(b.id)
+        progressSynced++
+      }
+    }
+
+    const catalog = await this.listCloudCatalog()
+    const refreshedLocal = await listImportedBooks(this.dataDir)
+    return {
+      novel: novelRes,
+      booksUploaded,
+      progressSynced,
+      cloudBooks: catalog.books,
+      cloudNovels: catalog.novels,
+      localBooks: refreshedLocal,
+    }
+  }
+}

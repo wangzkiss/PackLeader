@@ -6,6 +6,7 @@
  *   - chapters/c0001.txt    按章切分后的 UTF-8 正文（翻章秒开，原文件移动/删除不受影响）
  */
 
+import { createHash } from 'node:crypto'
 import { basename, extname, join } from 'node:path'
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 
@@ -28,6 +29,12 @@ export interface BookBookmark {
 export interface ImportedBookMeta {
   id: string
   title: string
+  /** 文档类型：txt = 导入长篇/电子书，article = 独立上传的本地 Markdown/文章 */
+  kind?: 'txt' | 'article'
+  /** 内容指纹（SHA-256 前 16 位），用于跨端云同步去重与绑定 */
+  contentHash?: string
+  /** 最近一次同步到云端的时间戳 */
+  cloudSyncedAt?: number
   sourcePath: string
   encoding: string
   importedAt: number
@@ -162,8 +169,14 @@ export async function importTxtBook(dataDir: string, filePath: string): Promise<
 
   const buf = await readFile(cleanPath)
   const { text, encoding } = decodeTxtBuffer(buf)
-  const rawName = basename(cleanPath, extname(cleanPath)).trim() || '未命名小说'
-  const chaptersRaw = splitTxtIntoChapters(text, rawName)
+  const ext = extname(cleanPath).toLowerCase()
+  const isArticle = ext === '.md' || ext === '.markdown'
+  const rawName = basename(cleanPath, ext).trim() || (isArticle ? '未命名文章' : '未命名小说')
+  const contentHash = createHash('sha256').update(buf).digest('hex').slice(0, 16)
+  const chaptersRaw =
+    isArticle && text.length <= 16_000
+      ? [{ title: rawName, content: text.trimStart().startsWith('#') ? text : `# ${rawName}\n\n${text}\n` }]
+      : splitTxtIntoChapters(text, rawName)
 
   const id = `b-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
   const dir = join(booksRoot(dataDir), id)
@@ -185,6 +198,8 @@ export async function importTxtBook(dataDir: string, filePath: string): Promise<
   const meta: ImportedBookMeta = {
     id,
     title: rawName,
+    kind: isArticle ? 'article' : 'txt',
+    contentHash,
     sourcePath: cleanPath,
     encoding,
     importedAt: Date.now(),
@@ -246,13 +261,24 @@ export async function renameImportedBook(dataDir: string, bookId: string, title:
   return meta
 }
 
-/** 更新阅读进度 / 书签 */
+/** 更新阅读进度 / 书签 / 云同步状态 */
 export async function updateBookMeta(
   dataDir: string,
   bookId: string,
-  patch: { lastChapter?: number; lastPara?: number; lastReadAt?: number; bookmarks?: BookBookmark[] },
+  patch: {
+    title?: string
+    lastChapter?: number
+    lastPara?: number
+    lastReadAt?: number
+    bookmarks?: BookBookmark[]
+    contentHash?: string
+    cloudSyncedAt?: number
+  },
 ): Promise<ImportedBookMeta> {
   const meta = await readBookMeta(dataDir, bookId)
+  if (typeof patch.title === 'string' && patch.title.trim()) {
+    meta.title = patch.title.trim().slice(0, 80)
+  }
   if (typeof patch.lastChapter === 'number' && Number.isInteger(patch.lastChapter) && patch.lastChapter >= 1) {
     meta.lastChapter = Math.min(meta.chapterCount || patch.lastChapter, patch.lastChapter)
   }
@@ -265,7 +291,87 @@ export async function updateBookMeta(
   if (Array.isArray(patch.bookmarks)) {
     meta.bookmarks = patch.bookmarks.slice(0, 200)
   }
+  if (typeof patch.contentHash === 'string' && patch.contentHash.trim()) {
+    meta.contentHash = patch.contentHash.trim()
+  }
+  if (typeof patch.cloudSyncedAt === 'number' && patch.cloudSyncedAt > 0) {
+    meta.cloudSyncedAt = patch.cloudSyncedAt
+  }
   await writeBookMeta(dataDir, bookId, meta)
+  return meta
+}
+
+export interface BookSyncBundle {
+  version: 1
+  contentHash: string
+  meta: ImportedBookMeta
+  chapters: Array<{ num: number; id: string; title: string; content: string }>
+}
+
+/** 确保书籍具有稳定内容哈希（兼容旧版导入的书籍），并导出完整可压缩同步包 */
+export async function exportBookBundle(dataDir: string, bookId: string): Promise<BookSyncBundle> {
+  const meta = await readBookMeta(dataDir, bookId)
+  const chapters: Array<{ num: number; id: string; title: string; content: string }> = []
+  const hash = createHash('sha256')
+  for (const ch of meta.chapters) {
+    const content = await readImportedChapter(dataDir, bookId, ch.num).catch(() => '')
+    chapters.push({ num: ch.num, id: ch.id, title: ch.title, content })
+    hash.update(ch.title)
+    hash.update('\0')
+    hash.update(content)
+  }
+  const contentHash = meta.contentHash || hash.digest('hex').slice(0, 16)
+  if (!meta.contentHash) {
+    meta.contentHash = contentHash
+    await writeBookMeta(dataDir, bookId, meta)
+  }
+  return { version: 1, contentHash, meta, chapters }
+}
+
+/** 将云端下载的同步包解包写入本地书架（若已存在相同 contentHash 则就地更新进度） */
+export async function restoreBookFromBundle(
+  dataDir: string,
+  bundle: BookSyncBundle,
+  progressOverride?: { title?: string; lastChapter?: number; lastPara?: number; lastReadAt?: number; bookmarks?: BookBookmark[] },
+): Promise<ImportedBookMeta> {
+  const existing = (await listImportedBooks(dataDir)).find(
+    (b) => b.contentHash && b.contentHash === bundle.contentHash,
+  )
+  const id = existing?.id || `b-${bundle.contentHash}`
+  const dir = join(booksRoot(dataDir), id)
+  const chDir = join(dir, 'chapters')
+  await mkdir(chDir, { recursive: true })
+
+  const chaptersMeta: ImportedChapterMeta[] = []
+  let totalChars = 0
+  for (let i = 0; i < bundle.chapters.length; i++) {
+    const ch = bundle.chapters[i]!
+    const num = ch.num || i + 1
+    const chId = `c${pad4(num)}`
+    const chars = countBodyChars(ch.content)
+    totalChars += chars
+    chaptersMeta.push({ num, id: chId, title: ch.title, chars })
+    await writeFile(join(chDir, `${chId}.txt`), ch.content, 'utf8')
+  }
+
+  const meta: ImportedBookMeta = {
+    id,
+    title: (progressOverride?.title || bundle.meta.title || '云端书籍').slice(0, 80),
+    kind: bundle.meta.kind === 'article' ? 'article' : 'txt',
+    contentHash: bundle.contentHash,
+    cloudSyncedAt: Date.now(),
+    sourcePath: existing?.sourcePath || bundle.meta.sourcePath || 'cloud',
+    encoding: bundle.meta.encoding || 'utf-8',
+    importedAt: existing?.importedAt || bundle.meta.importedAt || Date.now(),
+    totalChars,
+    chapterCount: chaptersMeta.length,
+    chapters: chaptersMeta,
+    lastChapter: progressOverride?.lastChapter ?? existing?.lastChapter ?? bundle.meta.lastChapter,
+    lastPara: progressOverride?.lastPara ?? existing?.lastPara ?? bundle.meta.lastPara,
+    lastReadAt: progressOverride?.lastReadAt ?? existing?.lastReadAt ?? bundle.meta.lastReadAt,
+    bookmarks: progressOverride?.bookmarks ?? existing?.bookmarks ?? bundle.meta.bookmarks,
+  }
+  await writeFile(join(dir, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`, 'utf8')
   return meta
 }
 

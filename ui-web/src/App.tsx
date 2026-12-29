@@ -44,7 +44,6 @@ import { SettingsPanel } from './components/SettingsPanel'
 import { SkillsPanel } from './components/SkillsPanel'
 import { UsagePanel } from './components/UsagePanel'
 import { NovelPanel } from './components/NovelPanel'
-import { TxtReaderPanel } from './components/TxtReaderPanel'
 import { MemoryPanel } from './components/MemoryPanel'
 import type { SettingsSave } from './components/SettingsPanel'
 import { SessionDialog } from './components/SessionDialog'
@@ -124,7 +123,6 @@ export default function App() {
   const [usageOpen, setUsageOpen] = useState(false)
   const [novelOpen, setNovelOpen] = useState(false)
   const [novelMinimized, setNovelMinimized] = useState(false)
-  const [txtReaderOpen, setTxtReaderOpen] = useState(false)
   const [memoryOpen, setMemoryOpen] = useState(false)
   const [novelEnabled, setNovelEnabled] = useState(false)
   const [novelReport, setNovelReport] = useState<NovelStatusReport | null>(null)
@@ -678,14 +676,13 @@ export default function App() {
       if (updateOpen) { setUpdateOpen(false); return }
       if (skillsOpen) { setSkillsOpen(false); return }
       if (usageOpen) { setUsageOpen(false); return }
-      if (txtReaderOpen) { setTxtReaderOpen(false); return }
       if (memoryOpen) { setMemoryOpen(false); return }
       if (state.dialog) { dispatch({ type: 'close-dialog' }); return }
       if (state.running) void sendCmd({ cmd: 'abort', session: state.sessionId })
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [preview, menu, folderOpen, settingsOpen, proxyOpen, generalOpen, updateOpen, skillsOpen, usageOpen, txtReaderOpen, memoryOpen, state.dialog, state.running, state.sessionId])
+  }, [preview, menu, folderOpen, settingsOpen, proxyOpen, generalOpen, updateOpen, skillsOpen, usageOpen, memoryOpen, state.dialog, state.running, state.sessionId])
 
   const { displayTurns, liveContinuedFrom } = useMemo(() => {
     const merged = mergeContinuedTurns(state.turns)
@@ -1306,10 +1303,7 @@ export default function App() {
           if (next) void sendCmd({ cmd: 'schedule-list' })
           return next
         })
-      } else if (matchesShortcut(e, sc['open-txt-reader'])) {
-        e.preventDefault()
-        setTxtReaderOpen((v) => !v)
-      } else if (matchesShortcut(e, sc['open-novel'])) {
+      } else if (matchesShortcut(e, sc['open-novel']) || matchesShortcut(e, sc['open-txt-reader'])) {
         e.preventDefault()
         if (novelOpen && !novelMinimized) {
           setNovelOpen(false)
@@ -1399,11 +1393,6 @@ export default function App() {
           setNovelLoading(true)
           void sendCmd({ cmd: 'novel-status', requestId: ++reqRef.current })
         }}
-        onTxtReader={
-          state.skills.some((sk) => sk.id === 'txt-reader' && sk.enabled)
-            ? () => setTxtReaderOpen(true)
-            : undefined
-        }
         onProxy={
           state.skills.some((sk) => sk.id === 'clash-proxy' && sk.enabled)
             ? () => {
@@ -1641,7 +1630,6 @@ export default function App() {
                 skillsOpen ||
                 folderOpen ||
                 (novelOpen && !novelMinimized) ||
-                txtReaderOpen ||
                 memoryOpen ||
                 Boolean(state.dialog) ||
                 Boolean(preview)
@@ -1973,13 +1961,6 @@ export default function App() {
             setNovelMinimized(false)
             setNovelOpen(false)
           }}
-        />
-      )}
-      {state.skills.some((sk) => sk.id === 'txt-reader' && sk.enabled) && (
-        <TxtReaderPanel
-          open={txtReaderOpen}
-          onOpen={() => setTxtReaderOpen(true)}
-          onClose={() => setTxtReaderOpen(false)}
         />
       )}
       {memoryOpen && <MemoryPanel onClose={() => setMemoryOpen(false)} />}

@@ -1,23 +1,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { NovelChapterBrief, NovelStatusReport } from '../types'
 import { hasWebView, onHostLine, onShellMessage, pickTxtBook, sendCmd, syncMiniPlayer } from '../bridge'
+import {
+  CloudSyncConfigModal,
+  UnifiedShelfView,
+  type CloudBookIndexItem,
+  type CloudNovelIndexItem,
+  type CloudSyncConfigView,
+  type LocalBookItem,
+} from './CloudSyncDrawer'
 
-interface ImportedChapterMeta {
-  num: number
-  id: string
+type SleepMode = 'off' | 'chapter' | '15' | '30' | '60'
+type SideMode = 'toc' | 'bookmarks' | 'search'
+
+interface BookSearchHit {
+  chapter: number
   title: string
-  chars: number
+  snippet: string
 }
 
-interface ImportedBookMeta {
-  id: string
-  title: string
-  sourcePath: string
-  encoding: string
-  importedAt: number
-  totalChars: number
-  chapterCount: number
-  chapters: ImportedChapterMeta[]
+const DEFAULT_SYNC_CONFIG: CloudSyncConfigView = {
+  enabled: false,
+  configured: false,
+  endpoint: 'http://47.119.57.113:9000',
+  bucket: 'packleader',
+  prefix: 'sync/default',
+  region: 'us-east-1',
+  accessKey: '',
+  secretKeyMasked: '',
+  hasSecretKey: false,
+  pathStyle: true,
+  autoSync: true,
 }
 
 let bookReqSeq = 1
@@ -261,6 +274,21 @@ export function NovelPanel({
   const [ttsOpen, setTtsOpen] = useState(false)
   const [ttsState, setTtsState] = useState<'idle' | 'playing' | 'paused' | 'loading'>('idle')
   const [ttsParaIdx, setTtsParaIdx] = useState<number>(-1)
+  const [ttsSource, setTtsSource] = useState<{
+    bookId: string | null
+    bookTitle: string
+    chapterNum: number
+    chapterTitle: string
+    paragraphs: ParsedChapter['paragraphs']
+  } | null>(null)
+  const ttsSourceRef = useRef<{
+    bookId: string | null
+    bookTitle: string
+    chapterNum: number
+    chapterTitle: string
+    paragraphs: ParsedChapter['paragraphs']
+  } | null>(null)
+  const viewingKeyRef = useRef<string>('')
   const [ttsNotice, setTtsNotice] = useState('')
   const [voices, setVoices] = useState<ReaderVoice[]>(() => listReaderVoices())
   const [voiceId, setVoiceId] = useState<string>(loadTtsVoiceId)
@@ -347,6 +375,11 @@ export function NovelPanel({
   }, [minimized, ttsState, ttsParaIdx])
 
   const restoreToImmersive = useCallback(() => {
+    const src = ttsSourceRef.current
+    if (src) {
+      setShelfViewOpen(false)
+      setActiveBookId(src.bookId)
+    }
     setTab('chapters')
     setShowRaw(false)
     setImmersive(true)
@@ -361,15 +394,75 @@ export function NovelPanel({
     })
   }, [onRestore, ttsParaIdx])
 
-  const [books, setBooks] = useState<ImportedBookMeta[]>([])
+  const [books, setBooks] = useState<LocalBookItem[]>([])
   const [activeBookId, setActiveBookId] = useState<string | null>(null)
+  const [shelfViewOpen, setShelfViewOpen] = useState<boolean>(false)
   const [bookPreview, setBookPreview] = useState<{ bookId: string; chapter: number; content: string; loading: boolean } | null>(null)
   const [bookNotice, setBookNotice] = useState<string>('')
   const [importingBook, setImportingBook] = useState<boolean>(false)
 
+  // ---------- 目录筛选 / 书签 / 全书搜索 / 定时停止 ----------
+  const [sideMode, setSideMode] = useState<SideMode>('toc')
+  const [tocFilter, setTocFilter] = useState('')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchHits, setSearchHits] = useState<BookSearchHit[]>([])
+  const [searchingBook, setSearchingBook] = useState(false)
+  const [sleepMode, setSleepMode] = useState<SleepMode>('off')
+  const [sleepEndAt, setSleepEndAt] = useState<number | null>(null)
+  const [sleepLeftSec, setSleepLeftSec] = useState<number>(0)
+  const sleepModeRef = useRef<SleepMode>('off')
+  sleepModeRef.current = sleepMode
+
+  // ---------- S3 / MinIO 云同步状态 ----------
+  const [syncConfig, setSyncConfig] = useState<CloudSyncConfigView>(DEFAULT_SYNC_CONFIG)
+  const [cloudBooks, setCloudBooks] = useState<CloudBookIndexItem[]>([])
+  const [cloudNovels, setCloudNovels] = useState<CloudNovelIndexItem[]>([])
+  const [syncModalOpen, setSyncModalOpen] = useState(false)
+  const [syncBusyId, setSyncBusyId] = useState('')
+  const [syncTesting, setSyncTesting] = useState(false)
+  const [syncTestResult, setSyncTestResult] = useState<{ ok: boolean; message: string } | null>(null)
+  const [syncSaving, setSyncSaving] = useState(false)
+
   const activeBook = useMemo(
     () => (activeBookId ? books.find((b) => b.id === activeBookId) ?? null : null),
     [books, activeBookId],
+  )
+
+  const refreshCloudCatalog = useCallback(() => {
+    void sendCmd({ cmd: 'sync-catalog', requestId: `sc-${Date.now()}` })
+  }, [])
+
+  const saveBookProgress = useCallback(
+    (
+      bookId: string,
+      patch: {
+        lastChapter?: number
+        lastPara?: number
+        bookmarks?: LocalBookItem['bookmarks']
+      },
+    ) => {
+      setBooks((prev) =>
+        prev.map((b) =>
+          b.id === bookId
+            ? {
+                ...b,
+                ...(patch.lastChapter !== undefined ? { lastChapter: patch.lastChapter } : {}),
+                ...(patch.lastPara !== undefined ? { lastPara: patch.lastPara } : {}),
+                ...(patch.bookmarks !== undefined ? { bookmarks: patch.bookmarks } : {}),
+                lastReadAt: Date.now(),
+              }
+            : b,
+        ),
+      )
+      void sendCmd({
+        cmd: 'book-progress',
+        bookId,
+        ...(patch.lastChapter !== undefined ? { lastChapter: patch.lastChapter } : {}),
+        ...(patch.lastPara !== undefined ? { lastPara: patch.lastPara } : {}),
+        ...(patch.bookmarks !== undefined ? { bookmarks: patch.bookmarks } : {}),
+      })
+    },
+    [],
   )
 
   const chapters: NovelChapterBrief[] = useMemo(() => {
@@ -389,6 +482,12 @@ export function NovelPanel({
     return report?.chapters ?? []
   }, [activeBook, report?.chapters])
 
+  const filteredChapters = useMemo(() => {
+    const q = tocFilter.trim().toLowerCase()
+    if (!q) return chapters
+    return chapters.filter((c) => c.title.toLowerCase().includes(q) || c.id.toLowerCase().includes(q) || String(c.num).includes(q))
+  }, [chapters, tocFilter])
+
   const effectivePreview = useMemo(() => {
     if (activeBook) {
       if (!bookPreview || bookPreview.bookId !== activeBook.id) return null
@@ -397,88 +496,260 @@ export function NovelPanel({
     return chapterPreview
   }, [activeBook, bookPreview, chapterPreview])
 
-  const loadBookChapter = useCallback((bookId: string, num: number) => {
-    setBookPreview({ bookId, chapter: num, content: '', loading: true })
-    try {
-      localStorage.setItem(`pl.novel.bookLastCh.${bookId}`, String(num))
-    } catch {
-      /* ignore */
-    }
-    void callBookHost<{ bookId: string; chapter: number; content: string; error?: string }>(
-      { cmd: 'book-chapter', bookId, chapter: num },
-      'book-chapter',
-    )
-      .then((res) => {
-        setBookPreview((cur) =>
-          cur && cur.bookId === bookId && cur.chapter === num
-            ? { bookId, chapter: num, content: res.error ? `读取失败：${res.error}` : res.content, loading: false }
-            : cur,
-        )
-      })
-      .catch((e) => {
-        setBookPreview((cur) =>
-          cur && cur.bookId === bookId && cur.chapter === num
-            ? { bookId, chapter: num, content: `读取失败：${(e as Error).message}`, loading: false }
-            : cur,
-        )
-      })
-  }, [])
+  const loadBookChapter = useCallback(
+    (bookId: string, num: number) => {
+      setBookPreview({ bookId, chapter: num, content: '', loading: true })
+      try {
+        localStorage.setItem(`pl.novel.bookLastCh.${bookId}`, String(num))
+      } catch {
+        /* ignore */
+      }
+      saveBookProgress(bookId, { lastChapter: num })
+      void callBookHost<{ bookId: string; chapter: number; content: string; error?: string }>(
+        { cmd: 'book-chapter', bookId, chapter: num },
+        'book-chapter',
+      )
+        .then((res) => {
+          setBookPreview((cur) =>
+            cur && cur.bookId === bookId && cur.chapter === num
+              ? { bookId, chapter: num, content: res.error ? `读取失败：${res.error}` : res.content, loading: false }
+              : cur,
+          )
+        })
+        .catch((e) => {
+          setBookPreview((cur) =>
+            cur && cur.bookId === bookId && cur.chapter === num
+              ? { bookId, chapter: num, content: `读取失败：${(e as Error).message}`, loading: false }
+              : cur,
+          )
+        })
+    },
+    [saveBookProgress],
+  )
 
-  // 启动时加载本地已导入的 TXT 书架
+  // 启动时加载本地书架 + 云端配置与目录
   useEffect(() => {
     let alive = true
-    void callBookHost<{ books?: ImportedBookMeta[] }>({ cmd: 'book-list' }, 'book-list')
+    void callBookHost<{ books?: LocalBookItem[] }>({ cmd: 'book-list' }, 'book-list')
       .then((res) => {
         if (!alive) return
         const list = Array.isArray(res.books) ? res.books : []
         setBooks(list)
-        if (!report?.exists && list.length > 0) {
-          setActiveBookId((cur) => cur ?? list[0]!.id)
-        }
       })
       .catch(() => {})
+    void sendCmd({ cmd: 'sync-config-get', requestId: `scg-${Date.now()}` })
     return () => {
       alive = false
     }
-  }, [report?.exists])
+  }, [])
 
-  // 监听桌面壳选中的 TXT 文件路径并导入
+  // 仅在 novel-status 加载完成且确认当前无本地创作工程时，才自动回退到第一本导入书籍或全部书架
+  useEffect(() => {
+    if (loading || !report) return
+    if (!report.exists && !activeBookId) {
+      if (books.length > 0) setActiveBookId(books[0]!.id)
+      else setShelfViewOpen(true)
+    }
+  }, [loading, report, activeBookId, books])
+
+  // 监听后端 sync-* 事件
+  useEffect(() => {
+    return onHostLine((line) => {
+      let ev: Record<string, unknown>
+      try {
+        ev = JSON.parse(line) as Record<string, unknown>
+      } catch {
+        return
+      }
+      const type = String(ev.type ?? '')
+      if (!type.startsWith('sync-')) return
+
+      if (type === 'sync-config') {
+        setSyncSaving(false)
+        const cfg = ev.config as CloudSyncConfigView | undefined
+        if (cfg) {
+          setSyncConfig(cfg)
+          if (cfg.configured && cfg.enabled) {
+            void sendCmd({ cmd: 'sync-catalog', requestId: `sc-${Date.now()}` })
+          }
+        }
+        if (ev.error) setBookNotice(`保存云同步配置失败：${String(ev.error)}`)
+        else if (ev.ok && syncSaving) setBookNotice('云同步配置已保存')
+        return
+      }
+
+      if (type === 'sync-test') {
+        setSyncTesting(false)
+        setSyncTestResult({
+          ok: Boolean(ev.ok),
+          message: String(ev.message || ev.error || (ev.ok ? '连接成功' : '连接失败')),
+        })
+        return
+      }
+
+      if (type === 'sync-catalog') {
+        if (ev.ok) {
+          if (Array.isArray(ev.books)) setCloudBooks(ev.books as CloudBookIndexItem[])
+          if (Array.isArray(ev.novels)) setCloudNovels(ev.novels as CloudNovelIndexItem[])
+        }
+        return
+      }
+
+      if (type === 'sync-book-upload') {
+        setSyncBusyId('')
+        if (Array.isArray(ev.books)) setBooks(ev.books as LocalBookItem[])
+        if (ev.ok) {
+          setBookNotice(ev.uploadedBundle === false ? '已同步最新阅读进度与书签到云端' : '已上传书籍正文与阅读进度到云端')
+          refreshCloudCatalog()
+        } else {
+          setBookNotice(`上传失败：${String(ev.error || '未知错误')}`)
+        }
+        return
+      }
+
+      if (type === 'sync-book-download') {
+        setSyncBusyId('')
+        if (Array.isArray(ev.books)) setBooks(ev.books as LocalBookItem[])
+        const book = ev.book as LocalBookItem | undefined
+        if (ev.ok && book) {
+          setActiveBookId(book.id)
+          setShelfViewOpen(false)
+          setTab('chapters')
+          setSelectedChapter(null)
+          setBookNotice(`已从云端下载《${book.title}》（${book.chapterCount} 章）`)
+          refreshCloudCatalog()
+        } else {
+          setBookNotice(`下载失败：${String(ev.error || '未知错误')}`)
+        }
+        return
+      }
+
+      if (type === 'sync-book-delete') {
+        setSyncBusyId('')
+        if (ev.ok) {
+          setBookNotice('已从云端删除该文档')
+          refreshCloudCatalog()
+        } else {
+          setBookNotice(`删除云端文档失败：${String(ev.error || '未知错误')}`)
+        }
+        return
+      }
+
+      if (type === 'sync-novel-upload') {
+        setSyncBusyId('')
+        if (ev.ok) {
+          const uploaded = Number(ev.uploaded ?? 0)
+          const skipped = Number(ev.skipped ?? 0)
+          setBookNotice(`创作工程已上传云端（新增/更新 ${uploaded} 个文件，跳过未改动 ${skipped} 个）`)
+          refreshCloudCatalog()
+        } else {
+          setBookNotice(`工程上传失败：${String(ev.error || '未知错误')}`)
+        }
+        return
+      }
+
+      if (type === 'sync-novel-pull') {
+        setSyncBusyId('')
+        if (ev.ok) {
+          const updated = Number(ev.downloaded ?? 0)
+          const conflicts = Array.isArray(ev.conflicts) ? ev.conflicts.length : 0
+          setBookNotice(
+            `已拉取云端工程（更新 ${updated} 个文件${conflicts > 0 ? `，${conflicts} 个冲突文件已保留 .conflict 备份` : ''}）`,
+          )
+          setShelfViewOpen(false)
+          setActiveBookId(null)
+          onRefresh()
+        } else {
+          setBookNotice(`拉取云端工程失败：${String(ev.error || '未知错误')}`)
+        }
+        return
+      }
+
+      if (type === 'sync-all') {
+        setSyncBusyId('')
+        if (Array.isArray(ev.localBooks)) setBooks(ev.localBooks as LocalBookItem[])
+        if (Array.isArray(ev.cloudBooks)) setCloudBooks(ev.cloudBooks as CloudBookIndexItem[])
+        if (Array.isArray(ev.cloudNovels)) setCloudNovels(ev.cloudNovels as CloudNovelIndexItem[])
+        if (ev.ok) {
+          const parts: string[] = []
+          if (ev.novel) parts.push('创作工程已同步')
+          const up = Number(ev.booksUploaded ?? 0)
+          const prog = Number(ev.progressSynced ?? 0)
+          if (up > 0) parts.push(`上传 ${up} 本书`)
+          if (prog > 0) parts.push(`进度同步 ${prog} 本`)
+          setBookNotice(parts.length > 0 ? `云端同步完成：${parts.join(' · ')}` : '云端已是最新状态')
+        } else {
+          setBookNotice(`全量同步失败：${String(ev.error || '未知错误')}`)
+        }
+      }
+    })
+  }, [onRefresh, refreshCloudCatalog, syncSaving])
+
+  // 监听桌面壳选中的 TXT / MD 文件路径并批量导入
   useEffect(() => {
     return onShellMessage((m) => {
-      if (m.t !== 'txt-picked' || typeof m.path !== 'string' || !m.path.trim()) return
-      const filePath = m.path.trim()
+      if (m.t !== 'txt-picked') return
+      const pickedPaths: string[] = Array.isArray(m.paths)
+        ? m.paths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+        : typeof m.path === 'string' && m.path.trim()
+          ? [m.path.trim()]
+          : []
+      if (!pickedPaths.length) return
       setImportingBook(true)
-      setBookNotice('正在解析并分章导入 TXT 小说…')
-      void callBookHost<{ ok?: boolean; book?: ImportedBookMeta; books?: ImportedBookMeta[]; error?: string }>(
-        { cmd: 'book-import', path: filePath },
-        'book-import',
-        60_000,
-      )
+      setBookNotice(`正在解析并导入 ${pickedPaths.length} 个本地文档…`)
+      void callBookHost<{
+        ok?: boolean
+        book?: LocalBookItem
+        imported?: LocalBookItem[]
+        books?: LocalBookItem[]
+        errors?: string[]
+        error?: string
+      }>({ cmd: 'book-import', paths: pickedPaths, path: pickedPaths[0] }, 'book-import', 90_000)
         .then((res) => {
           setImportingBook(false)
-          if (!res.ok || !res.book) {
-            setBookNotice(`导入失败：${res.error || '未知错误'}`)
+          if (!res.ok) {
+            setBookNotice(`导入失败：${res.error || res.errors?.join('；') || '未知错误'}`)
             return
           }
           if (Array.isArray(res.books)) setBooks(res.books)
-          else setBooks((prev) => [res.book!, ...prev.filter((x) => x.id !== res.book!.id)])
-          setActiveBookId(res.book.id)
-          setTab('chapters')
-          setSelectedChapter(null)
-          setBookNotice(
-            `已导入《${res.book.title}》（共 ${res.book.chapterCount} 章 · ${fmtWan(res.book.totalChars)} · ${res.book.encoding.toUpperCase()}）`,
-          )
+          const first = res.book ?? res.imported?.[0]
+          if (first) {
+            setActiveBookId(first.id)
+            setShelfViewOpen(false)
+            setTab('chapters')
+            setSelectedChapter(null)
+            const count = res.imported?.length ?? 1
+            setBookNotice(
+              count > 1
+                ? `已批量导入 ${count} 个文档，当前打开《${first.title}》`
+                : `已导入《${first.title}》（共 ${first.chapterCount} 章 · ${fmtWan(first.totalChars)} · ${first.encoding.toUpperCase()}）`,
+            )
+            if (syncConfig.configured && syncConfig.enabled && syncConfig.autoSync) {
+              window.setTimeout(refreshCloudCatalog, 1500)
+            }
+          }
         })
         .catch((e) => {
           setImportingBook(false)
           setBookNotice(`导入失败：${(e as Error).message}`)
         })
     })
+  }, [refreshCloudCatalog, syncConfig.autoSync, syncConfig.configured, syncConfig.enabled])
+
+  const handleRenameBook = useCallback((bookId: string, nextTitle: string) => {
+    void callBookHost<{ ok?: boolean; books?: LocalBookItem[] }>(
+      { cmd: 'book-rename', bookId, title: nextTitle },
+      'book-rename',
+    )
+      .then((res) => {
+        if (Array.isArray(res.books)) setBooks(res.books)
+      })
+      .catch(() => {})
   }, [])
 
   const handleDeleteBook = useCallback(
     (bookId: string) => {
-      void callBookHost<{ ok?: boolean; books?: ImportedBookMeta[] }>({ cmd: 'book-delete', bookId }, 'book-delete')
+      void callBookHost<{ ok?: boolean; books?: LocalBookItem[] }>({ cmd: 'book-delete', bookId }, 'book-delete')
         .then((res) => {
           const next = Array.isArray(res.books) ? res.books : books.filter((b) => b.id !== bookId)
           setBooks(next)
@@ -492,6 +763,126 @@ export function NovelPanel({
     },
     [activeBookId, books, report?.exists],
   )
+
+  const handleSaveSyncConfig = useCallback(
+    (patch: {
+      enabled: boolean
+      endpoint: string
+      bucket: string
+      prefix: string
+      region: string
+      accessKey: string
+      secretKey?: string
+      pathStyle: boolean
+      autoSync: boolean
+    }) => {
+      setSyncSaving(true)
+      setSyncTestResult(null)
+      void sendCmd({ cmd: 'sync-config-save', ...patch, requestId: `scs-${Date.now()}` })
+    },
+    [],
+  )
+
+  const handleTestSync = useCallback(() => {
+    setSyncTesting(true)
+    setSyncTestResult(null)
+    void sendCmd({ cmd: 'sync-test', requestId: `st-${Date.now()}` })
+  }, [])
+
+  const handleSyncAll = useCallback(() => {
+    if (!syncConfig.configured) {
+      setSyncModalOpen(true)
+      return
+    }
+    setSyncBusyId('all')
+    void sendCmd({ cmd: 'sync-all', requestId: `sa-${Date.now()}` })
+  }, [syncConfig.configured])
+
+  const handleUploadNovel = useCallback(() => {
+    if (!syncConfig.configured) {
+      setSyncModalOpen(true)
+      return
+    }
+    setSyncBusyId('novel-upload')
+    void sendCmd({ cmd: 'sync-novel-upload', requestId: `snu-${Date.now()}` })
+  }, [syncConfig.configured])
+
+  const handlePullNovel = useCallback(
+    (slug: string) => {
+      if (!syncConfig.configured) {
+        setSyncModalOpen(true)
+        return
+      }
+      setSyncBusyId(`novel-pull:${slug}`)
+      void sendCmd({ cmd: 'sync-novel-pull', slug, requestId: `snp-${Date.now()}` })
+    },
+    [syncConfig.configured],
+  )
+
+  const handleUploadBook = useCallback(
+    (bookId: string) => {
+      if (!syncConfig.configured) {
+        setSyncModalOpen(true)
+        return
+      }
+      setSyncBusyId(`book-up:${bookId}`)
+      void sendCmd({ cmd: 'sync-book-upload', bookId, requestId: `sbu-${Date.now()}` })
+    },
+    [syncConfig.configured],
+  )
+
+  const handleDownloadBook = useCallback(
+    (contentHash: string) => {
+      if (!syncConfig.configured) {
+        setSyncModalOpen(true)
+        return
+      }
+      setSyncBusyId(`book-dl:${contentHash}`)
+      void sendCmd({ cmd: 'sync-book-download', contentHash, requestId: `sbd-${Date.now()}` })
+    },
+    [syncConfig.configured],
+  )
+
+  const handleDeleteCloudBook = useCallback(
+    (contentHash: string) => {
+      if (!syncConfig.configured) return
+      setSyncBusyId(`book-del:${contentHash}`)
+      void sendCmd({ cmd: 'sync-book-delete', contentHash, requestId: `sbdel-${Date.now()}` })
+    },
+    [syncConfig.configured],
+  )
+
+  const runBookSearch = useCallback(() => {
+    if (!activeBook || !searchQuery.trim()) {
+      setSearchHits([])
+      return
+    }
+    setSearchingBook(true)
+    void callBookHost<{ hits?: BookSearchHit[] }>(
+      { cmd: 'book-search', bookId: activeBook.id, query: searchQuery.trim() },
+      'book-search',
+    )
+      .then((res) => {
+        setSearchingBook(false)
+        setSearchHits(Array.isArray(res.hits) ? res.hits : [])
+      })
+      .catch(() => {
+        setSearchingBook(false)
+      })
+  }, [activeBook, searchQuery])
+
+  const changeSleepMode = useCallback((mode: SleepMode) => {
+    setSleepMode(mode)
+    if (mode === 'off' || mode === 'chapter') {
+      setSleepEndAt(null)
+      setSleepLeftSec(0)
+    } else {
+      const mins = Number(mode)
+      const end = Date.now() + mins * 60_000
+      setSleepEndAt(end)
+      setSleepLeftSec(mins * 60)
+    }
+  }, [])
 
   // 检测后端 edge-tts 与 Windows SAPI5 离线自然语音状态
   useEffect(() => {
@@ -575,12 +966,30 @@ export function NovelPanel({
     }
     setTtsState('idle')
     setTtsParaIdx(-1)
+    ttsSourceRef.current = null
+    setTtsSource(null)
   }, [])
 
   // 卸载/关窗时务必停止朗读
   useEffect(() => stopTts, [stopTts])
 
-  // 打开看板或切换书籍时，自动加载上次阅读章节（外部 TXT 默认第 1 章 / 记忆章节；工程默认最新章）
+  // 定时停止倒计时
+  useEffect(() => {
+    if (!sleepEndAt || ttsState === 'idle') return
+    const timer = window.setInterval(() => {
+      const left = Math.max(0, Math.ceil((sleepEndAt - Date.now()) / 1000))
+      setSleepLeftSec(left)
+      if (left <= 0) {
+        stopTts()
+        setSleepMode('off')
+        setSleepEndAt(null)
+        setTtsNotice('定时停止已到，已自动停止朗读')
+      }
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [sleepEndAt, ttsState, stopTts])
+
+  // 打开看板或切换书籍时，自动加载上次阅读章节（优先使用后端同步的 lastChapter，其次本地缓存）
   useEffect(() => {
     if (!chapters.length) return
     if (selectedChapter && chapters.some((c) => c.id === selectedChapter.id && c.title === selectedChapter.title)) {
@@ -588,13 +997,16 @@ export function NovelPanel({
     }
     let target = activeBook ? chapters[0]! : chapters[chapters.length - 1]!
     if (activeBook) {
-      try {
-        const savedNum = Number(localStorage.getItem(`pl.novel.bookLastCh.${activeBook.id}`))
-        const found = chapters.find((c) => c.num === savedNum)
-        if (found) target = found
-      } catch {
-        /* ignore */
+      let savedNum = activeBook.lastChapter ?? 0
+      if (!savedNum) {
+        try {
+          savedNum = Number(localStorage.getItem(`pl.novel.bookLastCh.${activeBook.id}`)) || 0
+        } catch {
+          /* ignore */
+        }
       }
+      const found = chapters.find((c) => c.num === savedNum)
+      if (found) target = found
     }
     setSelectedChapter(target)
     if (activeBook) loadBookChapter(activeBook.id, target.num)
@@ -607,13 +1019,13 @@ export function NovelPanel({
   }, [selectedChapter?.id, effectivePreview?.chapter, activeBookId])
 
   const selectChapter = useCallback(
-    (c: NovelChapterBrief, keepAutoPlay = false) => {
-      if (!keepAutoPlay) stopTts()
+    (c: NovelChapterBrief, _keepAutoPlay = false) => {
+      // 切换章节浏览时不打断后台朗读；仅当用户主动在新章节/新书点击朗读时才切换
       setSelectedChapter(c)
       if (activeBook) loadBookChapter(activeBook.id, c.num)
       else onReadChapter(c.num)
     },
-    [activeBook, loadBookChapter, onReadChapter, stopTts],
+    [activeBook, loadBookChapter, onReadChapter],
   )
 
   const selectedIdx = useMemo(
@@ -679,6 +1091,14 @@ export function NovelPanel({
     if (!effectivePreview?.content) return null
     return parseReadableChapter(effectivePreview.content, selectedChapter)
   }, [effectivePreview?.content, selectedChapter])
+
+  const currentViewingKey = `${activeBookId ?? '__project__'}::${selectedChapter?.num ?? 0}`
+  viewingKeyRef.current = currentViewingKey
+  const isViewingTtsTarget = Boolean(
+    ttsSource &&
+      ttsSource.bookId === (activeBookId ?? null) &&
+      selectedChapter?.num === ttsSource.chapterNum,
+  )
 
   const activeVoice = useMemo(
     () => pickDefaultVoice(voices, voiceId, { edgeCliReady }),
@@ -786,11 +1206,26 @@ export function NovelPanel({
     [],
   )
 
-  /** 从指定段落索引开始朗读当前章（支持直接传入覆盖的音色/语速，避免切换时读到旧闭包状态） */
+  /** 从指定段落索引开始朗读（支持直接传入覆盖的音色/语速，以及 keepSource 保留当前正在播放的书源） */
   const startTtsFrom = useCallback(
-    (startIdx = 0, override?: { voiceId?: string; rate?: number }) => {
-      if (!parsed || !parsed.paragraphs.length) return
+    (startIdx = 0, override?: { voiceId?: string; rate?: number; keepSource?: boolean }) => {
+      const targetSource =
+        override?.keepSource && ttsSourceRef.current
+          ? ttsSourceRef.current
+          : parsed && parsed.paragraphs.length
+            ? {
+                bookId: activeBookId ?? null,
+                bookTitle: activeBook ? activeBook.title : meta?.title || '当前工程',
+                chapterNum: selectedChapter?.num ?? 0,
+                chapterTitle: selectedChapter?.title || parsed.title || '',
+                paragraphs: parsed.paragraphs,
+              }
+            : null
+      if (!targetSource || !targetSource.paragraphs.length) return
       stopTts()
+      ttsSourceRef.current = targetSource
+      setTtsSource(targetSource)
+      const targetKey = `${targetSource.bookId ?? '__project__'}::${targetSource.chapterNum}`
       const runId = ++ttsRunIdRef.current
       const chosenVoice = override?.voiceId
         ? pickDefaultVoice(voices, override.voiceId, { edgeCliReady })
@@ -809,8 +1244,8 @@ export function NovelPanel({
         const schedulePrefetch = (fromIdx: number, voiceName: string) => {
           const limit = voiceName.startsWith('sapi:') ? 2 : 3
           let queued = 0
-          for (let j = fromIdx; j < parsed.paragraphs.length && queued < limit; j++) {
-            const cand = parsed.paragraphs[j]!
+          for (let j = fromIdx; j < targetSource.paragraphs.length && queued < limit; j++) {
+            const cand = targetSource.paragraphs[j]!
             if (cand.kind === 'hr' || !isSpeakable(cand.text)) continue
             queued++
             if (prefetchMap.has(j)) continue
@@ -830,9 +1265,9 @@ export function NovelPanel({
           }
         }
 
-        for (let i = Math.max(0, startIdx); i < parsed.paragraphs.length; i++) {
+        for (let i = Math.max(0, startIdx); i < targetSource.paragraphs.length; i++) {
           if (ttsRunIdRef.current !== runId) return
-          const item = parsed.paragraphs[i]!
+          const item = targetSource.paragraphs[i]!
           if (item.kind === 'hr' || !isSpeakable(item.text)) continue
 
           setTtsParaIdx(i)
@@ -851,8 +1286,10 @@ export function NovelPanel({
                 : { ...next, paraProgress },
             )
           }
-          const el = paraRefs.current.get(i)
-          el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          if (viewingKeyRef.current === targetKey) {
+            const el = paraRefs.current.get(i)
+            el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          }
 
           // 后端常驻 Worker 模式（支持 Windows 离线 SAPI5 自然语音 + Edge-TTS，提前预取并预解码 Audio）
           const backendVoice =
@@ -922,7 +1359,14 @@ export function NovelPanel({
         if (ttsRunIdRef.current !== runId) return
         setTtsState('idle')
         setTtsParaIdx(-1)
-        if (ttsAutoNext && nextChapter) {
+        ttsSourceRef.current = null
+        setTtsSource(null)
+        if (sleepModeRef.current === 'chapter') {
+          setSleepMode('off')
+          setTtsNotice('本章朗读完毕，已按「读完本章」定时停止')
+          return
+        }
+        if (ttsAutoNext && viewingKeyRef.current === targetKey && nextChapter) {
           autoStartNextRef.current = true
           selectChapter(nextChapter, true)
         }
@@ -930,7 +1374,68 @@ export function NovelPanel({
 
       void run()
     },
-    [parsed, stopTts, activeVoice, edgeCliReady, ttsRate, voices, playAudioEl, speakViaNative, ttsAutoNext, nextChapter, selectChapter],
+    [
+      parsed,
+      activeBookId,
+      activeBook,
+      meta?.title,
+      selectedChapter,
+      stopTts,
+      activeVoice,
+      edgeCliReady,
+      ttsRate,
+      voices,
+      playAudioEl,
+      speakViaNative,
+      ttsAutoNext,
+      nextChapter,
+      selectChapter,
+    ],
+  )
+
+  // 朗读段落推进时节流保存正在朗读书籍的段落进度（跨端云同步）
+  useEffect(() => {
+    if (!ttsSource?.bookId || ttsParaIdx < 0 || !ttsSource.chapterNum) return
+    const bid = ttsSource.bookId
+    const chNum = ttsSource.chapterNum
+    const timer = window.setTimeout(() => {
+      saveBookProgress(bid, { lastChapter: chNum, lastPara: ttsParaIdx })
+    }, 2500)
+    return () => window.clearTimeout(timer)
+  }, [ttsSource?.bookId, ttsSource?.chapterNum, ttsParaIdx, saveBookProgress])
+
+  const currentChapterBookmarked = useMemo(() => {
+    if (!activeBook || !selectedChapter) return false
+    return (activeBook.bookmarks ?? []).some((b) => b.chapter === selectedChapter.num)
+  }, [activeBook, selectedChapter])
+
+  const toggleBookmark = useCallback(() => {
+    if (!activeBook || !selectedChapter) return
+    const list = [...(activeBook.bookmarks ?? [])]
+    const idx = list.findIndex((b) => b.chapter === selectedChapter.num)
+    if (idx >= 0) {
+      list.splice(idx, 1)
+    } else {
+      const excerpt = parsed?.paragraphs.find((p) => p.kind === 'p')?.text.slice(0, 60) || selectedChapter.title
+      list.unshift({
+        id: `bm-${Date.now()}`,
+        chapter: selectedChapter.num,
+        chapterTitle: selectedChapter.title,
+        paraIdx: ttsParaIdx >= 0 ? ttsParaIdx : undefined,
+        excerpt,
+        createdAt: Date.now(),
+      })
+    }
+    saveBookProgress(activeBook.id, { bookmarks: list })
+  }, [activeBook, selectedChapter, parsed, ttsParaIdx, saveBookProgress])
+
+  const removeBookmark = useCallback(
+    (bmId: string) => {
+      if (!activeBook) return
+      const next = (activeBook.bookmarks ?? []).filter((b) => b.id !== bmId)
+      saveBookProgress(activeBook.id, { bookmarks: next })
+    },
+    [activeBook, saveBookProgress],
   )
 
   // 自动连播：切到下一章且正文加载完毕后自动从第 0 段续读
@@ -976,7 +1481,7 @@ export function NovelPanel({
     }
     if (ttsState === 'playing' || ttsState === 'paused' || ttsState === 'loading') {
       const idx = Math.max(0, ttsParaIdx)
-      startTtsFrom(idx, { voiceId: nextId })
+      startTtsFrom(idx, { voiceId: nextId, keepSource: true })
     }
   }
 
@@ -990,7 +1495,7 @@ export function NovelPanel({
     }
     if (ttsState === 'playing' || ttsState === 'paused' || ttsState === 'loading') {
       const idx = Math.max(0, ttsParaIdx)
-      startTtsFrom(idx, { rate: nextRate })
+      startTtsFrom(idx, { rate: nextRate, keepSource: true })
     }
   }
 
@@ -1070,7 +1575,8 @@ export function NovelPanel({
   const offlineVoices = useMemo(() => voices.filter((v) => v.group === 'offline'), [voices])
   const otherVoices = useMemo(() => voices.filter((v) => v.group === 'other'), [voices])
 
-  const totalParas = parsed?.paragraphs.length ?? 0
+  const activeTtsParagraphs = ttsSource?.paragraphs ?? parsed?.paragraphs ?? []
+  const totalParas = activeTtsParagraphs.length
   const ttsProgressPct =
     totalParas > 0 && ttsParaIdx >= 0 ? Math.min(100, Math.round(((ttsParaIdx + 1) / totalParas) * 100)) : 0
 
@@ -1145,7 +1651,7 @@ export function NovelPanel({
     ttsState === 'loading' ? '缓冲中' : ttsState === 'paused' ? '已暂停' : '播放中'
   }${totalParas > 0 && ttsParaIdx >= 0 ? ` · ${ttsParaIdx + 1}/${totalParas}` : ''}`
   const currentLyricText = (
-    (ttsParaIdx >= 0 ? parsed?.paragraphs[ttsParaIdx]?.text : '') || ''
+    (ttsParaIdx >= 0 ? activeTtsParagraphs[ttsParaIdx]?.text : '') || ''
   )
     .replace(/\s+/g, ' ')
     .trim()
@@ -1420,7 +1926,11 @@ export function NovelPanel({
       <div className={`settings novel-modal${immersive ? ' immersive' : ''}`} onClick={(e) => e.stopPropagation()}>
         <div className="settings-title">
           <span className="novel-modal-heading">
-            {activeBook ? `本地阅读 · 《${activeBook.title}》` : '写作看板'}
+            {shelfViewOpen
+              ? '创作与阅读中心 · 全部书架'
+              : activeBook
+                ? `创作与阅读中心 · 《${activeBook.title}》`
+                : '创作与阅读中心'}
             {immersive && selectedChapter && (
               <span className="novel-heading-sub">
                 · {activeBook ? selectedChapter.title : `第 ${selectedChapter.num} 章 ${selectedChapter.title}`}
@@ -1428,7 +1938,7 @@ export function NovelPanel({
             )}
           </span>
           <div className="usage-head-actions">
-            {!immersive && !activeBook && report?.exists && (
+            {!immersive && !shelfViewOpen && !activeBook && report?.exists && (
               <>
                 <button
                   type="button"
@@ -1459,7 +1969,7 @@ export function NovelPanel({
                 </button>
               </>
             )}
-            {!immersive && report?.exists && enabled && (
+            {!immersive && !shelfViewOpen && !activeBook && report?.exists && enabled && (
               <button
                 type="button"
                 className="novel-primary-btn"
@@ -1473,18 +1983,55 @@ export function NovelPanel({
               </button>
             )}
             {!immersive && (
-              <button type="button" className="usage-refresh-btn" disabled={loading} onClick={onRefresh}>
-                {loading ? '刷新中…' : '刷新'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="usage-refresh-btn"
+                  disabled={syncBusyId === 'all'}
+                  onClick={syncConfig.configured ? handleSyncAll : () => setSyncModalOpen(true)}
+                  title={
+                    syncConfig.configured
+                      ? `一键同步创作工程、TXT 书籍与阅读进度（${syncConfig.autoSync ? '自动同步已开启' : '手动模式'}）`
+                      : '配置 S3 / MinIO 服务器以启用云端上传与跨端同步'
+                  }
+                >
+                  {syncBusyId === 'all' ? '同步中…' : syncConfig.configured ? '☁️ 同步' : '☁️ 云同步'}
+                </button>
+                {syncConfig.configured && (
+                  <button
+                    type="button"
+                    className="usage-refresh-btn"
+                    onClick={() => setSyncModalOpen(true)}
+                    title="配置 S3 / MinIO 云同步参数"
+                  >
+                    ⚙️
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="usage-refresh-btn"
+                  disabled={loading}
+                  onClick={() => {
+                    onRefresh()
+                    if (syncConfig.configured && syncConfig.enabled) refreshCloudCatalog()
+                  }}
+                >
+                  {loading ? '刷新中…' : '刷新'}
+                </button>
+              </>
             )}
             {ttsState !== 'idle' && onMinimize && (
               <button
                 type="button"
                 className="usage-refresh-btn"
                 onClick={onMinimize}
-                title="最小化为迷你播放器，在后台继续朗读"
+                title={
+                  ttsSource
+                    ? `正在朗读《${ttsSource.bookTitle}》· 最小化为迷你播放器后台继续播放`
+                    : '最小化为迷你播放器，在后台继续朗读'
+                }
               >
-                ▾ 后台播放
+                {ttsSource && !isViewingTtsTarget ? `🔊 《${ttsSource.bookTitle}》 · ▾ 后台播放` : '▾ 后台播放'}
               </button>
             )}
             {immersive && (
@@ -1499,7 +2046,7 @@ export function NovelPanel({
         </div>
 
         <div className={`settings-scroll usage-body novel-body${immersive ? ' immersive' : ''}`}>
-          {!immersive && !enabled && (
+          {!immersive && !shelfViewOpen && !activeBook && !enabled && report?.exists && (
             <div className="novel-banner">
               <span>当前未启用「长篇网文写作」插件，模型无法调用 novel 工具。</span>
               <button
@@ -1530,38 +2077,53 @@ export function NovelPanel({
             </div>
           )}
 
-          {!immersive && books.length > 0 && (
-            <div className="novel-shelf-bar" role="tablist" aria-label="本地书架">
+          {!immersive && (
+            <div className="novel-shelf-bar" role="tablist" aria-label="创作与阅读书架">
+              <button
+                type="button"
+                className={`novel-shelf-chip${shelfViewOpen ? ' active' : ''}`}
+                onClick={() => setShelfViewOpen((v) => !v)}
+                title="查看所有本地与云端工程、TXT 书籍与文章"
+              >
+                📚 全部书架
+                <span className="novel-shelf-meta mono">
+                  {books.length + (report?.exists ? 1 : 0)}
+                  {cloudBooks.length > 0 ? `+☁️${cloudBooks.length}` : ''}
+                </span>
+              </button>
               {report?.exists && (
                 <button
                   type="button"
-                  className={`novel-shelf-chip${!activeBookId ? ' active' : ''}`}
+                  className={`novel-shelf-chip${!shelfViewOpen && !activeBookId ? ' active' : ''}`}
                   onClick={() => {
-                    stopTts()
+                    setShelfViewOpen(false)
                     setActiveBookId(null)
                     setSelectedChapter(null)
                   }}
                 >
-                  📘 当前工程{meta ? `《${meta.title}》` : ''}
+                  ✍️ 当前工程{meta ? `《${meta.title}》` : ''}
                 </button>
               )}
-              {books.map((b) => {
-                const on = activeBookId === b.id
+              {books.slice(0, 8).map((b) => {
+                const on = !shelfViewOpen && activeBookId === b.id
                 return (
                   <div key={b.id} className={`novel-shelf-chip${on ? ' active' : ''}`}>
                     <button
                       type="button"
                       className="novel-shelf-chip-main"
                       onClick={() => {
+                        setShelfViewOpen(false)
                         if (activeBookId === b.id) return
-                        stopTts()
                         setActiveBookId(b.id)
                         setTab('chapters')
+                        setSideMode('toc')
+                        setTocFilter('')
+                        setSearchHits([])
                         setSelectedChapter(null)
                       }}
                       title={`${b.title} · ${b.chapterCount} 章 · ${fmtWan(b.totalChars)}`}
                     >
-                      📖 《{b.title}》
+                      {b.kind === 'article' ? '📝' : '📖'} 《{b.title}》
                       <span className="novel-shelf-meta mono">{b.chapterCount}章</span>
                     </button>
                     <button
@@ -1578,19 +2140,81 @@ export function NovelPanel({
                   </div>
                 )
               })}
+              <button
+                type="button"
+                className="novel-shelf-chip"
+                disabled={importingBook}
+                onClick={() => pickTxtBook()}
+                title="从本地选择 .txt 电子书或 .md 文章导入（支持多选）"
+              >
+                {importingBook ? '导入中…' : '＋ 导入 TXT / 文章'}
+              </button>
             </div>
           )}
 
-          {loading && !report && !activeBook ? (
-            <div className="usage-empty-state">正在读取小说工程…</div>
+          {shelfViewOpen && !immersive ? (
+            <UnifiedShelfView
+              hasProject={Boolean(report?.exists && meta)}
+              projectTitle={meta?.title}
+              projectChapterCount={report?.chapterCount}
+              projectTotalWords={report?.totalWords}
+              localBooks={books}
+              cloudBooks={cloudBooks}
+              cloudNovels={cloudNovels}
+              syncConfig={syncConfig}
+              syncBusyId={syncBusyId}
+              onOpenProject={() => {
+                setShelfViewOpen(false)
+                setActiveBookId(null)
+                setSelectedChapter(null)
+              }}
+              onOpenBook={(bookId) => {
+                setShelfViewOpen(false)
+                setActiveBookId(bookId)
+                setTab('chapters')
+                setSideMode('toc')
+                setSelectedChapter(null)
+              }}
+              onImportLocal={() => pickTxtBook()}
+              onRenameBook={handleRenameBook}
+              onDeleteLocalBook={handleDeleteBook}
+              onUploadNovel={handleUploadNovel}
+              onPullNovel={handlePullNovel}
+              onUploadBook={handleUploadBook}
+              onDownloadBook={handleDownloadBook}
+              onDeleteCloudBook={handleDeleteCloudBook}
+              onSyncAll={handleSyncAll}
+              onOpenSyncConfig={() => setSyncModalOpen(true)}
+            />
+          ) : loading && !report && !activeBook ? (
+            <div className="usage-empty-state">正在读取创作与阅读中心…</div>
           ) : !activeBook && (!report?.exists || !meta) ? (
-            <div className="novel-empty-card">
-              <div className="novel-empty-title">当前工作目录尚未初始化小说工程</div>
-              <div className="novel-empty-desc">
-                可在对话里让模型立项新书；若要阅读本地 <code>.txt</code> 文档，请在「插件与 MCP」中启用独立的「TXT 阅读器」插件。
-              </div>
-              {report?.novelDir && <div className="novel-empty-path mono">目标目录：{report.novelDir}</div>}
-            </div>
+            <UnifiedShelfView
+              hasProject={false}
+              localBooks={books}
+              cloudBooks={cloudBooks}
+              cloudNovels={cloudNovels}
+              syncConfig={syncConfig}
+              syncBusyId={syncBusyId}
+              onOpenProject={() => setShelfViewOpen(false)}
+              onOpenBook={(bookId) => {
+                setShelfViewOpen(false)
+                setActiveBookId(bookId)
+                setTab('chapters')
+                setSideMode('toc')
+                setSelectedChapter(null)
+              }}
+              onImportLocal={() => pickTxtBook()}
+              onRenameBook={handleRenameBook}
+              onDeleteLocalBook={handleDeleteBook}
+              onUploadNovel={handleUploadNovel}
+              onPullNovel={handlePullNovel}
+              onUploadBook={handleUploadBook}
+              onDownloadBook={handleDownloadBook}
+              onDeleteCloudBook={handleDeleteCloudBook}
+              onSyncAll={handleSyncAll}
+              onOpenSyncConfig={() => setSyncModalOpen(true)}
+            />
           ) : (
             <>
               {!immersive && !activeBook && report?.exists && meta && (
@@ -1724,10 +2348,122 @@ export function NovelPanel({
                 <div className={`novel-split${immersive ? ' immersive' : ''}`}>
                   {!immersive && (
                     <div className="novel-list-pane">
-                      {chapters.length === 0 ? (
-                        <div className="usage-empty-inline">暂无章节</div>
+                      <div className="novel-side-tools">
+                        {activeBook && (
+                          <div className="novel-side-tabs">
+                            <button
+                              type="button"
+                              className={`novel-side-tab${sideMode === 'toc' ? ' active' : ''}`}
+                              onClick={() => setSideMode('toc')}
+                            >
+                              目录
+                            </button>
+                            <button
+                              type="button"
+                              className={`novel-side-tab${sideMode === 'bookmarks' ? ' active' : ''}`}
+                              onClick={() => setSideMode('bookmarks')}
+                            >
+                              书签{(activeBook.bookmarks?.length ?? 0) > 0 ? ` (${activeBook.bookmarks!.length})` : ''}
+                            </button>
+                            <button
+                              type="button"
+                              className={`novel-side-tab${sideMode === 'search' ? ' active' : ''}`}
+                              onClick={() => setSideMode('search')}
+                            >
+                              搜索
+                            </button>
+                          </div>
+                        )}
+                        {(!activeBook || sideMode === 'toc') && (
+                          <input
+                            type="text"
+                            className="novel-side-input"
+                            value={tocFilter}
+                            placeholder="筛选章节…"
+                            onChange={(e) => setTocFilter(e.target.value)}
+                          />
+                        )}
+                        {activeBook && sideMode === 'search' && (
+                          <div style={{ display: 'flex', gap: 4 }}>
+                            <input
+                              type="text"
+                              className="novel-side-input"
+                              value={searchQuery}
+                              placeholder="全书搜索关键词…"
+                              onChange={(e) => setSearchQuery(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') runBookSearch()
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="novel-reader-btn"
+                              disabled={searchingBook}
+                              onClick={runBookSearch}
+                            >
+                              {searchingBook ? '…' : '搜'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {activeBook && sideMode === 'bookmarks' ? (
+                        (activeBook.bookmarks?.length ?? 0) === 0 ? (
+                          <div className="usage-empty-inline">暂无书签，点击阅读栏「☆ 书签」收藏当前章节</div>
+                        ) : (
+                          activeBook.bookmarks!.map((bm) => (
+                            <div
+                              key={bm.id}
+                              className="novel-bm-item"
+                              onClick={() => {
+                                const ch = chapters.find((c) => c.num === bm.chapter)
+                                if (ch) selectChapter(ch)
+                              }}
+                            >
+                              <div className="novel-bm-title">
+                                <span>{bm.chapterTitle}</span>
+                                <button
+                                  type="button"
+                                  className="novel-shelf-del"
+                                  title="删除书签"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    removeBookmark(bm.id)
+                                  }}
+                                >
+                                  ×
+                                </button>
+                              </div>
+                              {bm.excerpt && <div className="novel-bm-excerpt">{bm.excerpt}</div>}
+                            </div>
+                          ))
+                        )
+                      ) : activeBook && sideMode === 'search' ? (
+                        searchHits.length === 0 ? (
+                          <div className="usage-empty-inline">
+                            {searchingBook ? '搜索中…' : searchQuery.trim() ? '无匹配结果' : '输入关键词按回车搜索全书'}
+                          </div>
+                        ) : (
+                          searchHits.map((hit, idx) => (
+                            <div
+                              key={`${hit.chapter}-${idx}`}
+                              className="novel-bm-item"
+                              onClick={() => {
+                                const ch = chapters.find((c) => c.num === hit.chapter)
+                                if (ch) selectChapter(ch)
+                              }}
+                            >
+                              <div className="novel-bm-title">
+                                <span>{hit.title}</span>
+                              </div>
+                              <div className="novel-bm-excerpt">{hit.snippet}</div>
+                            </div>
+                          ))
+                        )
+                      ) : filteredChapters.length === 0 ? (
+                        <div className="usage-empty-inline">暂无匹配章节</div>
                       ) : (
-                        chapters.map((c) => {
+                        filteredChapters.map((c) => {
                           const active = selectedChapter?.id === c.id
                           return (
                             <button
@@ -1738,9 +2474,11 @@ export function NovelPanel({
                             >
                               <span className="mono novel-ch-id">{c.id}</span>
                               <span className="novel-ch-title">{c.title}</span>
-                              <span className={`novel-ch-status ${c.status}`}>
-                                {c.status === 'committed' ? '已提交' : c.status === 'reviewed' ? '已审' : '草稿'}
-                              </span>
+                              {!activeBook && (
+                                <span className={`novel-ch-status ${c.status}`}>
+                                  {c.status === 'committed' ? '已提交' : c.status === 'reviewed' ? '已审' : '草稿'}
+                                </span>
+                              )}
                               <span className="mono novel-ch-words">{c.words.toLocaleString()}</span>
                             </button>
                           )
@@ -1812,6 +2550,28 @@ export function NovelPanel({
                           ))}
                         </div>
 
+                        {activeBook && selectedChapter && (
+                          <>
+                            <button
+                              type="button"
+                              className={`novel-reader-btn${currentChapterBookmarked ? ' active' : ''}`}
+                              onClick={toggleBookmark}
+                              title={currentChapterBookmarked ? '取消本章书签' : '添加本章书签（自动云同步）'}
+                            >
+                              {currentChapterBookmarked ? '★ 已藏' : '☆ 书签'}
+                            </button>
+                            <button
+                              type="button"
+                              className="novel-reader-btn"
+                              disabled={syncBusyId === `book-up:${activeBook.id}`}
+                              onClick={() => handleUploadBook(activeBook.id)}
+                              title="上传本书正文与最新进度到云端"
+                            >
+                              {syncBusyId === `book-up:${activeBook.id}` ? '同步中…' : '☁️ 上传'}
+                            </button>
+                          </>
+                        )}
+
                         <button
                           type="button"
                           className={`novel-reader-btn${ttsOpen || ttsState !== 'idle' ? ' active' : ''}`}
@@ -1820,13 +2580,26 @@ export function NovelPanel({
                             if (ttsState === 'idle' && !ttsOpen) {
                               setTtsOpen(true)
                               void startReadingWithAutoBridge(0)
+                            } else if (ttsState !== 'idle' && !isViewingTtsTarget) {
+                              setTtsOpen(true)
+                              void startReadingWithAutoBridge(0)
                             } else {
                               setTtsOpen((v) => !v)
                             }
                           }}
-                          title="语音朗读本章（支持多音色与自动连播）"
+                          title={
+                            ttsState !== 'idle' && !isViewingTtsTarget
+                              ? `当前后台正在播《${ttsSource?.bookTitle}》，点击切换朗读本章`
+                              : '语音朗读本章（支持多音色与自动连播）'
+                          }
                         >
-                          {ttsState === 'playing' ? '🔊 朗读中' : ttsState === 'paused' ? '⏸ 已暂停' : '🎧 朗读'}
+                          {ttsState !== 'idle' && !isViewingTtsTarget
+                            ? '🎧 朗读本章'
+                            : ttsState === 'playing'
+                              ? '🔊 朗读中'
+                              : ttsState === 'paused'
+                                ? '⏸ 已暂停'
+                                : '🎧 朗读'}
                         </button>
 
                         <button
@@ -1997,6 +2770,25 @@ export function NovelPanel({
                             自动连播
                           </button>
 
+                          <select
+                            className="novel-reader-btn"
+                            value={sleepMode}
+                            title="定时停止朗读"
+                            aria-label="定时停止朗读"
+                            onChange={(e) => changeSleepMode(e.target.value as SleepMode)}
+                          >
+                            <option value="off">⏱ 定时关</option>
+                            <option value="chapter">⏱ 读完本章</option>
+                            <option value="15">⏱ 15 分钟</option>
+                            <option value="30">⏱ 30 分钟</option>
+                            <option value="60">⏱ 60 分钟</option>
+                          </select>
+                          {sleepEndAt && sleepLeftSec > 0 && (
+                            <span className="novel-reader-pos mono">
+                              {Math.floor(sleepLeftSec / 60)}:{String(sleepLeftSec % 60).padStart(2, '0')}
+                            </span>
+                          )}
+
                           {ttsState !== 'idle' && onMinimize && (
                             <button
                               type="button"
@@ -2082,7 +2874,7 @@ export function NovelPanel({
                                       if (el) paraRefs.current.set(idx, el)
                                       else paraRefs.current.delete(idx)
                                     }}
-                                    className={`novel-book-p${ttsParaIdx === idx ? ' speaking' : ''}${ttsOpen ? ' clickable' : ''}`}
+                                    className={`novel-book-p${isViewingTtsTarget && ttsParaIdx === idx ? ' speaking' : ''}${ttsOpen ? ' clickable' : ''}`}
                                     title={ttsOpen ? '点击从本段开始朗读' : undefined}
                                     onClick={() => {
                                       if (ttsOpen) startTtsFrom(idx)
@@ -2203,6 +2995,20 @@ export function NovelPanel({
           )}
         </div>
       </div>
+
+      {syncModalOpen && (
+        <CloudSyncConfigModal
+          config={syncConfig}
+          testing={syncTesting}
+          testResult={syncTestResult}
+          saving={syncSaving}
+          onSave={handleSaveSyncConfig}
+          onTest={handleTestSync}
+          onSyncAll={handleSyncAll}
+          syncingAll={syncBusyId === 'all'}
+          onClose={() => setSyncModalOpen(false)}
+        />
+      )}
     </div>
   )
 }

@@ -126,18 +126,18 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     defaultCombo: 'Ctrl+Shift+T',
   },
   {
-    id: 'open-txt-reader',
-    group: 'view',
-    label: 'TXT 阅读器',
-    desc: '打开或关闭 TXT 电子书阅读与听书面板',
-    defaultCombo: 'Ctrl+Shift+R',
-  },
-  {
     id: 'open-novel',
     group: 'view',
-    label: 'AI 小说工作台',
-    desc: '打开或关闭 AI 小说创作与阅读面板',
+    label: '创作与阅读中心',
+    desc: '打开或关闭写作看板、TXT/文章书架、语音朗读与云同步面板',
     defaultCombo: 'Ctrl+Shift+O',
+  },
+  {
+    id: 'open-txt-reader',
+    group: 'view',
+    label: '创作与阅读中心（备用键）',
+    desc: '已与创作与阅读中心合并，按下同样打开统一阅读与写作面板',
+    defaultCombo: 'Ctrl+Shift+R',
   },
   {
     id: 'font-increase',

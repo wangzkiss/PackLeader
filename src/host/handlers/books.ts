@@ -3,6 +3,7 @@
  * （tts-status / tts-install / tts-speak / book-list / book-import / book-rename / book-progress / book-search / book-chapter / book-delete）。
  */
 
+import type { CloudSyncManager } from '../../core/cloud-sync.ts'
 import {
   deleteImportedBook,
   importTxtBook,
@@ -26,9 +27,9 @@ import type { SendEvent } from '../protocol.ts'
 
 export async function handleBookTtsCommand(
   cmd: Record<string, unknown>,
-  ctx: { dataDir: string; send: SendEvent },
+  ctx: { dataDir: string; cloudSync?: CloudSyncManager; send: SendEvent },
 ): Promise<boolean> {
-  const { dataDir, send } = ctx
+  const { dataDir, cloudSync, send } = ctx
   const reqId = cmd.requestId ?? null
 
   switch (cmd.cmd) {
@@ -134,6 +135,9 @@ export async function handleBookTtsCommand(
             books,
             ...(errors.length ? { warning: `部分文件导入失败：${errors.join('；')}` } : {}),
           })
+          if (cloudSync?.isAutoSyncActive()) {
+            void Promise.all(imported.map((b) => cloudSync.uploadBook(b.id).catch(() => {})))
+          }
         }
       } catch (e) {
         send({ type: 'book-import', requestId: reqId, ok: false, error: (e as Error).message })
@@ -162,6 +166,9 @@ export async function handleBookTtsCommand(
         if (Array.isArray(cmd.bookmarks)) patch.bookmarks = cmd.bookmarks as BookBookmark[]
         const book = await updateBookMeta(dataDir, bookId, patch)
         send({ type: 'book-progress', requestId: reqId, ok: true, book })
+        if (cloudSync?.isAutoSyncActive()) {
+          void cloudSync.syncBookProgress(bookId).catch(() => {})
+        }
       } catch (e) {
         send({ type: 'book-progress', requestId: reqId, ok: false, bookId, error: (e as Error).message })
       }

@@ -9,7 +9,7 @@
  */
 
 import { createInterface } from 'node:readline'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { ApprovalBroker } from './core/approval.ts'
 import { Checkpoints } from './core/checkpoint.ts'
@@ -17,6 +17,7 @@ import { Agent, type PendingInsert, type Renderer } from './core/loop.ts'
 import { estimateMessagesTokens, estimateTextTokens } from './core/compact.ts'
 import { Policy, cleanPermissionRules, loadProjectPermissionRules, mergePermissionRules } from './core/policy.ts'
 import { HookRunner, loadHooksConfig } from './core/hooks.ts'
+import { CloudSyncManager } from './core/cloud-sync.ts'
 import { ProxyManager } from './core/proxy-manager.ts'
 import { TaskScheduler } from './core/scheduler.ts'
 import { setCustomModelPrices } from './core/usage.ts'
@@ -68,6 +69,7 @@ import { handleMemoryCommand } from './host/memory.ts'
 import { handleAgyCommand } from './host/cli-agents.ts'
 import { createUpdateController } from './host/handlers/update.ts'
 import { handleBookTtsCommand } from './host/handlers/books.ts'
+import { handleSyncCommand } from './host/handlers/sync.ts'
 import { handleNovelCommand } from './host/handlers/novel.ts'
 import { handlePluginsCommand } from './host/handlers/plugins.ts'
 import { handleProxyCommand } from './host/handlers/proxy.ts'
@@ -428,6 +430,9 @@ async function main(): Promise<void> {
   let taskScheduler!: TaskScheduler
   const proxyManager = new ProxyManager(opts.dataDir)
   await proxyManager.load()
+  const cloudSync = new CloudSyncManager(opts.dataDir)
+  await cloudSync.load()
+  let activeNovelDir: string | null = null
 
   const createToolsForRoot = (rootDir: string, mem: MemoryStore) =>
     rootDir === opts.root && tools
@@ -1105,14 +1110,38 @@ async function main(): Promise<void> {
     if (
       await handleNovelCommand(cmd, {
         root: opts.root,
+        dataDir: opts.dataDir,
         skillStates,
         session,
         isSessionRunning: (sid) => activeRuns.has(sid),
         startTurn: turnCtrl.startTurn,
+        getActiveNovelDir: () => activeNovelDir,
+        setActiveNovelDir: (dir) => { activeNovelDir = dir },
         send,
       })
     ) return
-    if (await handleBookTtsCommand(cmd, { dataDir: opts.dataDir, send })) return
+    if (await handleBookTtsCommand(cmd, { dataDir: opts.dataDir, cloudSync, send })) return
+    if (
+      await handleSyncCommand(cmd, {
+        cloudSync,
+        dataDir: opts.dataDir,
+        getRootDir: () => {
+          const cfg = skillStates?.novel?.config as { dir?: string } | undefined
+          const sub = cfg?.dir?.trim() || 'novel'
+          if (existsSync(join(opts.root, sub, 'novel.json'))) return opts.root
+          if (activeNovelDir && existsSync(join(activeNovelDir, 'novel.json'))) return dirname(activeNovelDir)
+          return opts.root
+        },
+        getNovelSubDir: () => {
+          const cfg = skillStates?.novel?.config as { dir?: string } | undefined
+          const sub = cfg?.dir?.trim() || 'novel'
+          if (existsSync(join(opts.root, sub, 'novel.json'))) return sub
+          if (activeNovelDir && existsSync(join(activeNovelDir, 'novel.json'))) return basename(activeNovelDir)
+          return sub
+        },
+        send,
+      })
+    ) return
     if (await handleMemoryCommand(cmd, { dataDir: opts.dataDir, root: opts.root, memory, globalMemory, send })) return
     if (await updateCtrl.handleCommand(cmd)) return
     if (

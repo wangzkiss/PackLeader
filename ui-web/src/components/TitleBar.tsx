@@ -34,7 +34,6 @@ export function TitleBar({
   onMemory,
   onUsage,
   onNovel,
-  onTxtReader,
   onProxy,
   proxyRunning,
   webPlugins,
@@ -55,7 +54,6 @@ export function TitleBar({
   onMemory?: () => void
   onUsage: () => void
   onNovel?: () => void
-  onTxtReader?: () => void
   onProxy?: () => void
   proxyRunning?: boolean
   webPlugins?: WebPluginItem[]
@@ -152,30 +150,16 @@ export function TitleBar({
           </button>
         )}
         {onNovel && (
-          <button className="win-btn gear-btn" title="写作看板" onClick={onNovel}>
+          <button
+            className="win-btn gear-btn"
+            title="创作与阅读中心（写作看板 · TXT/文章书架 · 语音朗读 · 云同步）"
+            onClick={onNovel}
+          >
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
               <path
                 d="M2.5 3.2A1.2 1.2 0 0 1 3.7 2h3.1c.7 0 1.2.4 1.2 1.1V13c0-.6-.5-1-1.2-1H3.7a1.2 1.2 0 0 1-1.2-1.2V3.2Zm11 0A1.2 1.2 0 0 0 12.3 2H9.2C8.5 2 8 2.4 8 3.1V13c0-.6.5-1 1.2-1h3.1a1.2 1.2 0 0 0 1.2-1.2V3.2Z"
                 stroke="currentColor"
                 strokeWidth="1.3"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </button>
-        )}
-        {onTxtReader && (
-          <button className="win-btn gear-btn" title="TXT 阅读器（多文档 / 语音朗读）" onClick={onTxtReader}>
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
-              <path
-                d="M3.2 2.2h8.6a1.2 1.2 0 0 1 1.2 1.2v9.8a.6.6 0 0 1-.6.6H4.2a1.6 1.6 0 0 1-1.6-1.6V3.4a1.2 1.2 0 0 1 .6-1.2Z"
-                stroke="currentColor"
-                strokeWidth="1.3"
-                strokeLinejoin="round"
-              />
-              <path
-                d="M5.6 2.2v4.6l1.7-1.2 1.7 1.2V2.2"
-                stroke="currentColor"
-                strokeWidth="1.25"
                 strokeLinejoin="round"
               />
             </svg>

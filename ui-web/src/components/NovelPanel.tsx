@@ -441,7 +441,7 @@ export function NovelPanel({
         setSyncBusyId('')
         setSyncProgress(null)
         setBookNotice(`云同步超时（${label}），请检查网络或 S3/MinIO 服务器连接后重试`)
-      }, 45_000)
+      }, 120_000)
     },
     [clearSyncWatchdog],
   )

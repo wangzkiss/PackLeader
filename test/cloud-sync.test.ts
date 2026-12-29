@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import { CloudSyncManager } from '../src/core/cloud-sync.ts'
-import { importTxtBook, listImportedBooks, updateBookMeta } from '../src/core/novel-books.ts'
+import { gzipSync } from 'node:zlib'
+import { CloudSyncManager, type SyncProgressInfo } from '../src/core/cloud-sync.ts'
+import { importTxtBook, listImportedBooks, updateBookMeta, type BookSyncBundle } from '../src/core/novel-books.ts'
 
 interface StoredObj {
   body: Buffer
@@ -20,6 +22,8 @@ function readReqBody(req: IncomingMessage): Promise<Buffer> {
     req.on('error', reject)
   })
 }
+
+const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex')
 
 describe('CloudSyncManager (S3 / MinIO SigV4)', () => {
   const store = new Map<string, StoredObj>()
@@ -213,13 +217,16 @@ describe('CloudSyncManager (S3 / MinIO SigV4)', () => {
     assert.equal(up2.uploaded, 0)
     assert.equal(up2.skipped, 2)
 
-    // 设备 B 本地存在冲突修改，拉取时应保留 .conflict 备份
+    // 设备 B 本地存在冲突修改，拉取时应保留 .conflict 备份并持续回报进度
     await mkdir(join(novelB, 'chapters', 'v01'), { recursive: true })
     await writeFile(join(novelB, 'chapters', 'v01', 'c0001.md'), '# 第一章\n\n本地冲突修改。\n', 'utf8')
-    const pull = await mgr.pullNovelProject(up1.slug, rootB, 'novel')
+    const progressEvents: SyncProgressInfo[] = []
+    const pull = await mgr.pullNovelProject(up1.slug, rootB, 'novel', (p) => progressEvents.push(p))
     assert.equal(pull.downloaded, 2)
     assert.equal(pull.conflicts.length, 1)
     assert.equal(pull.conflicts[0], 'chapters/v01/c0001.md')
+    assert.ok(progressEvents.length >= 3)
+    assert.equal(progressEvents[progressEvents.length - 1]!.percent, 100)
     const afterPull = await readFile(join(novelB, 'chapters', 'v01', 'c0001.md'), 'utf8')
     assert.match(afterPull, /云端初始正文/)
     const { readdir } = await import('node:fs/promises')
@@ -228,5 +235,116 @@ describe('CloudSyncManager (S3 / MinIO SigV4)', () => {
     assert.ok(conflictName, `expected .conflict backup in ${v01Entries.join(', ')}`)
     const backupText = await readFile(join(novelB, 'chapters', 'v01', conflictName!), 'utf8')
     assert.match(backupText, /本地冲突修改/)
+  })
+
+  it('retries transient 503 on pullNovelProject and streams byte progress on downloadCloudBook', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'pl-sync-retry-'))
+    const dataDir = join(dir, 'data')
+    const workDir = join(dir, 'work')
+    await mkdir(workDir, { recursive: true })
+
+    const novelJson = Buffer.from(JSON.stringify({ title: '失物招领', currentChapter: 2 }), 'utf8')
+    const ch1 = Buffer.from('# 第一章\n云端正文。', 'utf8')
+    const manifest = Buffer.from(
+      JSON.stringify({
+        version: 1,
+        slug: 'lost-found',
+        title: '失物招领',
+        chapterCount: 1,
+        totalWords: 10,
+        updatedAt: Date.now(),
+        files: {
+          'novel.json': { sha256: sha256(novelJson), size: novelJson.length, mtimeMs: Date.now() },
+          'chapters/ch01.md': { sha256: sha256(ch1), size: ch1.length, mtimeMs: Date.now() },
+        },
+      }),
+      'utf8',
+    )
+    const bundle: BookSyncBundle = {
+      version: 1,
+      contentHash: 'hash123',
+      meta: {
+        id: 'b-test',
+        title: '测试长篇',
+        kind: 'txt',
+        chapterCount: 1,
+        totalChars: 2000,
+        importedAt: Date.now(),
+        chapters: [{ num: 1, id: 'ch-1', title: '第一章', chars: 2000 }],
+      },
+      chapters: [{ num: 1, content: '正文内容。'.repeat(400) }],
+    }
+    const gz = gzipSync(Buffer.from(JSON.stringify(bundle), 'utf8'))
+    const progressBuf = Buffer.from(JSON.stringify({ title: '测试长篇', lastChapter: 1, lastPara: 3, updatedAt: Date.now() }), 'utf8')
+
+    let ch1Hits = 0
+    const srv = createServer((req, res) => {
+      const pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname
+      if (pathname.endsWith('/novels/lost-found/manifest.json')) {
+        res.writeHead(200, { 'content-length': String(manifest.length) })
+        res.end(manifest)
+        return
+      }
+      if (pathname.endsWith('/novels/lost-found/files/novel.json')) {
+        res.writeHead(200, { 'content-length': String(novelJson.length) })
+        res.end(novelJson)
+        return
+      }
+      if (pathname.endsWith('/novels/lost-found/files/chapters/ch01.md')) {
+        ch1Hits++
+        if (ch1Hits === 1) {
+          res.writeHead(503)
+          res.end('temporary busy')
+          return
+        }
+        res.writeHead(200, { 'content-length': String(ch1.length) })
+        res.end(ch1)
+        return
+      }
+      if (pathname.endsWith('/books/hash123/bundle.json.gz')) {
+        res.writeHead(200, { 'content-length': String(gz.length) })
+        const mid = Math.floor(gz.length / 2)
+        res.write(gz.subarray(0, mid))
+        setTimeout(() => res.end(gz.subarray(mid)), 30)
+        return
+      }
+      if (pathname.endsWith('/books/hash123/progress.json')) {
+        res.writeHead(200, { 'content-length': String(progressBuf.length) })
+        res.end(progressBuf)
+        return
+      }
+      res.writeHead(404)
+      res.end('Not Found')
+    })
+
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()))
+    const port = (srv.address() as { port: number }).port
+
+    try {
+      const mgr = new CloudSyncManager(dataDir)
+      await mgr.updateConfig({
+        enabled: true,
+        endpoint: `http://127.0.0.1:${port}`,
+        bucket: 'packleader',
+        prefix: 'sync/default',
+        accessKey: 'ak',
+        secretKey: 'sk',
+        pathStyle: true,
+      })
+
+      const pullRes = await mgr.pullNovelProject('lost-found', workDir, 'novel')
+      assert.equal(pullRes.downloaded, 2)
+      assert.equal(ch1Hits, 2, '503 瞬断应自动重试并成功')
+
+      const dlProgress: SyncProgressInfo[] = []
+      const book = await mgr.downloadCloudBook('hash123', (p) => dlProgress.push(p))
+      assert.equal(book.title, '测试长篇')
+      assert.equal(book.lastPara, 3)
+      assert.ok(dlProgress.some((p) => p.label.includes('正在下载云端书籍正文')))
+      assert.equal(dlProgress[dlProgress.length - 1]!.percent, 100)
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()))
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

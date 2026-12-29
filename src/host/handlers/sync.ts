@@ -103,7 +103,9 @@ export async function handleSyncCommand(
     case 'sync-book-download': {
       const contentHash = String(cmd.contentHash ?? '').trim()
       try {
-        const book = await cloudSync.downloadCloudBook(contentHash)
+        const book = await cloudSync.downloadCloudBook(contentHash, (p) => {
+          send({ type: 'sync-progress', requestId: reqId, ...p })
+        })
         const books = await listImportedBooks(dataDir)
         send({ type: 'sync-book-download', requestId: reqId, ok: true, book, books })
       } catch (e) {
@@ -126,7 +128,9 @@ export async function handleSyncCommand(
       const filePath = String(cmd.path ?? '').trim()
       try {
         const imported = await importTxtBook(dataDir, filePath)
-        const r = await cloudSync.uploadBook(imported.id)
+        const r = await cloudSync.uploadBook(imported.id, (p) => {
+          send({ type: 'sync-progress', requestId: reqId, ...p })
+        })
         const [books, cat] = await Promise.all([listImportedBooks(dataDir), cloudSync.listCloudCatalog().catch(() => null)])
         send({
           type: 'sync-book-upload',
@@ -163,7 +167,9 @@ export async function handleSyncCommand(
     case 'sync-novel-pull': {
       const slug = String(cmd.slug ?? '').trim()
       try {
-        const r = await cloudSync.pullNovelProject(slug, getRootDir(), getNovelSubDir())
+        const r = await cloudSync.pullNovelProject(slug, getRootDir(), getNovelSubDir(), (p) => {
+          send({ type: 'sync-progress', requestId: reqId, ...p })
+        })
         send({ type: 'sync-novel-pull', requestId: reqId, ok: true, ...r })
       } catch (e) {
         send({ type: 'sync-novel-pull', requestId: reqId, ok: false, slug, error: (e as Error).message })

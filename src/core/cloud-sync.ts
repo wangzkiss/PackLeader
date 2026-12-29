@@ -150,14 +150,47 @@ export function slugifyNovelTitle(title: string): string {
   return base ? `${base}-${suffix}` : `novel-${suffix}`
 }
 
-/** 原生零依赖 AWS SigV4 S3/MinIO HTTP 客户端 */
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return
+  let nextIdx = 0
+  let firstErr: unknown = null
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (firstErr === null) {
+      const idx = nextIdx++
+      if (idx >= items.length) break
+      try {
+        await worker(items[idx]!, idx)
+      } catch (e) {
+        if (firstErr === null) firstErr = e
+        break
+      }
+    }
+  })
+  await Promise.all(workers)
+  if (firstErr !== null) throw firstErr
+}
+
+const RETRYABLE_HTTP_STATUS = new Set([408, 429, 500, 502, 503, 504])
+
+/** 原生零依赖 AWS SigV4 S3/MinIO HTTP 客户端（支持流式下载进度、活跃超时与瞬断重试） */
 async function s3Fetch(
   cfg: CloudSyncConfig,
   method: 'GET' | 'HEAD' | 'PUT' | 'DELETE',
   objectKey: string,
   body: Buffer = Buffer.alloc(0),
   contentType?: string,
-  timeoutMs = 25_000,
+  timeoutMs = 30_000,
+  onDownloadProgress?: (loaded: number, total: number) => void,
 ): Promise<{ status: number; body: Buffer }> {
   const ep = cfg.endpoint.trim().replace(/\/+$/, '')
   const bucket = cfg.bucket.trim()
@@ -175,44 +208,108 @@ async function s3Fetch(
     targetUrl = new URL(`/${encodedKey}`, `${epUrl.protocol}//${bucket}.${epUrl.host}`)
   }
 
-  const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '')
-  const dateStamp = amzDate.slice(0, 8)
   const payloadHash = sha256Hex(body)
-  const headers: Record<string, string> = {
-    host: targetUrl.host,
-    'x-amz-content-sha256': payloadHash,
-    'x-amz-date': amzDate,
-  }
-  if (contentType) headers['content-type'] = contentType
-
-  const lowerMap = new Map<string, string>()
-  for (const [k, v] of Object.entries(headers)) lowerMap.set(k.toLowerCase(), v.trim())
-  const signedKeys = [...lowerMap.keys()].sort()
-  const canonicalHeaders = signedKeys.map((k) => `${k}:${lowerMap.get(k)}\n`).join('')
-  const signedHeaders = signedKeys.join(';')
+  const region = cfg.region.trim() || 'us-east-1'
   const qs = [...targetUrl.searchParams.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
     .join('&')
-  const canonicalReq = [method, targetUrl.pathname, qs, canonicalHeaders, signedHeaders, payloadHash].join('\n')
-  const region = cfg.region.trim() || 'us-east-1'
-  const scope = `${dateStamp}/${region}/s3/aws4_request`
-  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalReq)].join('\n')
-  const kDate = hmac(`AWS4${cfg.secretKey.trim()}`, dateStamp)
-  const kRegion = hmac(kDate, region)
-  const kService = hmac(kRegion, 's3')
-  const kSigning = hmac(kService, 'aws4_request')
-  const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex')
-  headers.authorization = `AWS4-HMAC-SHA256 Credential=${cfg.accessKey.trim()}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
 
-  const resp = await fetch(targetUrl, {
-    method,
-    headers,
-    body: method === 'PUT' ? new Uint8Array(body) : undefined,
-    signal: AbortSignal.timeout(timeoutMs),
-  })
-  const arr = method === 'HEAD' ? new ArrayBuffer(0) : await resp.arrayBuffer()
-  return { status: resp.status, body: Buffer.from(arr) }
+  const maxAttempts = 3
+  let lastErr: unknown = null
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '')
+    const dateStamp = amzDate.slice(0, 8)
+    const headers: Record<string, string> = {
+      host: targetUrl.host,
+      'x-amz-content-sha256': payloadHash,
+      'x-amz-date': amzDate,
+    }
+    if (contentType) headers['content-type'] = contentType
+
+    const lowerMap = new Map<string, string>()
+    for (const [k, v] of Object.entries(headers)) lowerMap.set(k.toLowerCase(), v.trim())
+    const signedKeys = [...lowerMap.keys()].sort()
+    const canonicalHeaders = signedKeys.map((k) => `${k}:${lowerMap.get(k)}\n`).join('')
+    const signedHeaders = signedKeys.join(';')
+    const canonicalReq = [method, targetUrl.pathname, qs, canonicalHeaders, signedHeaders, payloadHash].join('\n')
+    const scope = `${dateStamp}/${region}/s3/aws4_request`
+    const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalReq)].join('\n')
+    const kDate = hmac(`AWS4${cfg.secretKey.trim()}`, dateStamp)
+    const kRegion = hmac(kDate, region)
+    const kService = hmac(kRegion, 's3')
+    const kSigning = hmac(kService, 'aws4_request')
+    const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex')
+    headers.authorization = `AWS4-HMAC-SHA256 Credential=${cfg.accessKey.trim()}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
+
+    const ac = new AbortController()
+    const idleTimeoutMs = Math.max(30_000, Math.min(timeoutMs, 60_000))
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const armTimer = (ms: number) => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => ac.abort(new Error(`请求超时（${Math.round(ms / 1000)}s）`)), ms)
+    }
+    armTimer(timeoutMs)
+
+    try {
+      const resp = await fetch(targetUrl, {
+        method,
+        headers,
+        body: method === 'PUT' ? new Uint8Array(body) : undefined,
+        signal: ac.signal,
+      })
+
+      let buf: Buffer
+      if (method === 'HEAD') {
+        buf = Buffer.alloc(0)
+      } else if (resp.body) {
+        const total = Number(resp.headers.get('content-length') || 0)
+        const reader = resp.body.getReader()
+        const chunks: Uint8Array[] = []
+        let loaded = 0
+        let lastEmit = 0
+        try {
+          while (true) {
+            armTimer(idleTimeoutMs)
+            const { done, value } = await reader.read()
+            if (done) break
+            if (value && value.byteLength > 0) {
+              chunks.push(value)
+              loaded += value.byteLength
+              if (onDownloadProgress) {
+                const now = Date.now()
+                if (now - lastEmit >= 150 || (total > 0 && loaded >= total)) {
+                  lastEmit = now
+                  onDownloadProgress(loaded, total)
+                }
+              }
+            }
+          }
+        } finally {
+          reader.releaseLock()
+        }
+        buf = Buffer.concat(chunks)
+      } else {
+        buf = Buffer.from(await resp.arrayBuffer())
+      }
+
+      if (timer) clearTimeout(timer)
+      if (RETRYABLE_HTTP_STATUS.has(resp.status) && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 500 * attempt))
+        continue
+      }
+      return { status: resp.status, body: buf }
+    } catch (e) {
+      if (timer) clearTimeout(timer)
+      lastErr = e
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 500 * attempt))
+        continue
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || 'S3 请求失败'))
 }
 
 const SKIP_NOVEL_ENTRIES = new Set(['.index', '.git', 'node_modules', 'exports'])
@@ -424,7 +521,7 @@ export class CloudSyncManager {
     if (!(await this.headExists(bundleKey))) {
       onProgress?.({ phase: 'book', current: 1, total: 3, percent: 35, label: `正在压缩并上传《${bundle.meta.title}》正文…` })
       const gz = gzipSync(Buffer.from(JSON.stringify(bundle), 'utf8'), { level: 6 })
-      const putRes = await s3Fetch(this.cfg, 'PUT', this.key(bundleKey), gz, 'application/gzip', 60_000)
+      const putRes = await s3Fetch(this.cfg, 'PUT', this.key(bundleKey), gz, 'application/gzip', 120_000)
       if (putRes.status < 200 || putRes.status >= 300) {
         throw new Error(`上传书籍正文失败（HTTP ${putRes.status}）`)
       }
@@ -548,18 +645,42 @@ export class CloudSyncManager {
     return { book: merged, direction: 'pushed' }
   }
 
-  /** 从云端下载指定书籍/文章到本地书架（含最新进度与书签） */
-  async downloadCloudBook(contentHash: string): Promise<ImportedBookMeta> {
-    const bundleRes = await s3Fetch(this.cfg, 'GET', this.key(`books/${contentHash}/bundle.json.gz`), Buffer.alloc(0), undefined, 60_000)
+  /** 从云端下载指定书籍/文章到本地书架（含最新进度与书签，支持流式进度回报） */
+  async downloadCloudBook(contentHash: string, onProgress?: SyncProgressCb): Promise<ImportedBookMeta> {
+    onProgress?.({ phase: 'book', current: 0, total: 100, percent: 5, label: '正在连接云端下载书籍正文…' })
+    const bundleRes = await s3Fetch(
+      this.cfg,
+      'GET',
+      this.key(`books/${contentHash}/bundle.json.gz`),
+      Buffer.alloc(0),
+      undefined,
+      60_000,
+      (loaded, total) => {
+        const ratio = total > 0 ? Math.min(1, loaded / total) : 0
+        const percent = total > 0 ? Math.min(78, 10 + Math.round(ratio * 68)) : Math.min(75, 15 + Math.round(loaded / (512 * 1024)))
+        const sizeText = total > 0 ? `${formatBytes(loaded)} / ${formatBytes(total)}` : formatBytes(loaded)
+        onProgress?.({
+          phase: 'book',
+          current: loaded,
+          total: total || loaded,
+          percent,
+          label: `正在下载云端书籍正文… (${sizeText})`,
+        })
+      },
+    )
     if (bundleRes.status < 200 || bundleRes.status >= 300) {
       throw new Error(`下载云端书籍失败（HTTP ${bundleRes.status}）`)
     }
+    onProgress?.({ phase: 'book', current: 82, total: 100, percent: 82, label: '正在解压并解析书籍章节…' })
     const jsonText = gunzipSync(bundleRes.body).toString('utf8')
     const bundle = JSON.parse(jsonText) as BookSyncBundle
+    onProgress?.({ phase: 'book', current: 90, total: 100, percent: 90, label: `正在同步《${bundle.meta.title}》阅读进度…` })
     const progress = await this.getJson<CloudBookProgress>(`books/${contentHash}/progress.json`).catch(() => null)
+    onProgress?.({ phase: 'book', current: 95, total: 100, percent: 95, label: `正在写入本地书架…` })
     const meta = await restoreBookFromBundle(this.dataDir, bundle, progress ?? undefined)
     this.lastSyncAt = Date.now()
     await this.save()
+    onProgress?.({ phase: 'book', current: 100, total: 100, percent: 100, label: `已下载《${meta.title}》` })
     return meta
   }
 
@@ -601,7 +722,7 @@ export class CloudSyncManager {
     const nextFiles: CloudNovelManifest['files'] = {}
     const entries = Object.entries(localFiles)
     const totalCount = Math.max(1, entries.length)
-    let doneCount = 0
+    const toUpload: Array<[string, { absPath: string; sha256: string; size: number; mtimeMs: number }]> = []
 
     for (const [rel, info] of entries) {
       nextFiles[rel] = { sha256: info.sha256, size: info.size, mtimeMs: info.mtimeMs }
@@ -616,16 +737,13 @@ export class CloudSyncManager {
       }
       if (remoteManifest?.files?.[rel]?.sha256 === info.sha256) {
         skipped++
-        doneCount++
-        continue
+      } else {
+        toUpload.push([rel, info])
       }
-      onProgress?.({
-        phase: 'novel',
-        current: doneCount,
-        total: totalCount,
-        percent: Math.min(95, Math.round((doneCount / totalCount) * 90) + 5),
-        label: `上传《${title}》: ${rel}`,
-      })
+    }
+
+    let doneCount = skipped
+    await runWithConcurrency(toUpload, 4, async ([rel, info]) => {
       const buf = await readFile(info.absPath)
       const ct = rel.endsWith('.json') ? 'application/json; charset=utf-8' : 'text/markdown; charset=utf-8'
       const putRes = await s3Fetch(this.cfg, 'PUT', this.key(`novels/${slug}/files/${rel}`), buf, ct)
@@ -634,7 +752,14 @@ export class CloudSyncManager {
       }
       uploaded++
       doneCount++
-    }
+      onProgress?.({
+        phase: 'novel',
+        current: doneCount,
+        total: totalCount,
+        percent: Math.min(95, Math.round((doneCount / totalCount) * 90) + 5),
+        label: `上传《${title}》 (${doneCount}/${totalCount}): ${rel}`,
+      })
+    })
 
     // 全部文件 sha256 一致且文件数未变，直接跳过重写云端清单
     const remoteFileCount = remoteManifest ? Object.keys(remoteManifest.files ?? {}).length : -1
@@ -677,12 +802,14 @@ export class CloudSyncManager {
     return { slug, title, uploaded, skipped, totalFiles: Object.keys(localFiles).length }
   }
 
-  /** 从云端拉取创作小说工程到本地工作目录（本地有未同步改动时自动保留 .conflict 备份） */
+  /** 从云端拉取创作小说工程到本地工作目录（并发下载 + 进度回报，本地有未同步改动时自动保留 .conflict 备份） */
   async pullNovelProject(
     slug: string,
     rootDir: string,
     subDir = 'novel',
+    onProgress?: SyncProgressCb,
   ): Promise<{ slug: string; title: string; downloaded: number; skipped: number; conflicts: string[] }> {
+    onProgress?.({ phase: 'novel', current: 0, total: 1, percent: 5, label: '正在获取云端工程清单…' })
     const manifest = await this.getJson<CloudNovelManifest>(`novels/${slug}/manifest.json`)
     if (!manifest || !manifest.files) {
       throw new Error(`云端未找到创作工程清单：${slug}`)
@@ -690,15 +817,24 @@ export class CloudSyncManager {
     const novelDir = resolve(rootDir, subDir || 'novel')
     await mkdir(novelDir, { recursive: true })
 
-    let downloaded = 0
-    let skipped = 0
-    const conflicts: string[] = []
-
+    const title = manifest.title || slug
+    const validEntries: Array<[string, { sha256: string; size: number; mtimeMs: number }, string]> = []
     for (const [rel, remoteInfo] of Object.entries(manifest.files)) {
       if (rel.includes('..') || rel.startsWith('/')) continue
       const target = resolve(novelDir, rel)
       if (!target.startsWith(novelDir)) continue
+      validEntries.push([rel, remoteInfo, target])
+    }
 
+    const totalCount = Math.max(1, validEntries.length)
+    let downloaded = 0
+    let skipped = 0
+    const conflicts: string[] = []
+    const toDownload: Array<[string, string]> = []
+
+    onProgress?.({ phase: 'novel', current: 0, total: totalCount, percent: 10, label: `正在比对《${title}》本地文件 (${validEntries.length} 个)…` })
+
+    for (const [rel, remoteInfo, target] of validEntries) {
       if (existsSync(target)) {
         const localBuf = await readFile(target)
         const localHash = sha256Hex(localBuf)
@@ -714,7 +850,21 @@ export class CloudSyncManager {
           conflicts.push(rel)
         }
       }
+      toDownload.push([rel, target])
+    }
 
+    let doneCount = skipped
+    if (toDownload.length > 0) {
+      onProgress?.({
+        phase: 'novel',
+        current: doneCount,
+        total: totalCount,
+        percent: Math.min(95, Math.round((doneCount / totalCount) * 85) + 10),
+        label: `正在下载《${title}》 (${toDownload.length} 个文件)…`,
+      })
+    }
+
+    await runWithConcurrency(toDownload, 4, async ([rel, target]) => {
       const res = await s3Fetch(this.cfg, 'GET', this.key(`novels/${slug}/files/${rel}`))
       if (res.status < 200 || res.status >= 300) {
         throw new Error(`拉取 ${rel} 失败（HTTP ${res.status}）`)
@@ -722,10 +872,19 @@ export class CloudSyncManager {
       await mkdir(dirname(target), { recursive: true })
       await writeFile(target, res.body)
       downloaded++
-    }
+      doneCount++
+      onProgress?.({
+        phase: 'novel',
+        current: doneCount,
+        total: totalCount,
+        percent: Math.min(96, Math.round((doneCount / totalCount) * 85) + 10),
+        label: `下载《${title}》 (${doneCount}/${totalCount}): ${rel}`,
+      })
+    })
 
     this.lastSyncAt = Date.now()
     await this.save()
+    onProgress?.({ phase: 'novel', current: totalCount, total: totalCount, percent: 100, label: `《${title}》拉取完成` })
     return { slug, title: manifest.title, downloaded, skipped, conflicts }
   }
 

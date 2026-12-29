@@ -312,10 +312,23 @@ export function UnifiedShelfView({
     return q ? list.filter((c) => c.title.toLowerCase().includes(q)) : list
   }, [cloudBooks, localByHash, q])
 
-  const filteredCloudNovels = useMemo(
-    () => (q ? cloudNovels.filter((n) => n.title.toLowerCase().includes(q)) : cloudNovels),
-    [cloudNovels, q],
-  )
+  const matchedCloudNovel = useMemo(() => {
+    if (!hasProject) return null
+    const localTitle = (projectTitle || '').trim().toLowerCase()
+    if (!localTitle) return null
+    return cloudNovels.find((n) => n.title.trim().toLowerCase() === localTitle) ?? null
+  }, [hasProject, projectTitle, cloudNovels])
+
+  const showLocalProject = useMemo(() => {
+    if (!hasProject) return false
+    if (!q) return true
+    return (projectTitle || '未命名工程').toLowerCase().includes(q)
+  }, [hasProject, projectTitle, q])
+
+  const cloudOnlyNovels = useMemo(() => {
+    const list = matchedCloudNovel ? cloudNovels.filter((n) => n.slug !== matchedCloudNovel.slug) : cloudNovels
+    return q ? list.filter((n) => n.title.toLowerCase().includes(q)) : list
+  }, [cloudNovels, matchedCloudNovel, q])
 
   return (
     <div className="us-wrap">
@@ -345,20 +358,25 @@ export function UnifiedShelfView({
         </button>
       </div>
 
-      {/* 1. 创作工程区（本地工程 + 云端工程） */}
-      {(hasProject || filteredCloudNovels.length > 0) && (
+      {/* 1. 创作工程区（本地工程已与同名云端工程自动合并，仅云端工程单独展示） */}
+      {(showLocalProject || cloudOnlyNovels.length > 0) && (
         <div className="us-section">
-          <div className="us-sec-title">✍️ 创作工程</div>
+          <div className="us-sec-title">
+            ✍️ 创作工程（本地 {showLocalProject ? 1 : 0} · 仅云端 {cloudOnlyNovels.length}）
+          </div>
           <div className="us-grid">
-            {hasProject && (
+            {showLocalProject && (
               <div className="us-card project" onClick={onOpenProject}>
                 <div className="us-card-top">
                   <span className="us-type-pill project">当前工程</span>
-                  <span className="us-sync-pill local">本地</span>
+                  <span className={`us-sync-pill ${matchedCloudNovel ? 'synced' : 'local'}`}>
+                    {matchedCloudNovel ? '☁️ 已同步' : '仅本地'}
+                  </span>
                 </div>
                 <div className="us-card-title">《{projectTitle || '未命名工程'}》</div>
                 <div className="us-card-meta mono">
                   {projectChapterCount ?? 0} 章 · {fmtWan(projectTotalWords ?? 0)}
+                  {matchedCloudNovel?.currentVolume ? ` · ${matchedCloudNovel.currentVolume}` : ''}
                 </div>
                 <div className="us-card-acts" onClick={(e) => e.stopPropagation()}>
                   <button type="button" className="us-mini-btn primary" onClick={onOpenProject}>
@@ -369,17 +387,29 @@ export function UnifiedShelfView({
                     className="us-mini-btn"
                     disabled={syncBusyId === 'novel-upload'}
                     onClick={syncConfig.configured ? onUploadNovel : onOpenSyncConfig}
+                    title={matchedCloudNovel ? '增量上传本地最新修改到云端' : '上传本工程到云端服务器'}
                   >
-                    {syncBusyId === 'novel-upload' ? '上传中…' : '☁️ 上传云端'}
+                    {syncBusyId === 'novel-upload' ? '上传中…' : matchedCloudNovel ? '☁️ 同步' : '☁️ 上传云端'}
                   </button>
+                  {matchedCloudNovel && (
+                    <button
+                      type="button"
+                      className="us-mini-btn"
+                      disabled={syncBusyId === `novel-pull:${matchedCloudNovel.slug}`}
+                      onClick={() => onPullNovel(matchedCloudNovel.slug)}
+                      title="从云端拉取最新版本到本地（冲突文件自动保留 .conflict 备份）"
+                    >
+                      {syncBusyId === `novel-pull:${matchedCloudNovel.slug}` ? '拉取中…' : '↓ 拉取'}
+                    </button>
+                  )}
                 </div>
               </div>
             )}
-            {filteredCloudNovels.map((cn) => (
+            {cloudOnlyNovels.map((cn) => (
               <div className="us-card cloud" key={cn.slug}>
                 <div className="us-card-top">
                   <span className="us-type-pill project">云端工程</span>
-                  <span className="us-sync-pill cloud">☁️ 已在服务器</span>
+                  <span className="us-sync-pill cloud">↓ 未拉取</span>
                 </div>
                 <div className="us-card-title">《{cn.title}》</div>
                 <div className="us-card-meta mono">

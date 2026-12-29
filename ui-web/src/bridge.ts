@@ -187,14 +187,14 @@ export function requestFile(path: string, id: string): void {
     })
 }
 
-/** 打开系统文件选择框（壳实现并把路径用 {t:'files'} 发回来） */
-export function pickFiles(): void {
-  wv?.postMessage(JSON.stringify({ t: 'pick-files' }))
+/** 打开系统文件选择框（壳实现并把路径用 {t:'files'} 发回来）；可传 dir 指定初始目录 */
+export function pickFiles(dir?: string): void {
+  wv?.postMessage(JSON.stringify(dir ? { t: 'pick-files', dir } : { t: 'pick-files' }))
 }
 
-/** 打开系统图片选择框（只筛图片扩展名，壳用 {t:'files'} 发回来） */
-export function pickImages(): void {
-  wv?.postMessage(JSON.stringify({ t: 'pick-images' }))
+/** 打开系统图片选择框（只筛图片扩展名，壳用 {t:'files'} 发回来）；可传 dir 指定初始目录 */
+export function pickImages(dir?: string): void {
+  wv?.postMessage(JSON.stringify(dir ? { t: 'pick-images', dir } : { t: 'pick-images' }))
 }
 
 /** 打开知识库文档选择框（只筛 md/markdown/txt，壳用 {t:'kb-files'} 发回来） */

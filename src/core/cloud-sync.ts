@@ -83,6 +83,16 @@ export interface CloudNovelIndexItem {
   updatedAt: number
 }
 
+export interface SyncProgressInfo {
+  phase: 'novel' | 'book' | 'catalog'
+  current: number
+  total: number
+  percent: number
+  label: string
+}
+
+export type SyncProgressCb = (p: SyncProgressInfo) => void
+
 export interface CloudNovelManifest {
   version: 1
   slug: string
@@ -400,7 +410,11 @@ export class CloudSyncManager {
   }
 
   /** 上传一本本地导入的 TXT 书籍或独立文章到云端（正文按 contentHash 去重只传一次） */
-  async uploadBook(bookId: string): Promise<{ book: ImportedBookMeta; uploadedBundle: boolean }> {
+  async uploadBook(
+    bookId: string,
+    onProgress?: SyncProgressCb,
+  ): Promise<{ book: ImportedBookMeta; uploadedBundle: boolean }> {
+    onProgress?.({ phase: 'book', current: 0, total: 3, percent: 10, label: '正在打包书籍元信息…' })
     const bundle = await exportBookBundle(this.dataDir, bookId)
     const hash = bundle.contentHash
     const bundleKey = `books/${hash}/bundle.json.gz`
@@ -408,14 +422,18 @@ export class CloudSyncManager {
 
     let uploadedBundle = false
     if (!(await this.headExists(bundleKey))) {
+      onProgress?.({ phase: 'book', current: 1, total: 3, percent: 35, label: `正在压缩并上传《${bundle.meta.title}》正文…` })
       const gz = gzipSync(Buffer.from(JSON.stringify(bundle), 'utf8'), { level: 6 })
       const putRes = await s3Fetch(this.cfg, 'PUT', this.key(bundleKey), gz, 'application/gzip', 60_000)
       if (putRes.status < 200 || putRes.status >= 300) {
         throw new Error(`上传书籍正文失败（HTTP ${putRes.status}）`)
       }
       uploadedBundle = true
+    } else {
+      onProgress?.({ phase: 'book', current: 1, total: 3, percent: 55, label: `《${bundle.meta.title}》正文已存在云端，跳过重传` })
     }
 
+    onProgress?.({ phase: 'book', current: 2, total: 3, percent: 80, label: `正在同步《${bundle.meta.title}》阅读进度与书签…` })
     const now = Date.now()
     const progress: CloudBookProgress = {
       title: bundle.meta.title,
@@ -483,6 +501,19 @@ export class CloudSyncManager {
       return { book: merged, direction: 'pulled' }
     }
 
+    // 已经完全一致则直接跳过，不再重复写入 S3
+    const sameProgress =
+      remote &&
+      (remote.title || local.title) === local.title &&
+      (remote.lastChapter ?? 0) === (local.lastChapter ?? 0) &&
+      (remote.lastPara ?? 0) === (local.lastPara ?? 0) &&
+      (remote.bookmarks?.length ?? 0) === (local.bookmarks?.length ?? 0) &&
+      local.cloudSyncedAt &&
+      local.cloudSyncedAt >= localAt
+    if (sameProgress) {
+      return { book: local, direction: 'noop' }
+    }
+
     // 本地进度更新或首次推送：写回云端 progress.json 与 books/index.json
     const now = Date.now()
     const payload: CloudBookProgress = {
@@ -545,6 +576,7 @@ export class CloudSyncManager {
   async uploadNovelProject(
     rootDir: string,
     subDir = 'novel',
+    onProgress?: SyncProgressCb,
   ): Promise<{ slug: string; title: string; uploaded: number; skipped: number; totalFiles: number }> {
     const novelDir = resolve(rootDir, subDir || 'novel')
     const metaPath = join(novelDir, 'novel.json')
@@ -558,6 +590,7 @@ export class CloudSyncManager {
     }
     const title = (novelMeta.title || '未命名工程').trim()
     const slug = slugifyNovelTitle(title)
+    onProgress?.({ phase: 'novel', current: 0, total: 1, percent: 5, label: `正在比对《${title}》本地与云端差异…` })
     const localFiles = await collectNovelProjectFiles(novelDir)
     const remoteManifest = await this.getJson<CloudNovelManifest>(`novels/${slug}/manifest.json`).catch(() => null)
 
@@ -566,8 +599,11 @@ export class CloudSyncManager {
     let chapterCount = 0
     let totalWords = 0
     const nextFiles: CloudNovelManifest['files'] = {}
+    const entries = Object.entries(localFiles)
+    const totalCount = Math.max(1, entries.length)
+    let doneCount = 0
 
-    for (const [rel, info] of Object.entries(localFiles)) {
+    for (const [rel, info] of entries) {
       nextFiles[rel] = { sha256: info.sha256, size: info.size, mtimeMs: info.mtimeMs }
       if (/^chapters\/.+\.md$/i.test(rel)) {
         chapterCount++
@@ -580,8 +616,16 @@ export class CloudSyncManager {
       }
       if (remoteManifest?.files?.[rel]?.sha256 === info.sha256) {
         skipped++
+        doneCount++
         continue
       }
+      onProgress?.({
+        phase: 'novel',
+        current: doneCount,
+        total: totalCount,
+        percent: Math.min(95, Math.round((doneCount / totalCount) * 90) + 5),
+        label: `上传《${title}》: ${rel}`,
+      })
       const buf = await readFile(info.absPath)
       const ct = rel.endsWith('.json') ? 'application/json; charset=utf-8' : 'text/markdown; charset=utf-8'
       const putRes = await s3Fetch(this.cfg, 'PUT', this.key(`novels/${slug}/files/${rel}`), buf, ct)
@@ -589,6 +633,14 @@ export class CloudSyncManager {
         throw new Error(`上传 ${rel} 失败（HTTP ${putRes.status}）`)
       }
       uploaded++
+      doneCount++
+    }
+
+    // 全部文件 sha256 一致且文件数未变，直接跳过重写云端清单
+    const remoteFileCount = remoteManifest ? Object.keys(remoteManifest.files ?? {}).length : -1
+    if (uploaded === 0 && remoteManifest && remoteFileCount === entries.length && remoteManifest.title === title) {
+      onProgress?.({ phase: 'novel', current: totalCount, total: totalCount, percent: 100, label: `《${title}》无改动，已跳过` })
+      return { slug, title, uploaded: 0, skipped, totalFiles: entries.length }
     }
 
     const now = Date.now()
@@ -677,44 +729,94 @@ export class CloudSyncManager {
     return { slug, title: manifest.title, downloaded, skipped, conflicts }
   }
 
-  /** 一键全量同步：同步当前创作工程（如有）+ 全部本地书籍进度与未上传书籍 + 刷新云端目录 */
+  /** 一键全量同步：增量同步当前创作工程（如有）+ 本地书籍（已同步且无改动直接跳过）+ 刷新云端目录 */
   async syncAll(
     rootDir: string,
     subDir = 'novel',
+    onProgress?: SyncProgressCb,
   ): Promise<{
     novel?: { title: string; uploaded: number; skipped: number }
     booksUploaded: number
     progressSynced: number
+    booksSkipped: number
     cloudBooks: CloudBookIndexItem[]
     cloudNovels: CloudNovelIndexItem[]
     localBooks: ImportedBookMeta[]
   }> {
-    let novelRes: { title: string; uploaded: number; skipped: number } | undefined
+    const localBooks = await listImportedBooks(this.dataDir)
     const novelMetaPath = join(resolve(rootDir, subDir || 'novel'), 'novel.json')
-    if (existsSync(novelMetaPath)) {
-      const r = await this.uploadNovelProject(rootDir, subDir)
+    const hasNovel = existsSync(novelMetaPath)
+    const totalSteps = (hasNovel ? 1 : 0) + localBooks.length + 1
+    let step = 0
+
+    let novelRes: { title: string; uploaded: number; skipped: number } | undefined
+    if (hasNovel) {
+      onProgress?.({
+        phase: 'novel',
+        current: step,
+        total: totalSteps,
+        percent: Math.round((step / totalSteps) * 100),
+        label: '正在检查本地创作工程差异…',
+      })
+      const r = await this.uploadNovelProject(rootDir, subDir, (p) => {
+        const subPct = Math.round(((step + p.percent / 100) / totalSteps) * 100)
+        onProgress?.({ phase: 'novel', current: step, total: totalSteps, percent: Math.min(98, subPct), label: p.label })
+      })
       novelRes = { title: r.title, uploaded: r.uploaded, skipped: r.skipped }
+      step++
     }
 
-    const localBooks = await listImportedBooks(this.dataDir)
     let booksUploaded = 0
     let progressSynced = 0
+    let booksSkipped = 0
     for (const b of localBooks) {
+      const basePct = Math.round((step / totalSteps) * 100)
       if (!b.cloudSyncedAt) {
+        onProgress?.({
+          phase: 'book',
+          current: step,
+          total: totalSteps,
+          percent: basePct,
+          label: `正在上传《${b.title}》…`,
+        })
         await this.uploadBook(b.id)
         booksUploaded++
       } else {
-        await this.syncBookProgress(b.id)
-        progressSynced++
+        onProgress?.({
+          phase: 'book',
+          current: step,
+          total: totalSteps,
+          percent: basePct,
+          label: `检查《${b.title}》同步状态…`,
+        })
+        const pr = await this.syncBookProgress(b.id)
+        if (pr.direction === 'noop') booksSkipped++
+        else progressSynced++
       }
+      step++
     }
 
+    onProgress?.({
+      phase: 'catalog',
+      current: step,
+      total: totalSteps,
+      percent: 95,
+      label: '正在刷新云端书架目录…',
+    })
     const catalog = await this.listCloudCatalog()
     const refreshedLocal = await listImportedBooks(this.dataDir)
+    onProgress?.({
+      phase: 'catalog',
+      current: totalSteps,
+      total: totalSteps,
+      percent: 100,
+      label: '同步完成',
+    })
     return {
       novel: novelRes,
       booksUploaded,
       progressSynced,
+      booksSkipped,
       cloudBooks: catalog.books,
       cloudNovels: catalog.novels,
       localBooks: refreshedLocal,

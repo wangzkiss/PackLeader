@@ -419,9 +419,34 @@ export function NovelPanel({
   const [cloudNovels, setCloudNovels] = useState<CloudNovelIndexItem[]>([])
   const [syncModalOpen, setSyncModalOpen] = useState(false)
   const [syncBusyId, setSyncBusyId] = useState('')
+  const [syncProgress, setSyncProgress] = useState<{ percent: number; label: string } | null>(null)
+  const syncWatchdogRef = useRef<number | null>(null)
+  const pendingJumpParaRef = useRef<{ bookId: string | null; chapterNum: number; paraIdx: number } | null>(null)
   const [syncTesting, setSyncTesting] = useState(false)
   const [syncTestResult, setSyncTestResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [syncSaving, setSyncSaving] = useState(false)
+
+  const clearSyncWatchdog = useCallback(() => {
+    if (syncWatchdogRef.current !== null) {
+      window.clearTimeout(syncWatchdogRef.current)
+      syncWatchdogRef.current = null
+    }
+  }, [])
+
+  const armSyncWatchdog = useCallback(
+    (label: string) => {
+      clearSyncWatchdog()
+      syncWatchdogRef.current = window.setTimeout(() => {
+        syncWatchdogRef.current = null
+        setSyncBusyId('')
+        setSyncProgress(null)
+        setBookNotice(`云同步超时（${label}），请检查网络或 S3/MinIO 服务器连接后重试`)
+      }, 45_000)
+    },
+    [clearSyncWatchdog],
+  )
+
+  useEffect(() => clearSyncWatchdog, [clearSyncWatchdog])
 
   const activeBook = useMemo(
     () => (activeBookId ? books.find((b) => b.id === activeBookId) ?? null : null),
@@ -595,8 +620,18 @@ export function NovelPanel({
         return
       }
 
+      if (type === 'sync-progress') {
+        const pct = Math.max(0, Math.min(100, Number(ev.percent ?? 0)))
+        const label = String(ev.label ?? '正在同步…')
+        setSyncProgress({ percent: pct, label })
+        armSyncWatchdog(label)
+        return
+      }
+
       if (type === 'sync-book-upload') {
+        clearSyncWatchdog()
         setSyncBusyId('')
+        setSyncProgress(null)
         if (Array.isArray(ev.books)) setBooks(ev.books as LocalBookItem[])
         if (ev.ok) {
           setBookNotice(ev.uploadedBundle === false ? '已同步最新阅读进度与书签到云端' : '已上传书籍正文与阅读进度到云端')
@@ -608,7 +643,9 @@ export function NovelPanel({
       }
 
       if (type === 'sync-book-download') {
+        clearSyncWatchdog()
         setSyncBusyId('')
+        setSyncProgress(null)
         if (Array.isArray(ev.books)) setBooks(ev.books as LocalBookItem[])
         const book = ev.book as LocalBookItem | undefined
         if (ev.ok && book) {
@@ -625,7 +662,9 @@ export function NovelPanel({
       }
 
       if (type === 'sync-book-delete') {
+        clearSyncWatchdog()
         setSyncBusyId('')
+        setSyncProgress(null)
         if (ev.ok) {
           setBookNotice('已从云端删除该文档')
           refreshCloudCatalog()
@@ -636,11 +675,17 @@ export function NovelPanel({
       }
 
       if (type === 'sync-novel-upload') {
+        clearSyncWatchdog()
         setSyncBusyId('')
+        setSyncProgress(null)
         if (ev.ok) {
           const uploaded = Number(ev.uploaded ?? 0)
           const skipped = Number(ev.skipped ?? 0)
-          setBookNotice(`创作工程已上传云端（新增/更新 ${uploaded} 个文件，跳过未改动 ${skipped} 个）`)
+          setBookNotice(
+            uploaded === 0
+              ? `创作工程已是最新（跳过未改动 ${skipped} 个文件）`
+              : `创作工程已上传云端（新增/更新 ${uploaded} 个文件，跳过未改动 ${skipped} 个）`,
+          )
           refreshCloudCatalog()
         } else {
           setBookNotice(`工程上传失败：${String(ev.error || '未知错误')}`)
@@ -649,7 +694,9 @@ export function NovelPanel({
       }
 
       if (type === 'sync-novel-pull') {
+        clearSyncWatchdog()
         setSyncBusyId('')
+        setSyncProgress(null)
         if (ev.ok) {
           const updated = Number(ev.downloaded ?? 0)
           const conflicts = Array.isArray(ev.conflicts) ? ev.conflicts.length : 0
@@ -666,24 +713,32 @@ export function NovelPanel({
       }
 
       if (type === 'sync-all') {
+        clearSyncWatchdog()
         setSyncBusyId('')
+        setSyncProgress(null)
         if (Array.isArray(ev.localBooks)) setBooks(ev.localBooks as LocalBookItem[])
         if (Array.isArray(ev.cloudBooks)) setCloudBooks(ev.cloudBooks as CloudBookIndexItem[])
         if (Array.isArray(ev.cloudNovels)) setCloudNovels(ev.cloudNovels as CloudNovelIndexItem[])
         if (ev.ok) {
           const parts: string[] = []
-          if (ev.novel) parts.push('创作工程已同步')
+          const novelInfo = ev.novel as { uploaded?: number; skipped?: number } | undefined
+          if (novelInfo) {
+            if ((novelInfo.uploaded ?? 0) > 0) parts.push(`工程更新 ${novelInfo.uploaded} 个文件`)
+            else parts.push('工程无改动已跳过')
+          }
           const up = Number(ev.booksUploaded ?? 0)
           const prog = Number(ev.progressSynced ?? 0)
+          const skp = Number(ev.booksSkipped ?? 0)
           if (up > 0) parts.push(`上传 ${up} 本书`)
           if (prog > 0) parts.push(`进度同步 ${prog} 本`)
+          if (skp > 0) parts.push(`跳过已同步 ${skp} 本`)
           setBookNotice(parts.length > 0 ? `云端同步完成：${parts.join(' · ')}` : '云端已是最新状态')
         } else {
           setBookNotice(`全量同步失败：${String(ev.error || '未知错误')}`)
         }
       }
     })
-  }, [onRefresh, refreshCloudCatalog, syncSaving])
+  }, [armSyncWatchdog, clearSyncWatchdog, onRefresh, refreshCloudCatalog, syncSaving])
 
   // 监听桌面壳选中的 TXT / MD 文件路径并批量导入
   useEffect(() => {
@@ -795,8 +850,10 @@ export function NovelPanel({
       return
     }
     setSyncBusyId('all')
+    setSyncProgress({ percent: 5, label: '正在连接云端并比对差异…' })
+    armSyncWatchdog('全量同步')
     void sendCmd({ cmd: 'sync-all', requestId: `sa-${Date.now()}` })
-  }, [syncConfig.configured])
+  }, [armSyncWatchdog, syncConfig.configured])
 
   const handleUploadNovel = useCallback(() => {
     if (!syncConfig.configured) {
@@ -804,8 +861,10 @@ export function NovelPanel({
       return
     }
     setSyncBusyId('novel-upload')
+    setSyncProgress({ percent: 5, label: '正在比对本地创作工程差异…' })
+    armSyncWatchdog('上传创作工程')
     void sendCmd({ cmd: 'sync-novel-upload', requestId: `snu-${Date.now()}` })
-  }, [syncConfig.configured])
+  }, [armSyncWatchdog, syncConfig.configured])
 
   const handlePullNovel = useCallback(
     (slug: string) => {
@@ -814,9 +873,11 @@ export function NovelPanel({
         return
       }
       setSyncBusyId(`novel-pull:${slug}`)
+      setSyncProgress({ percent: 15, label: '正在从云端拉取创作工程…' })
+      armSyncWatchdog('拉取创作工程')
       void sendCmd({ cmd: 'sync-novel-pull', slug, requestId: `snp-${Date.now()}` })
     },
-    [syncConfig.configured],
+    [armSyncWatchdog, syncConfig.configured],
   )
 
   const handleUploadBook = useCallback(
@@ -826,9 +887,11 @@ export function NovelPanel({
         return
       }
       setSyncBusyId(`book-up:${bookId}`)
+      setSyncProgress({ percent: 10, label: '正在同步书籍与阅读进度…' })
+      armSyncWatchdog('上传书籍')
       void sendCmd({ cmd: 'sync-book-upload', bookId, requestId: `sbu-${Date.now()}` })
     },
-    [syncConfig.configured],
+    [armSyncWatchdog, syncConfig.configured],
   )
 
   const handleDownloadBook = useCallback(
@@ -838,9 +901,11 @@ export function NovelPanel({
         return
       }
       setSyncBusyId(`book-dl:${contentHash}`)
+      setSyncProgress({ percent: 20, label: '正在从云端下载书籍正文…' })
+      armSyncWatchdog('下载云端书籍')
       void sendCmd({ cmd: 'sync-book-download', contentHash, requestId: `sbd-${Date.now()}` })
     },
-    [syncConfig.configured],
+    [armSyncWatchdog, syncConfig.configured],
   )
 
   const handleDeleteCloudBook = useCallback(
@@ -1099,6 +1164,61 @@ export function NovelPanel({
       ttsSource.bookId === (activeBookId ?? null) &&
       selectedChapter?.num === ttsSource.chapterNum,
   )
+
+  /** 边听边读：一键定位并跳转回当前正在朗读的书籍、章节与段落 */
+  const jumpToTtsPosition = useCallback(() => {
+    const src = ttsSourceRef.current
+    if (!src) return
+    const targetIdx = Math.max(0, ttsParaIdx)
+    setShelfViewOpen(false)
+    setTab('chapters')
+    setShowRaw(false)
+    if ((activeBookId ?? null) === src.bookId && selectedChapter?.num === src.chapterNum) {
+      requestAnimationFrame(() => {
+        paraRefs.current.get(targetIdx)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      })
+      return
+    }
+    pendingJumpParaRef.current = { bookId: src.bookId, chapterNum: src.chapterNum, paraIdx: targetIdx }
+    if ((activeBookId ?? null) !== src.bookId) {
+      setActiveBookId(src.bookId)
+      setSelectedChapter(null)
+    }
+    const targetChapters: NovelChapterBrief[] = src.bookId
+      ? (books.find((b) => b.id === src.bookId)?.chapters ?? []).map((c) => ({
+          num: c.num,
+          id: c.id,
+          title: c.title,
+          volume: '',
+          storyTime: '',
+          relPath: '',
+          status: 'committed' as const,
+          words: c.chars,
+          updatedAt: 0,
+        }))
+      : (report?.chapters ?? [])
+    const targetCh = targetChapters.find((c) => c.num === src.chapterNum)
+    if (targetCh) {
+      setSelectedChapter(targetCh)
+      if (src.bookId) loadBookChapter(src.bookId, targetCh.num)
+      else onReadChapter(targetCh.num)
+    }
+  }, [activeBookId, books, loadBookChapter, onReadChapter, report?.chapters, selectedChapter?.num, ttsParaIdx])
+
+  // 当通过「定位朗读」跨书/跨章切回目标章节并加载完成后，自动平滑滚动到正在朗读的段落
+  useEffect(() => {
+    const pend = pendingJumpParaRef.current
+    if (!pend) return
+    if ((activeBookId ?? null) !== pend.bookId) return
+    if (selectedChapter?.num !== pend.chapterNum) return
+    if (effectivePreview?.loading || effectivePreview?.chapter !== pend.chapterNum) return
+    pendingJumpParaRef.current = null
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        paraRefs.current.get(pend.paraIdx)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      })
+    })
+  }, [activeBookId, selectedChapter?.num, effectivePreview?.loading, effectivePreview?.chapter])
 
   const activeVoice = useMemo(
     () => pickDefaultVoice(voices, voiceId, { edgeCliReady }),
@@ -1975,7 +2095,8 @@ export function NovelPanel({
                 className="novel-primary-btn"
                 onClick={() => {
                   onWriteNext()
-                  onClose()
+                  if (ttsState !== 'idle' && onMinimize) onMinimize()
+                  else onClose()
                 }}
                 title="在当前对话中按上下文包续写下一章（沿用当前对话模型）"
               >
@@ -2020,6 +2141,20 @@ export function NovelPanel({
                 </button>
               </>
             )}
+            {ttsState !== 'idle' && (
+              <button
+                type="button"
+                className="usage-refresh-btn"
+                onClick={jumpToTtsPosition}
+                title={
+                  ttsSource
+                    ? `一键跳回正在朗读的位置：《${ttsSource.bookTitle}》第 ${ttsSource.chapterNum} 章`
+                    : '一键跳回正在朗读的段落'
+                }
+              >
+                🎯 定位朗读
+              </button>
+            )}
             {ttsState !== 'idle' && onMinimize && (
               <button
                 type="button"
@@ -2039,7 +2174,15 @@ export function NovelPanel({
                 返回看板
               </button>
             )}
-            <button type="button" className="settings-close" onClick={onClose} title="关闭 (Esc)">
+            <button
+              type="button"
+              className="settings-close"
+              onClick={() => {
+                if (ttsState !== 'idle' && onMinimize) onMinimize()
+                else onClose()
+              }}
+              title={ttsState !== 'idle' ? '收起看板（后台朗读控件继续播放）' : '关闭 (Esc)'}
+            >
               ×
             </button>
           </div>
@@ -2053,7 +2196,8 @@ export function NovelPanel({
                 type="button"
                 className="usage-refresh-btn"
                 onClick={() => {
-                  onClose()
+                  if (ttsState !== 'idle' && onMinimize) onMinimize()
+                  else onClose()
                   onOpenSkills()
                 }}
               >
@@ -2065,6 +2209,18 @@ export function NovelPanel({
           {!immersive && actionFeedback && (
             <div className={`novel-feedback ${actionFeedback.kind}`}>
               <pre className="novel-feedback-pre">{actionFeedback.text}</pre>
+            </div>
+          )}
+
+          {!immersive && syncProgress && (
+            <div className="cs-sync-bar" role="status" aria-live="polite">
+              <div className="cs-sync-bar-head">
+                <span className="cs-sync-bar-label">☁️ {syncProgress.label}</span>
+                <span className="cs-sync-bar-pct mono">{syncProgress.percent}%</span>
+              </div>
+              <div className="cs-sync-bar-track">
+                <div className="cs-sync-bar-fill" style={{ width: `${Math.max(4, syncProgress.percent)}%` }} />
+              </div>
             </div>
           )}
 
@@ -2787,6 +2943,17 @@ export function NovelPanel({
                             <span className="novel-reader-pos mono">
                               {Math.floor(sleepLeftSec / 60)}:{String(sleepLeftSec % 60).padStart(2, '0')}
                             </span>
+                          )}
+
+                          {ttsState !== 'idle' && (
+                            <button
+                              type="button"
+                              className="novel-reader-btn"
+                              onClick={jumpToTtsPosition}
+                              title="一键跳回当前正在朗读的段落（支持边听边自由翻阅后快速回位）"
+                            >
+                              🎯 定位当前段
+                            </button>
                           )}
 
                           {ttsState !== 'idle' && onMinimize && (

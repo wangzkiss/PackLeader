@@ -1051,8 +1051,8 @@ namespace PackLeader
                 }
                 if (t == "register-file-assoc") { HandleRegisterFileAssoc(); return; }
                 if (t == "open-default-apps") { HandleOpenDefaultApps(); return; }
-                if (t == "pick-files") { PickFiles(); return; }
-                if (t == "pick-images") { PickImages(); return; }
+                if (t == "pick-files") { PickFiles(line); return; }
+                if (t == "pick-images") { PickImages(line); return; }
                 if (t == "pick-kb") { PickKnowledge(); return; }
                 if (t == "pick-txt") { PickTxtBook(); return; }
                 if (t == "paste-image") { PasteImage(); return; }
@@ -1492,7 +1492,7 @@ namespace PackLeader
             catch (Exception ex) { Log("pick-folder: " + ex.Message); }
         }
 
-        private void PickFiles()
+        private void PickFiles(string json)
         {
             try
             {
@@ -1501,13 +1501,19 @@ namespace PackLeader
                     dlg.Title = "添加附件 / 图片";
                     dlg.Multiselect = true;
                     dlg.Filter = "所有文件 (*.*)|*.*|图片 (*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp)|*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp";
+                    string initDir = JsonField(json, "dir");
+                    if (!string.IsNullOrEmpty(initDir) && Directory.Exists(initDir))
+                    {
+                        dlg.InitialDirectory = initDir;
+                        dlg.RestoreDirectory = false;
+                    }
                     if (dlg.ShowDialog(this) == DialogResult.OK) PostFiles(dlg.FileNames);
                 }
             }
             catch (Exception ex) { Log("pick-files: " + ex.Message); }
         }
 
-        private void PickImages()
+        private void PickImages(string json)
         {
             try
             {
@@ -1516,6 +1522,12 @@ namespace PackLeader
                     dlg.Title = "添加图片";
                     dlg.Multiselect = true;
                     dlg.Filter = "图片 (*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp)|*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp|所有文件 (*.*)|*.*";
+                    string initDir = JsonField(json, "dir");
+                    if (!string.IsNullOrEmpty(initDir) && Directory.Exists(initDir))
+                    {
+                        dlg.InitialDirectory = initDir;
+                        dlg.RestoreDirectory = false;
+                    }
                     if (dlg.ShowDialog(this) == DialogResult.OK) PostFiles(dlg.FileNames);
                 }
             }

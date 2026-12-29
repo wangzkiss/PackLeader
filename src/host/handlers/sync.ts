@@ -72,7 +72,9 @@ export async function handleSyncCommand(
     case 'sync-book-upload': {
       const bookId = String(cmd.bookId ?? '').trim()
       try {
-        const r = await cloudSync.uploadBook(bookId)
+        const r = await cloudSync.uploadBook(bookId, (p) => {
+          send({ type: 'sync-progress', requestId: reqId, ...p })
+        })
         const [books, cat] = await Promise.all([listImportedBooks(dataDir), cloudSync.listCloudCatalog().catch(() => null)])
         send({
           type: 'sync-book-upload',
@@ -142,7 +144,9 @@ export async function handleSyncCommand(
     }
     case 'sync-novel-upload': {
       try {
-        const r = await cloudSync.uploadNovelProject(getRootDir(), getNovelSubDir())
+        const r = await cloudSync.uploadNovelProject(getRootDir(), getNovelSubDir(), (p) => {
+          send({ type: 'sync-progress', requestId: reqId, ...p })
+        })
         const cat = await cloudSync.listCloudCatalog().catch(() => null)
         send({
           type: 'sync-novel-upload',
@@ -168,7 +172,9 @@ export async function handleSyncCommand(
     }
     case 'sync-all': {
       try {
-        const r = await cloudSync.syncAll(getRootDir(), getNovelSubDir())
+        const r = await cloudSync.syncAll(getRootDir(), getNovelSubDir(), (p) => {
+          send({ type: 'sync-progress', requestId: reqId, ...p })
+        })
         send({ type: 'sync-all', requestId: reqId, ok: true, ...r, config: cloudSync.getConfigView() })
       } catch (e) {
         send({ type: 'sync-all', requestId: reqId, ok: false, error: (e as Error).message })

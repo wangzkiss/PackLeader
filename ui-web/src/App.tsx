@@ -1104,7 +1104,7 @@ export default function App() {
   const acceptDropped = (list: FileList) => {
     const files = Array.from(list)
     if (!files.length) return
-    if (!sendFiles(files)) pickFiles()
+    if (!sendFiles(files)) pickFiles(state.cwd)
   }
   const onDragOver = (e: DragEvent) => {
     if (e.dataTransfer.types.includes('Files')) e.preventDefault()
@@ -1119,7 +1119,7 @@ export default function App() {
     if (!files.length) return
     e.preventDefault()
     if (files.some((f) => f.type.startsWith('image/'))) pasteImage()
-    else if (!sendFiles(files)) pickFiles()
+    else if (!sendFiles(files)) pickFiles(state.cwd)
   }
 
   const runningTool = state.live ? [...state.live.tools].reverse().find((t) => t.status === 'run') : undefined
@@ -1605,7 +1605,7 @@ export default function App() {
               onSettings={openSettings}
               files={state.pendingFiles}
               fileUrls={fileUrls}
-              onAttach={pickFiles}
+              onAttach={() => pickFiles(state.cwd)}
               onRemoveFile={onRemoveFile}
               onPreview={setPreview}
               cwd={state.cwd}

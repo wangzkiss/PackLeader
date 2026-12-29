@@ -255,8 +255,13 @@ export interface ParagraphLyricModel {
 
 const MAJOR_PAUSE_RE = /[。！？!?；;…]/
 const MINOR_PAUSE_RE = /[，,、：:—]/
-const SILENT_MARK_RE = /[\s“”‘’"'（）()《》【】[\]<>「」『』]/
+const SILENT_MARK_RE = /[\s*＊“”‘’"'（）()《》【】[\]<>「」『』]/
 const CLOSING_PUNCT_RE = /^[”’"'）)》】\]>」』。！？!?；;，,、：:—…]+$/
+
+/** 清洗送往 TTS 引擎朗读的文本：剔除半角/全角星号（* / ＊），避免读出“星号” */
+export function sanitizeTtsText(text: string): string {
+  return text.replace(/[*＊]+/g, '').replace(/\s+/g, ' ').trim()
+}
 
 /** 估算单个字符在 TTS 朗读中的相对时长权重（标点包含自然停顿呼吸时长） */
 export function charSpeakWeight(ch: string): number {
@@ -701,6 +706,8 @@ export function requestBackendTts(
   rate: number,
   timeoutMs = 45_000,
 ): Promise<{ dataUrl: string }> {
+  const cleanText = sanitizeTtsText(text)
+  if (!cleanText) return Promise.reject(new Error('朗读文本为空'))
   return new Promise((resolve, reject) => {
     const reqId = `tts-${Date.now()}-${ttsReqSeq++}`
     const timer = window.setTimeout(() => {
@@ -722,6 +729,6 @@ export function requestBackendTts(
         /* ignore non-JSON */
       }
     })
-    void sendCmd({ cmd: 'tts-speak', requestId: reqId, text, voice, rate })
+    void sendCmd({ cmd: 'tts-speak', requestId: reqId, text: cleanText, voice, rate })
   })
 }

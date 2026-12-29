@@ -9,6 +9,7 @@ import {
   requestBackendTts,
   requestInstallSapiAdapter,
   resolveLyricProgressAtWeight,
+  sanitizeTtsText,
   splitParagraphForTtsWithOffsets,
   trackAudioElementProgress,
   trackUtteranceProgress,
@@ -405,10 +406,12 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
         const backendId = voice.backendVoiceId ?? voice.edgeShortName!
         for (const chunkObj of chunks) {
           if (ttsRunIdRef.current !== runId) return false
+          const speakText = sanitizeTtsText(chunkObj.text)
+          if (!speakText) continue
           const { startWeight, spanWeight } = getChunkWeightSpan(paraModel, chunkObj.startChar, chunkObj.endChar)
           updateChunkRatio(startWeight, spanWeight, 0)
           try {
-            const { dataUrl } = await requestBackendTts(chunkObj.text, backendId, ttsRateRef.current)
+            const { dataUrl } = await requestBackendTts(speakText, backendId, ttsRateRef.current)
             if (ttsRunIdRef.current !== runId) return false
             await new Promise<void>((resolve, reject) => {
               const audio = new Audio(dataUrl)
@@ -446,15 +449,17 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
       setTtsState('playing')
       for (const chunkObj of chunks) {
         if (ttsRunIdRef.current !== runId) return false
+        const speakText = sanitizeTtsText(chunkObj.text)
+        if (!speakText) continue
         const { startWeight, spanWeight } = getChunkWeightSpan(paraModel, chunkObj.startChar, chunkObj.endChar)
         updateChunkRatio(startWeight, spanWeight, 0)
         await new Promise<void>((resolve, reject) => {
-          const u = new SpeechSynthesisUtterance(chunkObj.text)
+          const u = new SpeechSynthesisUtterance(speakText)
           if (voice.nativeVoice) u.voice = voice.nativeVoice
           u.lang = voice.lang || 'zh-CN'
           u.rate = ttsRateRef.current
           if (lyricTrackerOffRef.current) lyricTrackerOffRef.current()
-          const offTrack = trackUtteranceProgress(u, chunkObj.text, ttsRateRef.current, (r) =>
+          const offTrack = trackUtteranceProgress(u, speakText, ttsRateRef.current, (r) =>
             updateChunkRatio(startWeight, spanWeight, r),
           )
           lyricTrackerOffRef.current = offTrack

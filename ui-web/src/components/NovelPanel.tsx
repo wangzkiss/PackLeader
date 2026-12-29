@@ -53,6 +53,7 @@ import {
   requestInstallEdgeTts,
   requestInstallSapiAdapter,
   resolveLyricProgressAtWeight,
+  sanitizeTtsText,
   splitParagraphForTtsWithOffsets,
   trackAudioElementProgress,
   trackUtteranceProgress,
@@ -698,7 +699,13 @@ export function NovelPanel({
           reject(new Error('当前环境不支持语音合成'))
           return
         }
-        const u = new SpeechSynthesisUtterance(text)
+        const speakText = sanitizeTtsText(text)
+        if (!speakText) {
+          onRatio?.(1)
+          resolve()
+          return
+        }
+        const u = new SpeechSynthesisUtterance(speakText)
         if (voice) {
           u.voice = voice
           u.lang = voice.lang
@@ -707,7 +714,7 @@ export function NovelPanel({
         }
         u.rate = rate
         if (lyricTrackerOffRef.current) lyricTrackerOffRef.current()
-        const offTrack = onRatio ? trackUtteranceProgress(u, text, rate, onRatio) : null
+        const offTrack = onRatio ? trackUtteranceProgress(u, speakText, rate, onRatio) : null
         lyricTrackerOffRef.current = offTrack
         const cleanup = () => {
           if (offTrack) {
@@ -796,7 +803,7 @@ export function NovelPanel({
         let curVoice = chosenVoice
         let didFallback = false
         // 方案 1 + 2：滑动预取窗口 + 预解码 HTMLAudioElement，彻底消除换行停顿（含连续短对话）
-        const isSpeakable = (s: string) => /[\p{L}\p{N}]/u.test(s)
+        const isSpeakable = (s: string) => /[\p{L}\p{N}]/u.test(sanitizeTtsText(s))
         const prefetchMap = new Map<number, Promise<HTMLAudioElement>>()
         const schedulePrefetch = (fromIdx: number, voiceName: string) => {
           const limit = voiceName.startsWith('sapi:') ? 2 : 3
@@ -806,7 +813,7 @@ export function NovelPanel({
             if (cand.kind === 'hr' || !isSpeakable(cand.text)) continue
             queued++
             if (prefetchMap.has(j)) continue
-            const p = requestBackendTts(cand.text, voiceName, chosenRate).then(({ dataUrl }) => {
+            const p = requestBackendTts(sanitizeTtsText(cand.text), voiceName, chosenRate).then(({ dataUrl }) => {
               const audio = new Audio(dataUrl)
               audio.preload = 'auto'
               try {

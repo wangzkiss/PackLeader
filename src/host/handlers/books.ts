@@ -72,7 +72,7 @@ export async function handleBookTtsCommand(
       return true
     }
     case 'tts-speak': {
-      const text = String(cmd.text ?? '').trim()
+      const text = String(cmd.text ?? '').replace(/[*＊]+/g, '').trim()
       const voice = String(cmd.voice ?? '').trim()
       const rate = Number(cmd.rate ?? 1)
       if (!text) {

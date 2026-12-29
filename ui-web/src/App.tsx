@@ -24,6 +24,7 @@ import {
   type ResizeEdge,
 } from './bridge'
 import { applyAppearance, loadAppearance, stepAppearanceFontSize } from './theme'
+import { loadShortcuts, matchesShortcut, SHORTCUTS_CHANGE_EVENT, type ShortcutMap } from './shortcuts'
 import { loadWebPlugins, saveWebPlugins, type WebPluginItem } from './webPlugins'
 import { initialState, reducer, type QueuedMessage } from './store'
 import { getAgyModelFamily } from '../../src/shared/protocol.ts'
@@ -146,6 +147,9 @@ export default function App() {
   const [proxyStatus, setProxyStatus] = useState<ProxyStatusView | null>(null)
   const [webPlugins, setWebPlugins] = useState<WebPluginItem[]>(() => loadWebPlugins())
   const [webPluginOpenIds, setWebPluginOpenIds] = useState<string[]>([])
+  const [shortcutsMap, setShortcutsMap] = useState<ShortcutMap>(() => loadShortcuts())
+  const shortcutsMapRef = useRef(shortcutsMap)
+  shortcutsMapRef.current = shortcutsMap
   const [viewerOpen, setViewerOpen] = useState(false)
   const viewerOpenRef = useRef(false)
   viewerOpenRef.current = viewerOpen
@@ -530,32 +534,22 @@ export default function App() {
     }
   }, [state.running])
 
-  // Ctrl + 滚轮 / Ctrl + +/-/0 与通用设置「字号」双向同步（11px ~ 18px 对应 85% ~ 130%）
+  // 同步用户自定义快捷键映射
+  useEffect(() => {
+    const onScChanged = () => setShortcutsMap(loadShortcuts())
+    window.addEventListener(SHORTCUTS_CHANGE_EVENT, onScChanged)
+    return () => window.removeEventListener(SHORTCUTS_CHANGE_EVENT, onScChanged)
+  }, [])
+
+  // Ctrl + 滚轮与通用设置「字号」双向同步（11px ~ 18px 对应 85% ~ 130%）
   useEffect(() => {
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey || e.deltaY === 0) return
       e.preventDefault()
       stepAppearanceFontSize(e.deltaY < 0 ? 1 : -1)
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.altKey || e.metaKey) return
-      if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
-        e.preventDefault()
-        stepAppearanceFontSize(1)
-      } else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
-        e.preventDefault()
-        stepAppearanceFontSize(-1)
-      } else if (e.key === '0' || e.code === 'Numpad0') {
-        e.preventDefault()
-        stepAppearanceFontSize('reset')
-      }
-    }
     window.addEventListener('wheel', onWheel, { passive: false })
-    window.addEventListener('keydown', onKey)
-    return () => {
-      window.removeEventListener('wheel', onWheel)
-      window.removeEventListener('keydown', onKey)
-    }
+    return () => window.removeEventListener('wheel', onWheel)
   }, [])
 
   // 会话变化 / 一轮结束：拉轮索引（读模型）
@@ -674,13 +668,16 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
+      if (document.body.dataset.recordingShortcut === '1') return
       if (preview) { setPreview(null); return }
       if (menu) { setMenu(null); return }
       if (folderOpen) { setFolderOpen(false); return }
       if (settingsOpen) { setSettingsOpen(false); return }
+      if (proxyOpen) { setProxyOpen(false); return }
       if (generalOpen) { setGeneralOpen(false); return }
       if (updateOpen) { setUpdateOpen(false); return }
       if (skillsOpen) { setSkillsOpen(false); return }
+      if (usageOpen) { setUsageOpen(false); return }
       if (txtReaderOpen) { setTxtReaderOpen(false); return }
       if (memoryOpen) { setMemoryOpen(false); return }
       if (state.dialog) { dispatch({ type: 'close-dialog' }); return }
@@ -688,7 +685,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [preview, menu, folderOpen, settingsOpen, generalOpen, updateOpen, skillsOpen, state.dialog, state.running, state.sessionId])
+  }, [preview, menu, folderOpen, settingsOpen, proxyOpen, generalOpen, updateOpen, skillsOpen, usageOpen, txtReaderOpen, memoryOpen, state.dialog, state.running, state.sessionId])
 
   const { displayTurns, liveContinuedFrom } = useMemo(() => {
     const merged = mergeContinuedTurns(state.turns)
@@ -1215,6 +1212,130 @@ export default function App() {
     }
   }, [state.cwd, state.sessionId])
 
+  const toggleViewerPane = useCallback(() => {
+    if (viewerOpen && viewerLayout === 'chat-full') {
+      setViewerLayout('split')
+      if (state.cwd && !treeCache[state.cwd]) requestFsDir(state.cwd)
+      return
+    }
+    setViewerOpen((v) => {
+      const next = !v
+      if (next) {
+        setViewerLayout('split')
+        if (state.cwd && !treeCache[state.cwd]) {
+          requestFsDir(state.cwd)
+        }
+      }
+      return next
+    })
+  }, [viewerOpen, viewerLayout, state.cwd, treeCache, requestFsDir])
+
+  // 全局自定义快捷键统一分发（快捷键录制中自动暂停，不干扰录键）
+  useEffect(() => {
+    const onShortcutKey = (e: KeyboardEvent) => {
+      if (document.body.dataset.recordingShortcut === '1') return
+      const sc = shortcutsMapRef.current
+      if (matchesShortcut(e, sc['font-increase'])) {
+        e.preventDefault()
+        stepAppearanceFontSize(1)
+      } else if (matchesShortcut(e, sc['font-decrease'])) {
+        e.preventDefault()
+        stepAppearanceFontSize(-1)
+      } else if (matchesShortcut(e, sc['font-reset'])) {
+        e.preventDefault()
+        stepAppearanceFontSize('reset')
+      } else if (matchesShortcut(e, sc['new-chat'])) {
+        e.preventDefault()
+        newChat()
+      } else if (matchesShortcut(e, sc['focus-composer'])) {
+        e.preventDefault()
+        setSchedulesOpen(false)
+        const ta = document.querySelector<HTMLTextAreaElement>('.composer-input-row textarea')
+        ta?.focus()
+      } else if (matchesShortcut(e, sc['search-sessions'])) {
+        e.preventDefault()
+        const inp = document.querySelector<HTMLInputElement>('input.side-search')
+        inp?.focus()
+        inp?.select()
+      } else if (matchesShortcut(e, sc['stop-run'])) {
+        if (state.running) {
+          e.preventDefault()
+          void sendCmd({ cmd: 'abort', session: state.sessionId })
+        }
+      } else if (matchesShortcut(e, sc['toggle-viewer'])) {
+        e.preventDefault()
+        toggleViewerPane()
+      } else if (matchesShortcut(e, sc['open-settings'])) {
+        e.preventDefault()
+        if (settingsOpen) setSettingsOpen(false)
+        else openSettings()
+      } else if (matchesShortcut(e, sc['open-general'])) {
+        e.preventDefault()
+        setGeneralOpen((v) => !v)
+      } else if (matchesShortcut(e, sc['open-skills'])) {
+        e.preventDefault()
+        setSkillsOpen((v) => !v)
+      } else if (matchesShortcut(e, sc['open-proxy'])) {
+        e.preventDefault()
+        setProxyOpen((v) => {
+          const next = !v
+          if (next) void sendCmd({ cmd: 'proxy-status', withTraffic: true })
+          return next
+        })
+      } else if (matchesShortcut(e, sc['open-memory'])) {
+        e.preventDefault()
+        setMemoryOpen((v) => !v)
+      } else if (matchesShortcut(e, sc['open-usage'])) {
+        e.preventDefault()
+        setUsageOpen((v) => {
+          const next = !v
+          if (next) {
+            setUsageLoading(true)
+            void sendCmd({
+              cmd: 'query-usage',
+              range: usageRange,
+              ...(usageRange === 'month' && usageMonth ? { month: usageMonth } : {}),
+            })
+          }
+          return next
+        })
+      } else if (matchesShortcut(e, sc['open-schedules'])) {
+        e.preventDefault()
+        setSchedulesOpen((v) => {
+          const next = !v
+          if (next) void sendCmd({ cmd: 'schedule-list' })
+          return next
+        })
+      } else if (matchesShortcut(e, sc['open-txt-reader'])) {
+        e.preventDefault()
+        setTxtReaderOpen((v) => !v)
+      } else if (matchesShortcut(e, sc['open-novel'])) {
+        e.preventDefault()
+        if (novelOpen && !novelMinimized) {
+          setNovelOpen(false)
+        } else {
+          setNovelMinimized(false)
+          setNovelOpen(true)
+          setNovelLoading(true)
+          void sendCmd({ cmd: 'novel-status', requestId: ++reqRef.current })
+        }
+      }
+    }
+    window.addEventListener('keydown', onShortcutKey)
+    return () => window.removeEventListener('keydown', onShortcutKey)
+  }, [
+    newChat,
+    state.running,
+    state.sessionId,
+    toggleViewerPane,
+    settingsOpen,
+    openSettings,
+    usageRange,
+    usageMonth,
+    novelOpen,
+    novelMinimized,
+  ])
+
   const startViewerResize = (e: React.MouseEvent) => {
     e.preventDefault()
     const startX = e.clientX
@@ -1300,23 +1421,7 @@ export default function App() {
           setGeneralOpen(true)
         }}
         viewerOpen={viewerOpen && viewerLayout !== 'chat-full'}
-        onToggleViewer={() => {
-          if (viewerOpen && viewerLayout === 'chat-full') {
-            setViewerLayout('split')
-            if (state.cwd && !treeCache[state.cwd]) requestFsDir(state.cwd)
-            return
-          }
-          setViewerOpen((v) => {
-            const next = !v
-            if (next) {
-              setViewerLayout('split')
-              if (state.cwd && !treeCache[state.cwd]) {
-                requestFsDir(state.cwd)
-              }
-            }
-            return next
-          })
-        }}
+        onToggleViewer={toggleViewerPane}
       />
       <div className="body">
         <Sidebar
@@ -1744,7 +1849,7 @@ export default function App() {
         <div className="settings-mask" onClick={() => setGeneralOpen(false)}>
           <div className="settings" onClick={(e) => e.stopPropagation()}>
             <div className="settings-title">通用设置</div>
-            <div className="settings-sub">管理主题、对比度、字号、配色方案与界面字体，修改后立即生效并自动记住。</div>
+            <div className="settings-sub">管理主题、对比度、字号、配色方案、界面字体、悬浮插件与快捷键，修改后立即生效并自动记住。</div>
             <div className="settings-scroll">
               <GeneralSettingsPanel
                 webPlugins={webPlugins}

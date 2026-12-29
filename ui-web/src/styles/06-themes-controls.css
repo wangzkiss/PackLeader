@@ -939,4 +939,160 @@
   border: 1px solid rgba(248, 113, 113, 0.28);
 }
 
+/* ---------------- 全局快捷键设置（与通用设置 / 悬浮插件卡片统一风格） ---------------- */
+.sc-settings {
+  margin-top: 20px;
+}
+
+.sc-notice {
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.sc-notice.info {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.12);
+  border: 1px solid rgba(96, 165, 250, 0.28);
+}
+
+.sc-notice.warn {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.32);
+}
+
+.sc-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sc-group-card {
+  overflow: hidden;
+}
+
+.sc-group-head {
+  padding: 7px 14px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--dim);
+  background: var(--surface-2, rgba(255, 255, 255, 0.025));
+  border-bottom: 1px solid var(--divider, var(--border));
+  letter-spacing: 0.02em;
+}
+
+.sc-row {
+  align-items: center;
+  gap: 12px;
+}
+
+.sc-row-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sc-row-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.sc-row-desc {
+  font-size: 11.5px;
+  color: var(--dim);
+  line-height: 1.4;
+}
+
+.sc-row-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sc-reset-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.sc-reset-btn:hover {
+  color: var(--text);
+  background: var(--btn-hover);
+}
+
+.sc-key-btn {
+  min-width: 96px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-2, var(--border));
+  background: var(--surface-2, rgba(255, 255, 255, 0.03));
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.sc-key-btn:hover {
+  border-color: var(--accent, #3b82f6);
+  background: var(--surface-3, rgba(255, 255, 255, 0.06));
+}
+
+.sc-key-btn.recording {
+  border-color: var(--accent, #3b82f6);
+  background: rgba(59, 130, 246, 0.15);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.22);
+}
+
+.sc-key-btn.empty {
+  border-style: dashed;
+  color: var(--dim);
+}
+
+.sc-kbd-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sc-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 1px solid var(--border-2, rgba(255, 255, 255, 0.14));
+  background: var(--raised, rgba(255, 255, 255, 0.05));
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.28);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1;
+}
+
+.sc-rec-hint {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #93c5fd;
+}
+
+.sc-empty-hint {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
 

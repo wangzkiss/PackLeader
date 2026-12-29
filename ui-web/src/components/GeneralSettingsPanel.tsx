@@ -18,6 +18,7 @@ import {
 import { hasWebView, onHostLine, onShellMessage, openDefaultAppsSettings, registerFileAssoc, sendCmd } from '../bridge'
 import { FontSettings } from './FontSettings'
 import { Select } from './Select'
+import { ShortcutSettings } from './ShortcutSettings'
 import { WebPluginSettings } from './WebPluginSettings'
 import type { WebPluginItem } from '../webPlugins'
 import type { GovernanceConfigPayload } from '../types'
@@ -846,6 +847,9 @@ export function GeneralSettingsPanel({
           onDestroyPlugin={onDestroyWebPlugin}
         />
       )}
+
+      {/* 全局快捷键设置 */}
+      <ShortcutSettings />
     </div>
   )
 }

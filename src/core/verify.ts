@@ -145,6 +145,37 @@ export function looksPassedDespiteExit(output: string): boolean {
   return nodePass || vitest || pytest || cargo || go
 }
 
+/**
+ * 本轮已经成功跑过的 shell 命令里，是否包含这条验证命令。
+ *
+ * 目的很窄：模型刚自己跑完 `npm test` 全绿、用户也让提交了，收尾时再替它跑一遍是纯重复。
+ * 认不出就当作没跑过——宁可多跑一次，也不要因为认错了而漏掉真失败。
+ *
+ * 两条限制：
+ *  - 带管道的命令（`npm test | Select-String`）退出码来自管道末端，不能证明测试通过，不算数
+ *  - 只比命令主体（`npm test` / `cargo test -q`），`cd ui-web && npm test` 这类前置串联也算
+ */
+export function alreadyRanVerifier(passed: readonly string[], v: Verifier): boolean {
+  if (v.run) return false
+  const want = normCmd(v.command ?? v.label)
+  if (!want) return false
+  return passed.some((raw) => {
+    const got = normCmd(raw)
+    if (!got || got.includes('|')) return false
+    return ` ${got} `.includes(` ${want} `)
+  })
+}
+
+/** 小写、去 .cmd/.exe/.bat、去 2>&1、压空白：让 `npm.cmd test` 与 `npm test` 等价 */
+function normCmd(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/\.(?:cmd|exe|bat)\b/g, '')
+    .replace(/2>&1/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 export async function runVerifier(
   v: Verifier,
   opts: { root: string; timeoutMs?: number; signal?: AbortSignal },

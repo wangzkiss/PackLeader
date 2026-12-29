@@ -9,7 +9,7 @@ import { Checkpoints } from '../src/core/checkpoint.ts'
 import { Agent } from '../src/core/loop.ts'
 import { Policy } from '../src/core/policy.ts'
 import { Session } from '../src/core/session.ts'
-import { clipOutput, detectVerifier, looksPassedDespiteExit } from '../src/core/verify.ts'
+import { alreadyRanVerifier, clipOutput, detectVerifier, looksPassedDespiteExit } from '../src/core/verify.ts'
 import { OpenAiClient } from '../src/llm/openai.ts'
 import { createDefaultTools } from '../src/tools/index.ts'
 import { startFakeLlm, type ScriptStep } from './fake-llm.ts'
@@ -119,6 +119,110 @@ test('verify: 超长输出保留头尾（结论在尾部，不能只截头）', 
   // 短输出原样返回，不加任何标记
   assert.equal(clipOutput('ok', ''), 'ok')
   assert.equal(clipOutput('', 'boom'), '[stderr]\nboom')
+})
+
+test('verify: 本轮已经自己跑过同一条命令时不再重复跑', () => {
+  const npm = { label: 'npm test', reason: 'explicit', command: 'npm.cmd test' }
+  // 常规写法：直接跑、带 2>&1、前面串一条 cd
+  assert.equal(alreadyRanVerifier(['npm test'], npm), true)
+  assert.equal(alreadyRanVerifier(['npm.cmd test 2>&1'], npm), true)
+  assert.equal(alreadyRanVerifier(['cd ui-web && npm test'], npm), true)
+
+  // 带管道：退出码来自管道末端，不能证明测试真的跑过了
+  assert.equal(alreadyRanVerifier(['npm test 2>&1 | Select-String -Pattern pass'], npm), false)
+  // 别的命令、别的包管理器
+  assert.equal(alreadyRanVerifier(['npm run build'], npm), false)
+  assert.equal(alreadyRanVerifier(['pnpm test'], npm), false)
+  assert.equal(alreadyRanVerifier([], npm), false)
+
+  // 进程内验证器（novel check）没有 shell 命令，不做匹配
+  const novel = { label: 'novel check', reason: 'novel/novel.json', run: async () => ({ ok: true, label: 'novel check', exitCode: 0, ms: 1, output: '', timedOut: false }) }
+  assert.equal(alreadyRanVerifier(['novel check'], novel), false)
+})
+
+test('e2e: 本轮已经自己跑过 npm test 且通过，收尾时不重复跑', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pl-loop-ranverify-'))
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-data-'))
+  await writeJson(join(root, 'package.json'), { name: 'demo', scripts: { test: 'node check.js' } })
+  await writeFile(
+    join(root, 'check.js'),
+    "const fs = require('fs'); const s = fs.readFileSync('calc.js', 'utf8'); if (!/return a \\+ b/.test(s)) process.exit(1); console.log('ok')",
+    'utf8',
+  )
+
+  const steps: ScriptStep[] = [
+    { toolCalls: [{ id: 'w1', name: 'write', args: { path: 'calc.js', content: 'export const add = (a, b) => {\n  return a + b\n}\n' } }] },
+    // 模型自己跑了一遍测试，通过了
+    { toolCalls: [{ id: 's1', name: 'shell', args: { command: 'npm test' } }] },
+    { text: '改完并验证通过' },
+  ]
+
+  const llmServer = await startFakeLlm(steps)
+  const audit = await Audit.open(join(dataDir, 'audit.sqlite'))
+  const session = await Session.create(dataDir, { cwd: root, model: 'test-model', baseURL: llmServer.url, mode: 'guarded', version: '0.1.0' })
+  const agent = new Agent({
+    session,
+    llm: new OpenAiClient({ baseURL: llmServer.url, apiKey: 'sk-test', model: 'test-model' }),
+    tools: createDefaultTools({ root }),
+    policy: new Policy(root, 'guarded'),
+    broker: new ApprovalBroker('allow'),
+    checkpoints: new Checkpoints(join(dataDir, 'ckpt')),
+    audit,
+    dataDir,
+    maxVerifyRounds: 1,
+  })
+
+  try {
+    await agent.runTurn('给 calc.js 加一个 add 函数并跑测试')
+    assert.equal(session.events.filter((e) => e.kind === 'verify/start').length, 0, '自己跑过了就别再跑一遍')
+  } finally {
+    audit.close()
+    await llmServer.close()
+  }
+})
+
+test('e2e: 跑完测试又改了文件，结论过时 → 照样自动验证', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pl-loop-staleverify-'))
+  const dataDir = await mkdtemp(join(tmpdir(), 'pl-data-'))
+  await writeJson(join(root, 'package.json'), { name: 'demo', scripts: { test: 'node check.js' } })
+  await writeFile(
+    join(root, 'check.js'),
+    "const fs = require('fs'); const s = fs.readFileSync('calc.js', 'utf8'); if (!/return a \\+ b/.test(s)) process.exit(1); console.log('ok')",
+    'utf8',
+  )
+
+  const steps: ScriptStep[] = [
+    { toolCalls: [{ id: 'w1', name: 'write', args: { path: 'calc.js', content: 'export const add = (a, b) => {\n  return a + b\n}\n' } }] },
+    { toolCalls: [{ id: 's1', name: 'shell', args: { command: 'npm test' } }] },
+    // 跑完测试又动了一行：上一次的通过结论作废
+    { toolCalls: [{ id: 'w2', name: 'edit', args: { path: 'calc.js', old: '  return a + b', new: '  return a + b // ok' } }] },
+    { text: '改好了' },
+  ]
+
+  const llmServer = await startFakeLlm(steps)
+  const audit = await Audit.open(join(dataDir, 'audit.sqlite'))
+  const session = await Session.create(dataDir, { cwd: root, model: 'test-model', baseURL: llmServer.url, mode: 'guarded', version: '0.1.0' })
+  const agent = new Agent({
+    session,
+    llm: new OpenAiClient({ baseURL: llmServer.url, apiKey: 'sk-test', model: 'test-model' }),
+    tools: createDefaultTools({ root }),
+    policy: new Policy(root, 'guarded'),
+    broker: new ApprovalBroker('allow'),
+    checkpoints: new Checkpoints(join(dataDir, 'ckpt')),
+    audit,
+    dataDir,
+    maxVerifyRounds: 1,
+  })
+
+  try {
+    await agent.runTurn('给 calc.js 加一个 add 函数并跑测试')
+    const verifies = session.events.filter((e) => e.kind === 'verify/end')
+    assert.equal(verifies.length, 1, '改过文件就必须重新验证')
+    assert.equal((verifies[0] as { ok: boolean }).ok, true)
+  } finally {
+    audit.close()
+    await llmServer.close()
+  }
 })
 
 test('e2e: 改完文件自动跑测试，红了把输出喂回去，改对后通过', async () => {

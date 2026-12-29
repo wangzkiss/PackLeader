@@ -33,7 +33,7 @@ import {
 import { RepeatToolGuard, callSignature } from './guard.ts'
 import type { Attachment, Decision, LlmMessage, ToolCall, ToolResult } from './types.ts'
 import type { DiffPreview } from './diff.ts'
-import { detectVerifier, looksPassedDespiteExit, runVerifier, type VerifyResult } from './verify.ts'
+import { alreadyRanVerifier, detectVerifier, looksPassedDespiteExit, runVerifier, type VerifyResult } from './verify.ts'
 import { estimateCallCostRmb } from './usage.ts'
 import type { HookRunner } from './hooks.ts'
 import { LlmError, type OpenAiClient } from '../llm/openai.ts'
@@ -976,6 +976,8 @@ export class Agent {
     // 验证闭环用的状态
     const maxVerifyRounds = this.opts.maxVerifyRounds ?? 1
     const touched = new Set<string>()
+    // 本轮模型自己跑通过的 shell 命令：收尾时若已经跑过同一条测试就不再重复跑
+    const ranVerifyCmds: string[] = []
     let verifyRound = 0
     let stepBase = 0
 
@@ -1359,6 +1361,8 @@ export class Agent {
             }
             // 只有真的写成功了才算"改过文件"，后面据此决定要不要跑验证，并失效该文件的读去重缓存
             if (result.ok && (call.name === 'write' || call.name === 'edit' || call.name === 'novel_write')) {
+              // 又改了文件，之前跑过的测试结论就过时了
+              ranVerifyCmds.length = 0
               const p = (call.args as Record<string, unknown> | undefined)?.path
               if (typeof p === 'string' && p) {
                 touched.add(p)
@@ -1371,6 +1375,10 @@ export class Agent {
                   touched.add(`novel:${act}`)
                 }
               }
+            }
+            if (result.ok && call.name === 'shell') {
+              const c = (call.args as Record<string, unknown> | undefined)?.command
+              if (typeof c === 'string' && c.trim()) ranVerifyCmds.push(c)
             }
             await session.append({
               kind: 'tool/result',
@@ -1478,7 +1486,7 @@ export class Agent {
         // ---- 验证闭环：这一轮改过文件，就在收尾前跑一遍项目测试 ----
         stepBase += maxSteps
         if (reason !== 'done' || this.signal?.aborted) break
-        const v = await this.maybeVerify(turn, touched, verifyRound, maxVerifyRounds)
+        const v = await this.maybeVerify(turn, touched, verifyRound, maxVerifyRounds, ranVerifyCmds)
         if (!v.retry) break
         verifyRound++
         if (v.message) await session.append({ kind: 'user/message', text: v.message })
@@ -1555,6 +1563,7 @@ export class Agent {
     touched: Set<string>,
     round: number,
     maxVerifyRounds: number,
+    ranCmds: readonly string[] = [],
   ): Promise<{ retry: boolean; message?: string }> {
     const { session, renderer, policy } = this.opts
     if (this.opts.verify === null) return { retry: false }
@@ -1572,6 +1581,12 @@ export class Agent {
           '这一轮改了文件，但没认出项目的测试入口（package.json 的 test script / Cargo.toml / go.mod / pytest），跳过自动验证',
         )
       }
+      return { retry: false }
+    }
+
+    // 本轮模型已经自己跑通同一条命令（比如提交前刚跑过 npm test），收尾时不必再替它跑一遍
+    if (round === 0 && alreadyRanVerifier(ranCmds, verifier)) {
+      renderer?.onNotice?.(`本轮已经自己跑过 \`${verifier.label}\`，跳过自动验证`)
       return { retry: false }
     }
 

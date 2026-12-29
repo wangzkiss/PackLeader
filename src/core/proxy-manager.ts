@@ -105,6 +105,7 @@ export interface ProxyStatusPayload {
   mode: ProxyMode
   coreInstalled: boolean
   corePath: string
+  coreVersion?: string
   mixedPort: number
   controllerUrl: string
   proxyUrl: string
@@ -119,6 +120,7 @@ export interface ProxyStatusPayload {
   activeProfileId: string
   profiles: Array<Omit<ProxyProfile, 'url'> & { hasUrl: boolean; urlMasked?: string }>
   traffic?: { up: number; down: number }
+  trafficTotals?: { up: number; down: number }
   logs: string[]
   lastError?: string
 }
@@ -879,6 +881,7 @@ export class ProxyManager {
   readonly daemonSessionFile: string
   readonly keepAliveFlagFile: string
   readonly trayStopSigFile: string
+  private coreVersion = ''
 
   private cfg: ProxyConfig = { ...DEFAULT_CONFIG, customRules: [], profiles: [] }
   private child: ChildProcess | null = null
@@ -2115,12 +2118,33 @@ export class ProxyManager {
       }
     }
     const corePath = this.resolveCoreBinary()
-    const traffic = withTraffic && this.running ? await this.sampleTraffic() : undefined
+    let traffic: { up: number; down: number } | undefined
+    let trafficTotals: { up: number; down: number } | undefined
+    if (withTraffic && this.running) {
+      const [tr, connData, verData] = await Promise.all([
+        this.sampleTraffic().catch(() => undefined),
+        this.apiFetch<{ uploadTotal?: number; downloadTotal?: number }>('/connections', undefined, 1500).catch(() => null),
+        !this.coreVersion
+          ? this.apiFetch<{ version?: string }>('/version', undefined, 1000).catch(() => null)
+          : Promise.resolve(null),
+      ])
+      traffic = tr
+      if (connData) {
+        trafficTotals = {
+          up: Number(connData.uploadTotal ?? 0),
+          down: Number(connData.downloadTotal ?? 0),
+        }
+      }
+      if (verData?.version) {
+        this.coreVersion = String(verData.version).trim()
+      }
+    }
     return {
       running: this.running,
       mode: this.cfg.mode,
       coreInstalled: Boolean(corePath),
       corePath,
+      ...(this.coreVersion ? { coreVersion: this.coreVersion } : {}),
       mixedPort: this.running ? this.activeMixedPort : this.cfg.mixedPort,
       controllerUrl: this.activeControllerUrl,
       proxyUrl: this.currentProxyUrl(),
@@ -2145,6 +2169,7 @@ export class ProxyManager {
         ...(p.url ? { urlMasked: maskSubscriptionUrl(p.url) } : {}),
       })),
       ...(traffic ? { traffic } : {}),
+      ...(trafficTotals ? { trafficTotals } : {}),
       logs: this.logs.slice(-60),
       ...(this.lastError ? { lastError: this.lastError } : {}),
     }

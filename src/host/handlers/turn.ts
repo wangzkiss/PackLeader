@@ -611,6 +611,18 @@ export function createTurnController(ctx: TurnControllerCtx): TurnController {
       try {
         const turnRenderer = createRunRenderer(run)
         const eff = sessionLlmConfig(targetSession)
+        // 首轮发送消息时永久锁定当前会话的模型与供应商，避免之后在设置里修改全局默认模型时把本会话覆盖
+        if (!targetSession.meta.model || !targetSession.meta.providerId) {
+          targetSession.meta = {
+            ...targetSession.meta,
+            providerId: eff.providerId,
+            model: eff.model,
+          }
+          void Session.setMeta(opts.dataDir, targetSession.id, {
+            providerId: eff.providerId,
+            model: eff.model,
+          }).catch(() => {})
+        }
         const apiStyle = resolveApiStyle(eff.baseURL, eff.provider?.api)
         const externalRunner = findTurnRunner(apiStyle)
         turnAgent = externalRunner

@@ -24,6 +24,7 @@ export interface ProxyStatusView {
   mode: 'rule' | 'global' | 'direct'
   coreInstalled: boolean
   corePath: string
+  coreVersion?: string
   mixedPort: number
   controllerUrl: string
   proxyUrl: string
@@ -38,6 +39,7 @@ export interface ProxyStatusView {
   activeProfileId: string
   profiles: ProxyProfileView[]
   traffic?: { up: number; down: number }
+  trafficTotals?: { up: number; down: number }
   logs: string[]
   lastError?: string
 }
@@ -77,10 +79,53 @@ interface ProxyCoreProgressView {
 
 function fmtBytes(b: number): string {
   if (!Number.isFinite(b) || b <= 0) return '0 B'
-  if (b < 1024) return `${b} B`
+  if (b < 1024) return `${Math.round(b)} B`
   if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`
   if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`
   return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
+function fmtSpeedParts(bytesPerSec: number): { value: string; unit: string } {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return { value: '0.0', unit: 'KB/s' }
+  if (bytesPerSec < 1024) return { value: `${Math.round(bytesPerSec)}`, unit: 'B/s' }
+  if (bytesPerSec < 1024 * 1024) return { value: (bytesPerSec / 1024).toFixed(1), unit: 'KB/s' }
+  return { value: (bytesPerSec / (1024 * 1024)).toFixed(2), unit: 'MB/s' }
+}
+
+function fmtSpeedText(bytesPerSec: number): string {
+  const { value, unit } = fmtSpeedParts(bytesPerSec)
+  return `${value} ${unit}`
+}
+
+const SPARK_LEN = 26
+
+function TrafficSparkline({ samples, gradId }: { samples: number[]; gradId: string }) {
+  const w = 180
+  const h = 34
+  const padTop = 4
+  const padBottom = 3
+  const list = samples.length >= 2 ? samples : [0, 0]
+  const maxVal = Math.max(1024, ...list)
+  const pts = list.map((v, i) => {
+    const x = (i / (list.length - 1)) * w
+    const ratio = Math.max(0, Math.min(1, v / maxVal))
+    const y = h - padBottom - ratio * (h - padTop - padBottom)
+    return { x, y }
+  })
+  const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
+  const areaPath = `${linePath} L${w},${h} L0,${h} Z`
+  return (
+    <svg className="px-spark-svg" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden>
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.32" />
+          <stop offset="100%" stopColor="#3b82f6" stopOpacity="0.02" />
+        </linearGradient>
+      </defs>
+      <path d={areaPath} fill={`url(#${gradId})`} />
+      <path d={linePath} fill="none" stroke="#60a5fa" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" />
+    </svg>
+  )
 }
 
 function fmtExpire(sec: number): string {
@@ -122,6 +167,9 @@ export function ProxyModal({
   const [conns, setConns] = useState<ProxyConnView[]>([])
   const [connFilter, setConnFilter] = useState('')
   const [connTotals, setConnTotals] = useState({ up: 0, down: 0 })
+  const [upSamples, setUpSamples] = useState<number[]>(() => new Array<number>(SPARK_LEN).fill(0))
+  const [downSamples, setDownSamples] = useState<number[]>(() => new Array<number>(SPARK_LEN).fill(0))
+  const [peakSpeed, setPeakSpeed] = useState({ up: 0, down: 0 })
   const [busy, setBusy] = useState(false)
   const [coreInstalling, setCoreInstalling] = useState(false)
   const [coreProgress, setCoreProgress] = useState<ProxyCoreProgressView | null>(null)
@@ -168,6 +216,26 @@ export function ProxyModal({
         setStatus(st)
         setBusy(false)
         setCoreProgress(null)
+        if (!st.running) {
+          setUpSamples(new Array<number>(SPARK_LEN).fill(0))
+          setDownSamples(new Array<number>(SPARK_LEN).fill(0))
+          setPeakSpeed({ up: 0, down: 0 })
+          setConnTotals({ up: 0, down: 0 })
+        } else {
+          if (st.traffic) {
+            const up = Math.max(0, Number(st.traffic.up || 0))
+            const down = Math.max(0, Number(st.traffic.down || 0))
+            setUpSamples((prev) => [...prev.slice(-(SPARK_LEN - 1)), up])
+            setDownSamples((prev) => [...prev.slice(-(SPARK_LEN - 1)), down])
+            setPeakSpeed((prev) => ({ up: Math.max(prev.up, up), down: Math.max(prev.down, down) }))
+          }
+          if (st.trafficTotals) {
+            setConnTotals({
+              up: Math.max(0, Number(st.trafficTotals.up || 0)),
+              down: Math.max(0, Number(st.trafficTotals.down || 0)),
+            })
+          }
+        }
         if (rulesSavingRef.current) {
           rulesSavingRef.current = false
           setRulesSaveState('saved')
@@ -227,6 +295,15 @@ export function ProxyModal({
     if (tab === 'conns') void sendCmd({ cmd: 'proxy-connections' })
   }, [tab, status?.running])
 
+  // 概览页运行中时每 1.5s 实时采样上传/下载速率与累计流量，驱动折线图
+  useEffect(() => {
+    if (!status?.running || tab !== 'overview') return
+    const timer = window.setInterval(() => {
+      void sendCmd({ cmd: 'proxy-status', withTraffic: true })
+    }, 1500)
+    return () => window.clearInterval(timer)
+  }, [status?.running, tab])
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
@@ -264,7 +341,9 @@ export function ProxyModal({
           <div className="px-head-left">
             <span className={`px-dot${status?.running ? ' on' : ''}`} />
             <span className="px-title">网络代理</span>
-            <span className="px-subtitle">Mihomo</span>
+            <span className="px-subtitle mono">
+              {status?.coreVersion ? `Mihomo ${status.coreVersion.replace(/^v?/i, 'v')}` : 'Mihomo'}
+            </span>
             {status?.running && (
               <span className="px-pill ok mono">127.0.0.1:{status.mixedPort}</span>
             )}
@@ -305,136 +384,248 @@ export function ProxyModal({
         </div>
 
         <div className="px-body">
-          {tab === 'overview' && (
+          {tab === 'overview' && (() => {
+            const upNow = status?.running ? (status.traffic?.up ?? 0) : 0
+            const downNow = status?.running ? (status.traffic?.down ?? 0) : 0
+            const upParts = fmtSpeedParts(upNow)
+            const downParts = fmtSpeedParts(downNow)
+            const totalUp = status?.trafficTotals?.up ?? connTotals.up
+            const totalDown = status?.trafficTotals?.down ?? connTotals.down
+            const toggleStartStop = () => {
+              if (busy || coreInstalling) return
+              setBusy(true)
+              void sendCmd({ cmd: status?.running ? 'proxy-stop' : 'proxy-start' })
+            }
+            return (
             <div className="px-section-stack">
-              <div className={`px-hero${status?.running ? ' running' : ''}`}>
-                <div className="px-hero-top">
-                  <div className="px-hero-info">
-                    <div className="px-hero-state">
-                      <span>{status?.running ? '代理运行中' : '代理已停止'}</span>
-                      {status?.traffic && (
-                        <span className="px-speed mono">
-                          ↑ {fmtBytes(status.traffic.up)}/s · ↓ {fmtBytes(status.traffic.down)}/s
+              {/* 顶部三列 Bento 卡片：状态主控 + 上传速率 + 下载速率 */}
+              <div className="px-bento-top">
+                <div className={`px-status-card${status?.running ? ' running' : ''}`}>
+                  <div className="px-status-main">
+                    <div className="px-status-left">
+                      <div className="px-status-eyebrow">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+                          <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.3" />
+                          <path d="M8 8l2.8-2.4M5 10.6h6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                        </svg>
+                        <span>状态</span>
+                        <span className={`px-state-chip${status?.running ? ' on' : ''}`}>
+                          {status?.running ? '运行中' : '已停止'}
                         </span>
-                      )}
+                      </div>
+
+                      <div className="px-addr-row">
+                        <span className="px-addr-val mono">
+                          127.0.0.1:{status?.mixedPort ?? 17890}
+                        </span>
+                        <span className="px-proto-tag mono">http</span>
+                        {status?.running && (
+                          <button
+                            type="button"
+                            className="px-outbound-btn"
+                            onClick={() => setTab('nodes')}
+                            title="查看与切换当前策略组出站节点"
+                          >
+                            出站详情
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="px-hero-sub mono">
-                      {status?.running
-                        ? `${status.proxyUrl}${status.chainEnabled ? ` · 🚀 前置中转 → 🔗 链式落地 (${status.chainLandingGroup})` : ''}${status.independentTray !== false ? ' · 独立进程驻留托盘（退出/更新不断流）' : ''}`
-                        : status?.independentTray !== false
-                          ? '启动后以独立进程驻留系统托盘，主界面退出或自动更新时不中断代理'
-                          : '由 PackLeader 内置托管 Mihomo 内核，停止或退出自动还原网络'}
+
+                    <button
+                      type="button"
+                      className={`px-power-btn${status?.running ? ' on' : ''}${busy || coreInstalling ? ' busy' : ''}`}
+                      disabled={busy || coreInstalling}
+                      onClick={toggleStartStop}
+                      title={status?.running ? '停止网络代理' : '启动网络代理'}
+                      aria-label={status?.running ? '停止网络代理' : '启动网络代理'}
+                    >
+                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden>
+                        <path
+                          d="M12 3.5v8M7.05 6.45a7.5 7.5 0 1 0 9.9 0"
+                          stroke="currentColor"
+                          strokeWidth="2.1"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </button>
+                  </div>
+
+                  <div className="px-status-foot">
+                    <div className="px-status-meta">
+                      {status?.chainEnabled ? (
+                        <div className="px-status-line">
+                          前置中转 → 链式落地 [{status.chainLandingGroup || 'US'}]
+                        </div>
+                      ) : (
+                        <div className="px-status-line">
+                          {status?.running ? 'Mihomo 本地代理服务已就绪' : '由 PackLeader 内置托管 Mihomo 内核'}
+                        </div>
+                      )}
+                      <div className="px-status-sub">
+                        {status?.independentTray !== false
+                          ? '独立进程驻留托盘（退出/更新不断流）'
+                          : '随主界面退出自动停止并还原网络'}
+                      </div>
+                    </div>
+
+                    <div className="px-status-acts">
+                      <button
+                        type="button"
+                        className={`px-tray-keep-btn${status?.independentTray !== false ? ' on' : ''}`}
+                        title={
+                          status?.independentTray !== false
+                            ? '已开启独立进程与系统托盘驻留：主界面退出或更新时不关闭网络代理（点击切换）'
+                            : '当前跟随主界面退出而关闭；点击开启「独立进程驻留系统托盘」'
+                        }
+                        onClick={() =>
+                          void sendCmd({
+                            cmd: 'proxy-settings',
+                            independentTray: !(status?.independentTray !== false),
+                          })
+                        }
+                      >
+                        <span className="px-tray-keep-dot" />
+                        <span>{status?.independentTray !== false ? '独立托盘驻留' : '随主程序退出'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`px-hero-btn${status?.running ? ' stop' : ' start'}`}
+                        disabled={busy || coreInstalling}
+                        onClick={toggleStartStop}
+                      >
+                        {busy
+                          ? coreProgress?.phase === 'extracting'
+                            ? '解压内核…'
+                            : coreProgress?.phase === 'resolving'
+                              ? '获取内核…'
+                              : coreProgress?.phase === 'downloading'
+                                ? coreProgress.percent !== undefined
+                                  ? `下载 ${coreProgress.percent}%`
+                                  : '下载中…'
+                                : '处理中…'
+                          : status?.running
+                            ? '停止代理'
+                            : '启动代理'}
+                      </button>
                     </div>
                   </div>
-                  <div className="px-hero-actions">
-                    <button
-                      type="button"
-                      className={`px-tray-keep-btn${status?.independentTray !== false ? ' on' : ''}`}
-                      title={
-                        status?.independentTray !== false
-                          ? '已开启独立进程与系统托盘驻留：主界面退出或更新时不关闭网络代理，可在系统托盘独立控制/停止（点击切换）'
-                          : '当前跟随主界面退出而关闭；点击开启「独立进程驻留系统托盘」'
-                      }
-                      onClick={() =>
-                        void sendCmd({
-                          cmd: 'proxy-settings',
-                          independentTray: !(status?.independentTray !== false),
-                        })
-                      }
-                    >
-                      <span className="px-tray-keep-dot" />
-                      <span>{status?.independentTray !== false ? '独立托盘驻留' : '随主程序退出'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`px-hero-btn${status?.running ? ' stop' : ' start'}`}
-                      disabled={busy || coreInstalling}
-                      onClick={() => {
-                        setBusy(true)
-                        void sendCmd({ cmd: status?.running ? 'proxy-stop' : 'proxy-start' })
-                      }}
-                    >
-                      {busy
-                        ? coreProgress?.phase === 'extracting'
-                          ? '解压内核…'
-                          : coreProgress?.phase === 'resolving'
-                            ? '获取内核…'
-                            : coreProgress?.phase === 'downloading'
-                              ? coreProgress.percent !== undefined
-                                ? `下载内核 ${coreProgress.percent}%`
-                                : '下载内核…'
-                              : '处理中…'
-                        : status?.running
-                          ? '停止代理'
-                          : '启动代理'}
-                    </button>
+
+                  {coreProgress && (
+                    <div className="px-dl-box" role="progressbar" aria-valuenow={coreProgress.percent} aria-valuemin={0} aria-valuemax={100}>
+                      <div className="px-dl-top">
+                        <span className="px-dl-msg">{coreProgress.message}</span>
+                        <span className="px-dl-meta mono">
+                          {coreProgress.phase === 'downloading' ? (
+                            <>
+                              {coreProgress.percent !== undefined && <span>{coreProgress.percent}%</span>}
+                              {coreProgress.received !== undefined && coreProgress.received > 0 && (
+                                <span>
+                                  {fmtBytes(coreProgress.received)}
+                                  {coreProgress.total ? ` / ${fmtBytes(coreProgress.total)}` : ''}
+                                </span>
+                              )}
+                              {coreProgress.speed !== undefined && coreProgress.speed > 0 && (
+                                <span>{fmtBytes(coreProgress.speed)}/s</span>
+                              )}
+                            </>
+                          ) : coreProgress.phase === 'extracting' ? (
+                            <span>解压中…</span>
+                          ) : coreProgress.phase === 'done' ? (
+                            <span>启动中…</span>
+                          ) : (
+                            <span>连接中…</span>
+                          )}
+                        </span>
+                      </div>
+                      <div className="px-dl-track">
+                        <div
+                          className={`px-dl-fill${
+                            coreProgress.phase !== 'downloading' || coreProgress.percent === undefined
+                              ? ' indeterminate'
+                              : ''
+                          }`}
+                          style={
+                            coreProgress.phase === 'downloading' && coreProgress.percent !== undefined
+                              ? { width: `${Math.max(2, coreProgress.percent)}%` }
+                              : undefined
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 上传实时速率卡片 */}
+                <div className="px-traffic-card">
+                  <div className="px-traffic-head">
+                    <span className="px-traffic-title">↑ 上传</span>
+                    <span className="px-traffic-peak mono">峰值 {fmtSpeedText(peakSpeed.up)}</span>
+                  </div>
+                  <div className="px-traffic-val-row mono">
+                    <span className="px-traffic-val">{upParts.value}</span>
+                    <span className="px-traffic-unit">{upParts.unit}</span>
+                  </div>
+                  <div className="px-traffic-total mono">累计 {fmtBytes(totalUp)}</div>
+                  <div className="px-spark-wrap">
+                    <TrafficSparkline samples={upSamples} gradId="pxUpGrad" />
                   </div>
                 </div>
 
-                {coreProgress && (
-                  <div className="px-dl-box" role="progressbar" aria-valuenow={coreProgress.percent} aria-valuemin={0} aria-valuemax={100}>
-                    <div className="px-dl-top">
-                      <span className="px-dl-msg">{coreProgress.message}</span>
-                      <span className="px-dl-meta mono">
-                        {coreProgress.phase === 'downloading' ? (
-                          <>
-                            {coreProgress.percent !== undefined && <span>{coreProgress.percent}%</span>}
-                            {coreProgress.received !== undefined && coreProgress.received > 0 && (
-                              <span>
-                                {fmtBytes(coreProgress.received)}
-                                {coreProgress.total ? ` / ${fmtBytes(coreProgress.total)}` : ''}
-                              </span>
-                            )}
-                            {coreProgress.speed !== undefined && coreProgress.speed > 0 && (
-                              <span>{fmtBytes(coreProgress.speed)}/s</span>
-                            )}
-                          </>
-                        ) : coreProgress.phase === 'extracting' ? (
-                          <span>解压中…</span>
-                        ) : coreProgress.phase === 'done' ? (
-                          <span>启动中…</span>
-                        ) : (
-                          <span>连接中…</span>
-                        )}
-                      </span>
-                    </div>
-                    <div className="px-dl-track">
-                      <div
-                        className={`px-dl-fill${
-                          coreProgress.phase !== 'downloading' || coreProgress.percent === undefined
-                            ? ' indeterminate'
-                            : ''
-                        }`}
-                        style={
-                          coreProgress.phase === 'downloading' && coreProgress.percent !== undefined
-                            ? { width: `${Math.max(2, coreProgress.percent)}%` }
-                            : undefined
-                        }
-                      />
-                    </div>
+                {/* 下载实时速率卡片 */}
+                <div className="px-traffic-card">
+                  <div className="px-traffic-head">
+                    <span className="px-traffic-title">↓ 下载</span>
+                    <span className="px-traffic-peak mono">峰值 {fmtSpeedText(peakSpeed.down)}</span>
                   </div>
-                )}
+                  <div className="px-traffic-val-row mono">
+                    <span className="px-traffic-val">{downParts.value}</span>
+                    <span className="px-traffic-unit">{downParts.unit}</span>
+                  </div>
+                  <div className="px-traffic-total mono">累计 {fmtBytes(totalDown)}</div>
+                  <div className="px-spark-wrap">
+                    <TrafficSparkline samples={downSamples} gradId="pxDownGrad" />
+                  </div>
+                </div>
+              </div>
 
-                <div className="px-mode-bar">
+              {/* 独立一行：路由模式 */}
+              <div className="px-mode-card">
+                <div className="px-mode-left">
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden>
+                    <circle cx="4" cy="3.5" r="1.6" stroke="currentColor" strokeWidth="1.3" />
+                    <circle cx="12" cy="3.5" r="1.6" stroke="currentColor" strokeWidth="1.3" />
+                    <circle cx="8" cy="12.5" r="1.6" stroke="currentColor" strokeWidth="1.3" />
+                    <path d="M4 5.1v1.4c0 1.3 1.2 2.2 4 2.2s4-.9 4-2.2V5.1M8 8.7v2.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                  </svg>
                   <span className="px-mode-lbl">路由模式</span>
-                  <div className="px-seg">
-                    {(
-                      [
-                        ['rule', '规则分流'],
-                        ['global', '全局代理'],
-                        ['direct', '全部直连'],
-                      ] as const
-                    ).map(([m, label]) => (
+                </div>
+                <div className="px-seg">
+                  {(
+                    [
+                      ['rule', '规则分流'],
+                      ['global', '全局代理'],
+                      ['direct', '全部直连'],
+                    ] as const
+                  ).map(([m, label]) => {
+                    const active = (status?.mode ?? 'rule') === m
+                    return (
                       <button
                         key={m}
                         type="button"
-                        className={`px-seg-btn${(status?.mode ?? 'rule') === m ? ' active' : ''}`}
+                        className={`px-seg-btn${active ? ' active' : ''}`}
                         onClick={() => void sendCmd({ cmd: 'proxy-settings', mode: m })}
                       >
-                        {label}
+                        {active && (
+                          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
+                            <circle cx="8" cy="8" r="6.2" fill="currentColor" fillOpacity="0.92" />
+                            <path d="M5.2 8.2 7.1 10l3.7-4" stroke="#1d4ed8" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                        )}
+                        <span>{label}</span>
                       </button>
-                    ))}
-                  </div>
+                    )
+                  })}
                 </div>
               </div>
 
@@ -573,12 +764,16 @@ export function ProxyModal({
                 </div>
               </div>
 
-              <div className="px-card compact">
+              <div className="px-card compact px-core-card">
                 <div className="px-row">
-                  <span className="px-hint">
-                    内核：
+                  <span className="px-hint px-core-head">
+                    <span>内核状态：</span>
                     {status?.coreInstalled ? (
-                      <span className="px-ok mono">已就绪 ({status.corePath})</span>
+                      <>
+                        <span className="px-core-ok-dot" aria-hidden>✓</span>
+                        <span className="px-ok">已就绪</span>
+                        <span className="px-core-path-tag mono">[{status.corePath}]</span>
+                      </>
                     ) : (
                       '未下载（点启动自动从更新源或 GitHub 官方拉取）'
                     )}
@@ -604,13 +799,23 @@ export function ProxyModal({
                   )}
                 </div>
                 <div className="px-inline-form">
-                  <input
-                    type="text"
-                    className="px-input mono"
-                    placeholder="可选：手动指定本机 mihomo.exe 完整路径…"
-                    value={corePathDraft}
-                    onChange={(e) => setCorePathDraft(e.target.value)}
-                  />
+                  <div className="px-input-wrap">
+                    <svg className="px-input-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+                      <path
+                        d="M2.2 4.2A1.2 1.2 0 0 1 3.4 3h2.8l1.2 1.4h5.2a1.2 1.2 0 0 1 1.2 1.2v6.2a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2V4.2Z"
+                        stroke="currentColor"
+                        strokeWidth="1.25"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <input
+                      type="text"
+                      className="px-input mono with-ico"
+                      placeholder="可选：手动指定本机 mihomo.exe 完整路径…"
+                      value={corePathDraft}
+                      onChange={(e) => setCorePathDraft(e.target.value)}
+                    />
+                  </div>
                   <button
                     type="button"
                     className="px-btn"
@@ -621,7 +826,8 @@ export function ProxyModal({
                 </div>
               </div>
             </div>
-          )}
+            )
+          })()}
 
           {tab === 'nodes' && (
             <div className="px-section-stack">

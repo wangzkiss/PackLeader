@@ -781,6 +781,7 @@ async function main(): Promise<void> {
       reasoning: eff.reasoning,
       providers: providerList.map(publicProvider),
       activeProvider: eff.providerId,
+      defaultProvider: activeId,
       usage: sessionUsage(),
       contextWindow: eff.contextWindow ?? contextWindowFor(sessionUsage().latestModel),
       historyCount: session.events.length,

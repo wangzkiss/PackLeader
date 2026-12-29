@@ -78,6 +78,7 @@ export interface State {
   model: string
   providers: Provider[]
   activeProvider: string
+  defaultProvider: string
   hasKey: boolean
   apiKeyMasked: string
   usage: Usage
@@ -211,6 +212,7 @@ export const initialState = (): State => ({
   model: '',
   providers: [],
   activeProvider: '',
+  defaultProvider: '',
   hasKey: false,
   apiKeyMasked: '',
   usage: emptyUsage,
@@ -459,6 +461,7 @@ const applyEvent = (s: State, e: HostEvent): State => {
         model: String(e.model ?? ''),
         providers,
         activeProvider: String(e.activeProvider ?? ''),
+        defaultProvider: String(e.defaultProvider ?? e.activeProvider ?? ''),
         hasKey: Boolean(e.hasKey),
         apiKeyMasked: String(e.apiKeyMasked ?? ''),
         usage: (e.usage as Usage) ?? emptyUsage,
@@ -900,7 +903,7 @@ const applyEvent = (s: State, e: HostEvent): State => {
             }
           : s.modelsResult,
         providers,
-        activeProvider: String(e.activeProvider ?? s.activeProvider),
+        defaultProvider: String(e.activeProvider ?? s.defaultProvider),
       }
     }
     case 'cwd': {
@@ -917,6 +920,7 @@ const applyEvent = (s: State, e: HostEvent): State => {
         model: String(e.model ?? s.model),
         providers: (Array.isArray(e.providers) ? e.providers : s.providers) as Provider[],
         activeProvider: String(e.activeProvider ?? s.activeProvider),
+        defaultProvider: String(e.defaultProvider ?? e.activeProvider ?? s.defaultProvider),
         hasKey: e.hasKey === undefined ? s.hasKey : Boolean(e.hasKey),
         apiKeyMasked: e.apiKeyMasked === undefined ? s.apiKeyMasked : String(e.apiKeyMasked),
         contextWindow: e.contextWindow === undefined ? s.contextWindow : e.contextWindow === null ? null : Number(e.contextWindow),
@@ -946,6 +950,7 @@ const applyEvent = (s: State, e: HostEvent): State => {
         model: String(e.model ?? s.model),
         providers: (e.providers as Provider[]) ?? s.providers,
         activeProvider: String(e.activeProvider ?? s.activeProvider),
+        defaultProvider: String(e.defaultProvider ?? e.activeProvider ?? s.defaultProvider),
         hasKey: e.hasKey === undefined ? s.hasKey : Boolean(e.hasKey),
         apiKeyMasked: e.apiKeyMasked === undefined ? s.apiKeyMasked : String(e.apiKeyMasked),
         contextWindow: e.contextWindow === undefined ? s.contextWindow : (e.contextWindow as number | null),

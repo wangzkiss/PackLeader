@@ -99,6 +99,20 @@ export function createConfigCommandHandler(ctx: ConfigCommandCtx): (cmd: Record<
       rebuildAgent,
     } = ctx
 
+    /** 返回当前活跃会话实际生效的模型字段，避免设置面板切换全局默认供应商时把已绑定模型的会话覆盖 */
+    const sessionConfigFields = () => {
+      const eff = sessionLlmConfig(getSession())
+      return {
+        baseURL: eff.baseURL,
+        model: eff.model,
+        apiKeyMasked: maskKey(eff.apiKey),
+        hasKey: Boolean(eff.apiKey),
+        activeProvider: eff.providerId,
+        defaultProvider: getActiveId(),
+        contextWindow: eff.contextWindow ?? contextWindowFor(eff.model) ?? null,
+      }
+    }
+
     switch (cmd.cmd) {
       case 'set-reasoning': {
         const want = String(cmd.reasoning ?? '').trim()
@@ -222,13 +236,8 @@ export function createConfigCommandHandler(ctx: ConfigCommandCtx): (cmd: Record<
           send({
             type: 'config',
             reasoning: getReasoning(),
-            baseURL: p.baseURL,
-            model: p.model,
-            apiKeyMasked: maskKey(p.apiKey),
-            hasKey: Boolean(p.apiKey),
+            ...sessionConfigFields(),
             providers: providerList.map(publicProvider),
-            activeProvider: p.id,
-            contextWindow: contextWindowFor(p.model) ?? null,
             saved: true,
           })
         } catch (e) {
@@ -438,16 +447,11 @@ export function createConfigCommandHandler(ctx: ConfigCommandCtx): (cmd: Record<
             ...(requestId !== undefined ? { requestId } : {}),
             ...(silent ? { silent: true } : {}),
             reasoning: getReasoning(),
-            baseURL: p.baseURL,
-            model: p.model,
-            apiKeyMasked: maskKey(p.apiKey),
-            hasKey: Boolean(p.apiKey),
+            ...sessionConfigFields(),
             verify: opts.verify,
             vision: opts.vision,
             logsDir: logsDirInput !== undefined ? resolveLogsDir({ logsDir: logsDirInput }) : audit.logsDir,
             providers: nextList.map(publicProvider),
-            activeProvider: p.id,
-            contextWindow: contextWindowFor(p.model) ?? null,
             saved: true,
           })
         } catch (e) {
@@ -478,13 +482,8 @@ export function createConfigCommandHandler(ctx: ConfigCommandCtx): (cmd: Record<
           send({
             type: 'config',
             reasoning: getReasoning(),
-            baseURL: cur.baseURL,
-            model: cur.model,
-            apiKeyMasked: maskKey(cur.apiKey),
-            hasKey: Boolean(cur.apiKey),
+            ...sessionConfigFields(),
             providers: nextList.map(publicProvider),
-            activeProvider: cur.id,
-            contextWindow: contextWindowFor(cur.model) ?? null,
             saved: true,
           })
         } catch (e) {
@@ -509,16 +508,11 @@ export function createConfigCommandHandler(ctx: ConfigCommandCtx): (cmd: Record<
         for (const p of providers) registerSecret(p.apiKey)
         send({
           type: 'config-loaded',
-          baseURL: opts.baseURL,
-          model: llm.cfg.model,
-          apiKeyMasked: maskKey(opts.apiKey),
-          hasKey: Boolean(opts.apiKey),
+          ...sessionConfigFields(),
           verify: opts.verify,
           vision: opts.vision,
           logsDir: audit.logsDir,
           providers: providers.map(publicProvider),
-          activeProvider: active,
-          contextWindow: contextWindowOf(providers.find((p) => p.id === active), String(llm.cfg.model)),
           firstByteSecs: Math.round((llm.cfg.firstByteMs ?? LLM_DEFAULT_TIMEOUTS.firstByteMs) / 1000),
           idleSecs: Math.round((llm.cfg.idleMs ?? LLM_DEFAULT_TIMEOUTS.idleMs) / 1000),
           requestSecs: Math.round((llm.cfg.timeoutMs ?? LLM_DEFAULT_TIMEOUTS.timeoutMs) / 1000),
@@ -550,16 +544,11 @@ export function createConfigCommandHandler(ctx: ConfigCommandCtx): (cmd: Record<
                   ...(requestId !== undefined ? { requestId } : {}),
                   ...(silent ? { silent: true } : {}),
                   reasoning: getReasoning(),
-                  baseURL: opts.baseURL,
-                  model: llm.cfg.model,
-                  apiKeyMasked: maskKey(opts.apiKey),
-                  hasKey: Boolean(opts.apiKey),
+                  ...sessionConfigFields(),
                   verify: opts.verify,
                   vision: opts.vision,
                   logsDir: audit.logsDir,
                   providers: providerList.map(publicProvider),
-                  activeProvider: activeId,
-                  contextWindow: contextWindowFor(llm.cfg.model) ?? null,
                   saved: true,
                 })
               } catch (e) {
@@ -650,16 +639,11 @@ export function createConfigCommandHandler(ctx: ConfigCommandCtx): (cmd: Record<
             ...(requestId !== undefined ? { requestId } : {}),
             ...(silent ? { silent: true } : {}),
             reasoning: getReasoning(),
-            baseURL: p.baseURL,
-            model: p.model,
-            apiKeyMasked: maskKey(p.apiKey),
-            hasKey: Boolean(p.apiKey),
+            ...sessionConfigFields(),
             verify: opts.verify,
             vision: opts.vision,
             logsDir: logsDirInput !== undefined ? resolveLogsDir({ logsDir: logsDirInput }) : audit.logsDir,
             providers: providerList.map(publicProvider),
-            activeProvider: p.id,
-            contextWindow: contextWindowFor(p.model) ?? null,
             saved: true,
           })
         } catch (e) {
@@ -747,16 +731,12 @@ export function createConfigCommandHandler(ctx: ConfigCommandCtx): (cmd: Record<
           send({
             type: 'config',
             reasoning: getReasoning(),
-            baseURL: opts.baseURL,
-            model: llm.cfg.model,
-            apiKeyMasked: maskKey(opts.apiKey),
+            ...sessionConfigFields(),
             verify: opts.verify,
             vision: opts.vision,
             saved: true,
             logsDir: hasLogsDir ? resolveLogsDir({ logsDir: logsDirInput }) : audit.logsDir,
-            contextWindow: contextWindowFor(llm.cfg.model) ?? null,
             providers: incoming.map(publicProvider),
-            activeProvider: getActiveId(),
           })
         } catch (e) {
           send({ type: 'error', message: `配置已生效，但没写进磁盘：${(e as Error).message}` })

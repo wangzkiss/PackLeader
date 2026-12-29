@@ -1770,7 +1770,7 @@ export default function App() {
       {settingsOpen && (
         <SettingsPanel
           providers={state.providers}
-          activeProvider={state.activeProvider}
+          activeProvider={state.defaultProvider || state.activeProvider}
           models={state.models}
           modelsOwner={state.modelsOwner}
           upstreamModels={state.upstreamModels}
@@ -1786,7 +1786,7 @@ export default function App() {
           nodeVersion={state.nodeVersion}
           onSave={saveSettings}
           onToggleVision={(nextVision) =>
-            void sendCmd({ cmd: 'config-active', id: state.activeProvider, vision: nextVision, silent: true })
+            void sendCmd({ cmd: 'config-active', id: state.defaultProvider || state.activeProvider, vision: nextVision, silent: true })
           }
           onCheckCodex={() => void sendCmd({ cmd: 'codex-status' })}
           onInstallCodex={() => void sendCmd({ cmd: 'codex-install' })}

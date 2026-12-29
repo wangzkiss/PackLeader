@@ -16,11 +16,11 @@
 }
 
 .px-modal {
-  width: min(820px, 94vw);
-  max-height: 85vh;
+  width: min(900px, 95vw);
+  max-height: 88vh;
   border-radius: 18px;
   border: 1px solid rgba(255, 255, 255, 0.11);
-  background: linear-gradient(180deg, #161822 0%, #11131a 100%);
+  background: linear-gradient(180deg, #151822 0%, #101219 100%);
   box-shadow: 0 28px 72px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   display: flex;
   flex-direction: column;
@@ -942,6 +942,375 @@
   .px-feature-grid,
   .px-grp-strip,
   .px-node-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------- 新版 Bento 概览页（状态主控 + 上传/下载速率折线图 + 独立路由模式条） ---------- */
+
+.px-bento-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1.72fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.px-status-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.04) 0%, rgba(15, 23, 42, 0.45) 100%);
+}
+
+.px-status-card.running {
+  border-color: rgba(96, 165, 250, 0.28);
+  background: linear-gradient(145deg, rgba(37, 99, 235, 0.11) 0%, rgba(16, 20, 32, 0.72) 60%, rgba(15, 23, 42, 0.55) 100%);
+}
+
+.px-status-main {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.px-status-left {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.px-status-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.64);
+}
+
+.px-state-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+
+.px-state-chip.on {
+  background: rgba(34, 197, 94, 0.18);
+  color: #4ade80;
+  border: 1px solid rgba(74, 222, 128, 0.28);
+}
+
+.px-addr-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.px-addr-val {
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+  color: #f8fafc;
+  line-height: 1.15;
+}
+
+.px-proto-tag {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.px-outbound-btn {
+  font-size: 11.5px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.78);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.px-outbound-btn:hover {
+  background: color-mix(in srgb, var(--accent, #3b82f6) 22%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #3b82f6) 45%, transparent);
+  color: #fff;
+}
+
+.px-power-btn {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(30, 41, 59, 0.8);
+  color: rgba(255, 255, 255, 0.7);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.15s ease, box-shadow 0.18s ease, background 0.18s ease, color 0.15s ease;
+}
+
+.px-power-btn.on {
+  border-color: rgba(147, 197, 253, 0.55);
+  background: radial-gradient(circle at 35% 28%, #60a5fa 0%, #2563eb 68%, #1d4ed8 100%);
+  color: #ffffff;
+  box-shadow: 0 0 22px rgba(59, 130, 246, 0.52), inset 0 1px 1px rgba(255, 255, 255, 0.35);
+}
+
+.px-power-btn:hover:not(:disabled) {
+  transform: scale(1.05);
+}
+
+.px-power-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.px-status-foot {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.px-status-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.px-status-line {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.74);
+}
+
+.px-status-sub {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.48);
+}
+
+.px-status-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.px-status-acts .px-tray-keep-btn {
+  padding: 6px 12px;
+  font-size: 12px;
+}
+
+.px-status-acts .px-hero-btn {
+  padding: 6px 14px;
+  border-radius: 9px;
+  font-size: 12.5px;
+}
+
+.px-status-acts .px-hero-btn.stop {
+  background: #dc2626;
+  border: 1px solid #ef4444;
+  color: #ffffff;
+  box-shadow: 0 3px 12px rgba(220, 38, 38, 0.32);
+}
+
+.px-status-acts .px-hero-btn.stop:hover:not(:disabled) {
+  background: #ef4444;
+}
+
+/* 上传 / 下载实时速率卡片 */
+.px-traffic-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 14px 16px 12px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.032) 0%, rgba(15, 23, 42, 0.42) 100%);
+  min-width: 0;
+}
+
+.px-traffic-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.px-traffic-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.px-traffic-peak {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.46);
+  white-space: nowrap;
+}
+
+.px-traffic-val-row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.px-traffic-val {
+  font-size: 25px;
+  font-weight: 700;
+  color: #f8fafc;
+  line-height: 1.05;
+}
+
+.px-traffic-unit {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.px-traffic-total {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.5);
+  margin-top: 4px;
+}
+
+.px-spark-wrap {
+  margin-top: 10px;
+  height: 34px;
+  width: 100%;
+  overflow: hidden;
+}
+
+.px-spark-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* 独立一行：路由模式卡片 */
+.px-mode-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.028);
+}
+
+.px-mode-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.px-mode-card .px-mode-lbl {
+  font-size: 13px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.px-mode-card .px-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.px-mode-card .px-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.px-mode-card .px-seg-btn:hover {
+  color: #fff;
+}
+
+.px-mode-card .px-seg-btn.active {
+  background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 3px 12px rgba(37, 99, 235, 0.42);
+}
+
+/* 底部内核状态卡片 */
+.px-core-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.px-core-ok-dot {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #22c55e;
+  color: #052e16;
+  font-size: 10px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.px-core-path-tag {
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 11.5px;
+}
+
+.px-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.px-input-ico {
+  position: absolute;
+  left: 11px;
+  color: rgba(255, 255, 255, 0.5);
+  pointer-events: none;
+}
+
+.px-input.with-ico {
+  width: 100%;
+  padding-left: 32px;
+}
+
+@media (max-width: 780px) {
+  .px-bento-top {
     grid-template-columns: 1fr;
   }
 }

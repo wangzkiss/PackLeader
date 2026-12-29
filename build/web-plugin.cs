@@ -334,6 +334,7 @@ namespace PackLeader
             _header.Height = 34;
             _header.BackColor = BgHeader;
             _header.Padding = new Padding(4, 3, 4, 3);
+            _header.Cursor = UiCursors.Grab;
             _header.MouseDown += OnDragMouseDown;
             _header.DoubleClick += delegate { ToggleMiniPill(); };
 
@@ -384,6 +385,7 @@ namespace PackLeader
             _titleLabel.TextAlign = ContentAlignment.MiddleLeft;
             _titleLabel.Padding = new Padding(6, 0, 4, 0);
             _titleLabel.AutoEllipsis = true;
+            _titleLabel.Cursor = UiCursors.Grab;
             _titleLabel.MouseDown += OnDragMouseDown;
             _titleLabel.DoubleClick += delegate { ToggleMiniPill(); };
 
@@ -438,7 +440,7 @@ namespace PackLeader
             b.BackColor = BgHeader;
             b.ForeColor = FgDim;
             b.Font = new Font("Segoe UI", 8.5f, FontStyle.Regular);
-            b.Cursor = Cursors.Hand;
+            b.Cursor = UiCursors.Hand;
             b.TabStop = false;
             _tip.SetToolTip(b, tooltip);
             return b;

@@ -15,6 +15,213 @@ using System.Windows.Forms;
 
 namespace PackLeader
 {
+    /**
+     * 统一美化鼠标指针：
+     *   - Hand：调用 Win32 IDC_HAND 加载 Windows 11 原生高清抗锯齿小手（替代 WinForms 内置低清旧手型）
+     *   - Grab：矢量抗锯齿「张开小手」（悬停在可拖动悬浮控件上）
+     *   - Grabbing：矢量抗锯齿「握紧小手」（按住拖动悬浮控件中）
+     */
+    internal static class UiCursors
+    {
+        private static Cursor _hand;
+        private static Cursor _grab;
+        private static Cursor _grabbing;
+
+        public static Cursor Hand
+        {
+            get
+            {
+                if (_hand == null)
+                {
+                    try
+                    {
+                        IntPtr h = LoadCursor(IntPtr.Zero, new IntPtr(32649)); // IDC_HAND
+                        _hand = h != IntPtr.Zero ? new Cursor(h) : Cursors.Hand;
+                    }
+                    catch
+                    {
+                        _hand = Cursors.Hand;
+                    }
+                }
+                return _hand;
+            }
+        }
+
+        public static Cursor Grab
+        {
+            get
+            {
+                if (_grab == null) _grab = CreateVectorHandCursor(false);
+                return _grab;
+            }
+        }
+
+        public static Cursor Grabbing
+        {
+            get
+            {
+                if (_grabbing == null) _grabbing = CreateVectorHandCursor(true);
+                return _grabbing;
+            }
+        }
+
+        private static Cursor CreateVectorHandCursor(bool closed)
+        {
+            try
+            {
+                int sysSize = GetSystemMetrics(13); // SM_CXCURSOR（通常 32，高分屏 48/64）
+                int sz = sysSize >= 24 && sysSize <= 96 ? sysSize : 32;
+                float scale = sz / 28f;
+
+                using (Bitmap bmp = new Bitmap(sz, sz, PixelFormat.Format32bppArgb))
+                {
+                    using (Graphics g = Graphics.FromImage(bmp))
+                    {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        g.CompositingQuality = CompositingQuality.HighQuality;
+                        g.Clear(Color.FromArgb(0, 0, 0, 0));
+                        g.ScaleTransform(scale, scale);
+
+                        // 双遍矢量层叠法：第 1 遍画微投影，第 2 遍画深色圆润外轮廓，第 3 遍画纯白内芯，确保五指分离清晰且手掌无缝融合
+                        DrawHandSilhouette(g, closed, 2.5f, Color.FromArgb(65, 0, 0, 0), 0.7f, 1.1f);
+                        DrawHandSilhouette(g, closed, 2.4f, Color.FromArgb(248, 0x11, 0x18, 0x27), 0f, 0f);
+                        DrawHandSilhouette(g, closed, 0f, Color.FromArgb(255, 0xFF, 0xFF, 0xFF), 0f, 0f);
+
+                        if (closed)
+                        {
+                            // 握紧态补充指节折痕细线，立体感更清晰
+                            using (Pen crease = new Pen(Color.FromArgb(190, 0x11, 0x18, 0x27), 1.05f))
+                            {
+                                crease.StartCap = LineCap.Round;
+                                crease.EndCap = LineCap.Round;
+                                g.DrawLine(crease, 10.5f, 8.2f, 10.5f, 11.2f);
+                                g.DrawLine(crease, 13.5f, 7.9f, 13.5f, 11.1f);
+                                g.DrawLine(crease, 16.3f, 8.5f, 16.3f, 11.3f);
+                            }
+                        }
+                    }
+
+                    int hotSpot = (int)Math.Round(12.5f * scale);
+                    IntPtr hbm = bmp.GetHbitmap();
+                    IntPtr hMask = CreateBitmap(sz, sz, 1, 1, IntPtr.Zero);
+                    IntPtr hIcon = IntPtr.Zero;
+                    try
+                    {
+                        ICONINFO ii = new ICONINFO
+                        {
+                            fIcon = false,
+                            xHotspot = hotSpot,
+                            yHotspot = hotSpot,
+                            hbmMask = hMask,
+                            hbmColor = hbm,
+                        };
+                        hIcon = CreateIconIndirect(ref ii);
+                        if (hIcon != IntPtr.Zero)
+                        {
+                            return new Cursor(hIcon);
+                        }
+                    }
+                    finally
+                    {
+                        if (hbm != IntPtr.Zero) DeleteObject(hbm);
+                        if (hMask != IntPtr.Zero) DeleteObject(hMask);
+                    }
+                }
+            }
+            catch { }
+            return Hand;
+        }
+
+        private static void DrawHandSilhouette(Graphics g, bool closed, float expand, Color color, float dx, float dy)
+        {
+            using (SolidBrush br = new SolidBrush(color))
+            {
+                if (!closed)
+                {
+                    // 张开小手：五指自然舒展 + 圆润手掌
+                    DrawFinger(g, color, 2.35f + expand, 8.6f + dx, 15.8f + dy, 5.0f + dx, 11.8f + dy);   // 拇指
+                    DrawFinger(g, color, 2.35f + expand, 9.4f + dx, 13.0f + dy, 8.9f + dx, 5.2f + dy);    // 食指
+                    DrawFinger(g, color, 2.35f + expand, 12.2f + dx, 12.5f + dy, 12.2f + dx, 4.0f + dy);  // 中指
+                    DrawFinger(g, color, 2.35f + expand, 15.0f + dx, 12.8f + dy, 15.3f + dx, 5.0f + dy);  // 无名指
+                    DrawFinger(g, color, 2.15f + expand, 17.5f + dx, 13.6f + dy, 18.1f + dx, 7.2f + dy);  // 小指
+
+                    float half = expand * 0.5f;
+                    RectangleF palm = new RectangleF(7.6f + dx - half, 10.6f + dy - half, 11.0f + expand, 9.2f + expand);
+                    using (GraphicsPath gp = RoundBox(palm, 4.4f + half))
+                    {
+                        g.FillPath(br, gp);
+                    }
+                }
+                else
+                {
+                    // 握紧抓取小手：四指收拢成拳 + 拇指内扣
+                    DrawFinger(g, color, 2.35f + expand, 7.8f + dx, 15.4f + dy, 5.8f + dx, 11.8f + dy);
+                    DrawFinger(g, color, 2.25f + expand, 5.8f + dx, 11.8f + dy, 7.8f + dx, 10.0f + dy);
+                    DrawFinger(g, color, 2.45f + expand, 9.1f + dx, 12.5f + dy, 9.1f + dx, 8.5f + dy);
+                    DrawFinger(g, color, 2.45f + expand, 12.0f + dx, 12.5f + dy, 12.0f + dx, 8.0f + dy);
+                    DrawFinger(g, color, 2.45f + expand, 14.9f + dx, 12.5f + dy, 14.9f + dx, 8.4f + dy);
+                    DrawFinger(g, color, 2.25f + expand, 17.5f + dx, 13.0f + dy, 17.5f + dx, 9.3f + dy);
+
+                    float half = expand * 0.5f;
+                    RectangleF palm = new RectangleF(7.2f + dx - half, 9.4f + dy - half, 11.4f + expand, 9.6f + expand);
+                    using (GraphicsPath gp = RoundBox(palm, 4.5f + half))
+                    {
+                        g.FillPath(br, gp);
+                    }
+                }
+            }
+        }
+
+        private static void DrawFinger(Graphics g, Color color, float width, float x1, float y1, float x2, float y2)
+        {
+            using (Pen p = new Pen(color, width))
+            {
+                p.StartCap = LineCap.Round;
+                p.EndCap = LineCap.Round;
+                p.LineJoin = LineJoin.Round;
+                g.DrawLine(p, x1, y1, x2, y2);
+            }
+        }
+
+        private static GraphicsPath RoundBox(RectangleF r, float rad)
+        {
+            float d = Math.Max(1f, Math.Min(Math.Min(r.Width, r.Height), rad * 2f));
+            GraphicsPath p = new GraphicsPath();
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ICONINFO
+        {
+            public bool fIcon;
+            public int xHotspot;
+            public int yHotspot;
+            public IntPtr hbmMask;
+            public IntPtr hbmColor;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr LoadCursor(IntPtr hInstance, IntPtr lpCursorName);
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int nIndex);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr CreateIconIndirect(ref ICONINFO icon);
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateBitmap(int nWidth, int nHeight, uint cPlanes, uint cBitsPerPel, IntPtr lpvBits);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteObject(IntPtr hObject);
+    }
+
     internal enum LyricLayoutMode
     {
         TwoLineCenter = 0,
@@ -482,6 +689,7 @@ namespace PackLeader
             _dragging = true;
             _dragStartScreen = Cursor.Position;
             _dragStartBounds = Bounds;
+            Cursor = UiCursors.Grabbing;
             Capture = true;
         }
 
@@ -515,6 +723,7 @@ namespace PackLeader
 
             if (_dragging)
             {
+                Cursor = UiCursors.Grabbing;
                 Point cur = Cursor.Position;
                 int nx = _dragStartBounds.X + (cur.X - _dragStartScreen.X);
                 int ny = _dragStartBounds.Y + (cur.Y - _dragStartScreen.Y);
@@ -536,9 +745,9 @@ namespace PackLeader
                 _dirty = true;
             }
 
-            if (hit >= 0) Cursor = Cursors.Hand;
+            if (hit >= 0) Cursor = UiCursors.Hand;
             else if (HitResizeEdge(e.Location) != 0) Cursor = Cursors.SizeWE;
-            else Cursor = Cursors.SizeAll;
+            else Cursor = UiCursors.Grab;
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -546,9 +755,11 @@ namespace PackLeader
             base.OnMouseUp(e);
             if (_dragging || _resizingDir != 0)
             {
+                bool wasDragging = _dragging;
                 _dragging = false;
                 _resizingDir = 0;
                 Capture = false;
+                if (wasDragging) Cursor = UiCursors.Grab;
                 _savedLocation = Location;
                 SaveConfig();
             }

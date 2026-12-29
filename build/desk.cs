@@ -674,12 +674,41 @@ namespace PackLeader
             return "PackLeader";
         }
 
+        private void UpdateTrayText()
+        {
+            if (_tray == null) return;
+            try
+            {
+                string baseTitle = TrayTitle();
+                if (_miniPlayer != null && !_miniPlayer.IsDisposed && _miniPlayer.IsSessionActive && _miniPlayer.IsMinimizedToTray)
+                {
+                    string st = _miniPlayer.StatusText ?? "播放中";
+                    string combined = "PackLeader · " + st + " (单击恢复播放器)";
+                    _tray.Text = combined.Length <= 60 ? combined : combined.Substring(0, 60);
+                }
+                else
+                {
+                    _tray.Text = baseTitle;
+                }
+            }
+            catch { }
+        }
+
         private void CreateTray()
         {
             _tray = new NotifyIcon();
             _tray.Icon = Icon ?? SystemIcons.Application;
             _tray.Text = TrayTitle();
             _tray.Visible = true;
+            _tray.MouseClick += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left &&
+                    _miniPlayer != null && !_miniPlayer.IsDisposed &&
+                    _miniPlayer.IsSessionActive && _miniPlayer.IsMinimizedToTray)
+                {
+                    _miniPlayer.RestoreFromTray();
+                }
+            };
             _tray.DoubleClick += delegate { Restore(); };
 
             ContextMenuStrip menu = new ContextMenuStrip();
@@ -691,6 +720,30 @@ namespace PackLeader
             menu.ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
             menu.Padding = new Padding(4, 6, 4, 6);
             menu.DropShadowEnabled = true;
+
+            ToolStripMenuItem playerVisItem = MakeTrayItem("显示迷你播放器", delegate
+            {
+                if (_miniPlayer == null || _miniPlayer.IsDisposed || !_miniPlayer.IsSessionActive) return;
+                if (_miniPlayer.IsMinimizedToTray || !_miniPlayer.Visible) _miniPlayer.RestoreFromTray();
+                else _miniPlayer.MinimizeToTray();
+            });
+            ToolStripMenuItem playerToggleItem = MakeTrayItem("暂停 / 继续朗读", delegate
+            {
+                OnMiniPlayerAction("toggle", null);
+            });
+            ToolStripMenuItem playerLyricItem = MakeTrayItem("显示 / 隐藏桌面歌词", delegate
+            {
+                if (_miniPlayer != null && !_miniPlayer.IsDisposed && _miniPlayer.IsSessionActive)
+                {
+                    _miniPlayer.UnlockOrToggleLyricFromTray();
+                }
+            });
+            ToolStripMenuItem playerStopItem = MakeTrayItem("停止朗读并关闭播放器", delegate
+            {
+                if (_miniPlayer != null && !_miniPlayer.IsDisposed) _miniPlayer.EndSessionHide();
+                OnMiniPlayerAction("close", null);
+            });
+            ToolStripSeparator playerSep = new ToolStripSeparator();
 
             ToolStripMenuItem openItem = MakeTrayItem("打开主窗口", delegate { Restore(); });
             ToolStripMenuItem settingsItem = MakeTrayItem("设置", delegate { OpenSettingsFromTray(); });
@@ -709,6 +762,11 @@ namespace PackLeader
                 Close();
             });
 
+            menu.Items.Add(playerVisItem);
+            menu.Items.Add(playerToggleItem);
+            menu.Items.Add(playerLyricItem);
+            menu.Items.Add(playerStopItem);
+            menu.Items.Add(playerSep);
             menu.Items.Add(openItem);
             menu.Items.Add(settingsItem);
             menu.Items.Add(new ToolStripSeparator());
@@ -720,6 +778,22 @@ namespace PackLeader
 
             menu.Opening += delegate
             {
+                bool hasPlayer = _miniPlayer != null && !_miniPlayer.IsDisposed && _miniPlayer.IsSessionActive;
+                playerVisItem.Visible = hasPlayer;
+                playerToggleItem.Visible = hasPlayer;
+                playerLyricItem.Visible = hasPlayer;
+                playerStopItem.Visible = hasPlayer;
+                playerSep.Visible = hasPlayer;
+                if (hasPlayer)
+                {
+                    playerVisItem.Text = (_miniPlayer.IsMinimizedToTray || !_miniPlayer.Visible)
+                        ? ("显示迷你播放器（" + _miniPlayer.StatusText + "）")
+                        : "最小化迷你播放器到托盘";
+                    playerToggleItem.Text = (_miniPlayer.IsPlaying ? "暂停朗读 · " : "继续朗读 · ") + _miniPlayer.StatusText;
+                    playerLyricItem.Text = _miniPlayer.IsLyricLocked
+                        ? "解锁独立桌面歌词（当前已穿透）"
+                        : (_miniPlayer.ShowLyricEnabled ? "隐藏独立桌面歌词" : "显示独立桌面歌词");
+                }
                 autostartItem.Checked = IsAutostartEnabled();
                 try
                 {
@@ -1736,9 +1810,9 @@ namespace PackLeader
             bool visible = JsonBool(json, "visible", false);
             if (!visible)
             {
-                if (_miniPlayer != null && !_miniPlayer.IsDisposed && _miniPlayer.Visible)
+                if (_miniPlayer != null && !_miniPlayer.IsDisposed)
                 {
-                    _miniPlayer.Hide();
+                    _miniPlayer.EndSessionHide();
                 }
                 return;
             }
@@ -1757,14 +1831,16 @@ namespace PackLeader
 
             if (_miniPlayer == null || _miniPlayer.IsDisposed)
             {
-                _miniPlayer = new MiniPlayerForm(OnMiniPlayerAction);
+                _miniPlayer = new MiniPlayerForm(OnMiniPlayerAction, UpdateTrayText);
                 _miniPlayer.PositionNear(this.Bounds);
             }
+            _miniPlayer.BeginOrKeepSession();
             _miniPlayer.UpdateState(status, lyric, lyricLines, lyricLineIdx, lyricLineProgress, playing, loading, canPrev, canNext, progress, rate);
-            if (!_miniPlayer.Visible)
+            if (!_miniPlayer.Visible && !_miniPlayer.IsMinimizedToTray)
             {
                 _miniPlayer.ShowInactive();
             }
+            UpdateTrayText();
         }
 
         private void OnMiniPlayerAction(string action, double? rate)
@@ -2215,11 +2291,14 @@ namespace PackLeader
 
         private static readonly double[] RateOptions = new double[] { 0.8, 1.0, 1.2, 1.4, 1.6, 1.8 };
 
-        private const int BaseWidth = 420;
+        private const int BaseWidth = 448;
         private const int CompactHeight = 52;
 
         private readonly Action<string, double?> _onAction;
+        private readonly Action _onTrayStateChanged;
         private DesktopLyricForm _lyricForm;
+        private bool _sessionActive;
+        private bool _minimizedToTray;
         private string _status = "播放中";
         private string _lyric = "";
         private string[] _lyricLines = new string[0];
@@ -2236,6 +2315,7 @@ namespace PackLeader
         private int _animTick;
         private readonly System.Windows.Forms.Timer _animTimer;
         private readonly ContextMenuStrip _rateMenu;
+        private readonly ContextMenuStrip _bodyMenu;
         private readonly Font _rateMenuFont;
         private bool _rateMenuOpen;
         private int _rateMenuClosedTick;
@@ -2244,16 +2324,34 @@ namespace PackLeader
         private Point _dragStartScreen;
         private Point _dragStartForm;
 
-        // 7 个按钮区域：0=prev, 1=toggle, 2=next, 3=rate, 4=lyric, 5=restore, 6=close
-        private readonly Rectangle[] _btns = new Rectangle[7];
-        private static readonly string[] BtnActions = new string[] { "prev", "toggle", "next", "rate", "lyric", "restore", "close" };
-        private static readonly string[] BtnTips = new string[] { "上一节", "暂停 / 继续", "下一节", "选择朗读速度", "显示 / 隐藏播放字幕", "展开阅读界面", "停止并关闭" };
+        // 8 个按钮区域：0=prev, 1=toggle, 2=next, 3=rate, 4=lyric, 5=tray, 6=restore, 7=close
+        private readonly Rectangle[] _btns = new Rectangle[8];
+        private static readonly string[] BtnActions = new string[] { "prev", "toggle", "next", "rate", "lyric", "tray", "restore", "close" };
+        private static readonly string[] BtnTips = new string[]
+        {
+            "上一节",
+            "暂停 / 继续",
+            "下一节",
+            "选择朗读速度",
+            "显示 / 隐藏桌面歌词",
+            "最小化到系统托盘（后台继续朗读，单击托盘图标恢复）",
+            "展开阅读界面",
+            "停止并关闭"
+        };
         private readonly ToolTip _tip;
         private int _tipBtn = -1;
 
-        public MiniPlayerForm(Action<string, double?> onAction)
+        public bool IsSessionActive { get { return _sessionActive; } }
+        public bool IsMinimizedToTray { get { return _minimizedToTray; } }
+        public bool IsPlaying { get { return _playing; } }
+        public string StatusText { get { return _status; } }
+        public bool ShowLyricEnabled { get { return _showLyric; } }
+        public bool IsLyricLocked { get { return _showLyric && _lyricForm != null && !_lyricForm.IsDisposed && _lyricForm.IsLocked; } }
+
+        public MiniPlayerForm(Action<string, double?> onAction, Action onTrayStateChanged)
         {
             _onAction = onAction;
+            _onTrayStateChanged = onTrayStateChanged;
             _showLyric = LoadShowLyric();
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -2262,8 +2360,9 @@ namespace PackLeader
             DoubleBuffered = true;
             ClientSize = new Size(BaseWidth, CompactHeight);
             BackColor = Color.FromArgb(0x13, 0x15, 0x1A);
+            Cursor = UiCursors.Grab;
 
-            // 布局右侧 7 个按钮（含语速胶囊与矢量字幕框开关）
+            // 布局右侧 8 个按钮（含语速胶囊、桌面歌词开关与最小化到托盘按钮）
             _btns[0] = new Rectangle(176, 11, 26, 28);
             _btns[1] = new Rectangle(205, 10, 30, 30);
             _btns[2] = new Rectangle(238, 11, 26, 28);
@@ -2271,6 +2370,7 @@ namespace PackLeader
             _btns[4] = new Rectangle(324, 12, 28, 26);
             _btns[5] = new Rectangle(356, 11, 26, 28);
             _btns[6] = new Rectangle(384, 11, 26, 28);
+            _btns[7] = new Rectangle(412, 11, 26, 28);
 
             _tip = new ToolTip();
             _tip.InitialDelay = 350;
@@ -2330,6 +2430,84 @@ namespace PackLeader
                     Invalidate(new Rectangle(10, 10, 30, 30));
                 }
             };
+
+            _bodyMenu = new ContextMenuStrip();
+            _bodyMenu.Renderer = new MiniRateMenuRenderer();
+            _bodyMenu.ShowImageMargin = false;
+            _bodyMenu.ShowCheckMargin = false;
+            _bodyMenu.Font = _rateMenuFont;
+            _bodyMenu.BackColor = Color.FromArgb(0x18, 0x1C, 0x24);
+            _bodyMenu.ForeColor = Color.FromArgb(0xE2, 0xE8, 0xF0);
+            _bodyMenu.Padding = new Padding(4, 5, 4, 5);
+            _bodyMenu.Items.Add("最小化到系统托盘（单击托盘图标恢复）", null, delegate { MinimizeToTray(); });
+            _bodyMenu.Items.Add("显示 / 隐藏独立桌面歌词", null, delegate { ToggleLyric(); });
+            _bodyMenu.Items.Add("桌面歌词外观与行数设置…", null, delegate
+            {
+                DesktopLyricForm lf = EnsureLyricForm();
+                if (!_showLyric)
+                {
+                    _showLyric = true;
+                    SaveShowLyric();
+                    lf.ShowInactive();
+                    Invalidate(_btns[4]);
+                }
+                lf.OpenSettingsMenuAt(Cursor.Position);
+            });
+            _bodyMenu.Items.Add(new ToolStripSeparator());
+            _bodyMenu.Items.Add("展开阅读界面", null, delegate { if (_onAction != null) _onAction("restore", null); });
+            _bodyMenu.Items.Add("停止朗读并关闭", null, delegate
+            {
+                EndSessionHide();
+                if (_onAction != null) _onAction("close", null);
+            });
+        }
+
+        public void BeginOrKeepSession()
+        {
+            if (!_sessionActive)
+            {
+                _sessionActive = true;
+                _minimizedToTray = false;
+            }
+        }
+
+        public void MinimizeToTray()
+        {
+            if (!_sessionActive) return;
+            _minimizedToTray = true;
+            if (Visible) Hide();
+            // 最小化控制条到托盘时，若开启了独立桌面歌词，保留桌面歌词继续在桌面上实时悬浮显示
+            if (_showLyric)
+            {
+                DesktopLyricForm lf = EnsureLyricForm();
+                if (!lf.Visible) lf.ShowInactive();
+            }
+            if (_onTrayStateChanged != null) _onTrayStateChanged();
+        }
+
+        public void RestoreFromTray()
+        {
+            _minimizedToTray = false;
+            if (_sessionActive)
+            {
+                ShowInactive();
+            }
+            if (_onTrayStateChanged != null) _onTrayStateChanged();
+        }
+
+        public void EndSessionHide()
+        {
+            _sessionActive = false;
+            _minimizedToTray = false;
+            if (_lyricForm != null && !_lyricForm.IsDisposed && _lyricForm.Visible) _lyricForm.Hide();
+            if (Visible) Hide();
+            if (_onTrayStateChanged != null) _onTrayStateChanged();
+        }
+
+        public void UnlockOrToggleLyricFromTray()
+        {
+            ToggleLyric();
+            if (_onTrayStateChanged != null) _onTrayStateChanged();
         }
 
         private DesktopLyricForm EnsureLyricForm()
@@ -2404,7 +2582,11 @@ namespace PackLeader
             {
                 _animTimer.Stop();
                 if (_rateMenu != null && _rateMenu.Visible) _rateMenu.Close();
-                if (_lyricForm != null && !_lyricForm.IsDisposed && _lyricForm.Visible) _lyricForm.Hide();
+                // 仅在彻底结束迷你播放会话时隐藏桌面歌词；若是「最小化到托盘」则保持桌面歌词继续显示
+                if (!_minimizedToTray && _lyricForm != null && !_lyricForm.IsDisposed && _lyricForm.Visible)
+                {
+                    _lyricForm.Hide();
+                }
             }
             else
             {
@@ -2501,7 +2683,7 @@ namespace PackLeader
             {
                 DesktopLyricForm lf = EnsureLyricForm();
                 lf.UpdateLyric(_lyric, _lyricLines, _lyricLineIdx, _lyricLineProgress, _playing, _loading);
-                if (Visible) lf.ShowInactive();
+                if (Visible || (_sessionActive && _minimizedToTray)) lf.ShowInactive();
             }
             else if (_lyricForm != null && !_lyricForm.IsDisposed)
             {
@@ -2509,6 +2691,7 @@ namespace PackLeader
             }
             _tipBtn = -2;
             Invalidate(_btns[4]);
+            if (_onTrayStateChanged != null) _onTrayStateChanged();
         }
 
         private static string PosFilePath()
@@ -2647,6 +2830,15 @@ namespace PackLeader
                     }
                     lf.OpenSettingsMenuAt(Cursor.Position);
                 }
+                else
+                {
+                    SetForegroundWindow(Handle);
+                    _bodyMenu.Show(Cursor.Position);
+                    if (_bodyMenu.IsHandleCreated)
+                    {
+                        SetWindowPos(_bodyMenu.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    }
+                }
                 return;
             }
             if (e.Button != MouseButtons.Left) return;
@@ -2661,18 +2853,25 @@ namespace PackLeader
                 ToggleLyric();
                 return;
             }
+            if (hit == 5)
+            {
+                MinimizeToTray();
+                return;
+            }
             if (hit >= 0)
             {
                 if (IsBtnEnabled(hit) && _onAction != null)
                 {
+                    if (hit == 7) EndSessionHide();
                     _onAction(BtnActions[hit], null);
                 }
                 return;
             }
-            // 非按钮区域自由拖拽到全桌面任意位置（支持多显示器）
+            // 非按钮区域自由拖拽到全桌面任意位置（支持多显示器），使用握紧小手图标
             _dragging = true;
             _dragStartScreen = Cursor.Position;
             _dragStartForm = Location;
+            Cursor = UiCursors.Grabbing;
             Capture = true;
         }
 
@@ -2681,12 +2880,13 @@ namespace PackLeader
             base.OnMouseMove(e);
             if (_dragging)
             {
+                Cursor = UiCursors.Grabbing;
                 Point cur = Cursor.Position;
                 Location = new Point(_dragStartForm.X + (cur.X - _dragStartScreen.X), _dragStartForm.Y + (cur.Y - _dragStartScreen.Y));
                 return;
             }
             int hit = HitButton(e.Location);
-            Cursor = (hit >= 0 && IsBtnEnabled(hit)) ? Cursors.Hand : Cursors.SizeAll;
+            Cursor = (hit >= 0 && IsBtnEnabled(hit)) ? UiCursors.Hand : UiCursors.Grab;
             if (hit != _hoverBtn)
             {
                 _hoverBtn = hit;
@@ -2713,6 +2913,7 @@ namespace PackLeader
             {
                 _dragging = false;
                 Capture = false;
+                Cursor = UiCursors.Grab;
                 SavePos();
             }
         }
@@ -2797,7 +2998,7 @@ namespace PackLeader
                 bool isPrimary = (i == 1);
                 bool isRate = (i == 3);
                 bool isLyric = (i == 4);
-                bool isClose = (i == 6);
+                bool isClose = (i == 7);
 
                 if (isPrimary)
                 {
@@ -2982,13 +3183,25 @@ namespace PackLeader
                         }
                     }
                 }
-                else if (idx == 5) // ⤢ 展开
+                else if (idx == 5) // 收纳 / 最小化到系统托盘（向下箭头落入托盘底座）
+                {
+                    g.DrawLine(p, cx, cy - 5, cx, cy + 1);
+                    g.DrawLines(p, new PointF[] { new PointF(cx - 2.8f, cy - 1.5f), new PointF(cx, cy + 1.4f), new PointF(cx + 2.8f, cy - 1.5f) });
+                    g.DrawLines(p, new PointF[]
+                    {
+                        new PointF(cx - 5f, cy + 1.8f),
+                        new PointF(cx - 5f, cy + 4.4f),
+                        new PointF(cx + 5f, cy + 4.4f),
+                        new PointF(cx + 5f, cy + 1.8f),
+                    });
+                }
+                else if (idx == 6) // ⤢ 展开
                 {
                     g.DrawLine(p, cx - 4, cy + 4, cx + 4, cy - 4);
                     g.DrawLines(p, new Point[] { new Point(cx, cy - 4), new Point(cx + 4, cy - 4), new Point(cx + 4, cy) });
                     g.DrawLines(p, new Point[] { new Point(cx - 4, cy), new Point(cx - 4, cy + 4), new Point(cx, cy + 4) });
                 }
-                else if (idx == 6) // × 关闭
+                else if (idx == 7) // × 关闭
                 {
                     g.DrawLine(p, cx - 4, cy - 4, cx + 4, cy + 4);
                     g.DrawLine(p, cx + 4, cy - 4, cx - 4, cy + 4);
@@ -3016,6 +3229,7 @@ namespace PackLeader
                 _animTimer.Dispose();
                 _tip.Dispose();
                 if (_rateMenu != null) _rateMenu.Dispose();
+                if (_bodyMenu != null) _bodyMenu.Dispose();
                 if (_rateMenuFont != null) _rateMenuFont.Dispose();
                 if (_lyricForm != null && !_lyricForm.IsDisposed) _lyricForm.Dispose();
             }

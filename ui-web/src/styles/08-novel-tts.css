@@ -1491,8 +1491,12 @@
   border: 1px solid transparent;
   background: transparent;
   user-select: none;
-  cursor: move;
+  cursor: grab;
   transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.flyric-floating:not(.is-locked):active {
+  cursor: grabbing;
 }
 
 .flyric-floating.has-backdrop .flyric-body {

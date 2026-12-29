@@ -64,6 +64,7 @@ export async function handleProxyCommand(
           ...(typeof cmd.chainLandingGroup === 'string' ? { chainLandingGroup: cmd.chainLandingGroup } : {}),
           ...(typeof cmd.proxyPackLeader === 'boolean' ? { proxyPackLeader: cmd.proxyPackLeader } : {}),
           ...(typeof cmd.systemProxy === 'boolean' ? { systemProxy: cmd.systemProxy } : {}),
+          ...(typeof cmd.independentTray === 'boolean' ? { independentTray: cmd.independentTray } : {}),
           ...(typeof cmd.noProxy === 'string' ? { noProxy: cmd.noProxy } : {}),
           ...(Array.isArray(cmd.customRules) ? { customRules: cmd.customRules.map(String) } : {}),
         })

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -279,6 +280,71 @@ test('proxy-manager: 外部控制器桥接、环境变量透传还原、测速�
     await pm.stop()
     assert.equal(process.env.HTTP_PROXY, undefined)
     assert.equal(process.env.NO_PROXY, undefined)
+  } finally {
+    srv.close()
+    if (prevHttp !== undefined) process.env.HTTP_PROXY = prevHttp
+    if (prevNoProxy !== undefined) process.env.NO_PROXY = prevNoProxy
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('proxy-manager: 开启独立托盘驻留时，主进程退出不断流，新进程启动后自动无缝重连', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pl-proxy-daemon-'))
+  const prevHttp = process.env.HTTP_PROXY
+  const prevNoProxy = process.env.NO_PROXY
+  delete process.env.HTTP_PROXY
+  delete process.env.NO_PROXY
+
+  const srv = createServer((req, res) => {
+    if (req.headers.authorization !== 'Bearer keep-secret') {
+      res.writeHead(401)
+      res.end('unauthorized')
+      return
+    }
+    res.setHeader('content-type', 'application/json')
+    if (req.url === '/version') {
+      res.end(JSON.stringify({ version: 'v1.19.36' }))
+      return
+    }
+    res.end('{}')
+  })
+
+  await new Promise<void>((ok) => srv.listen(0, '127.0.0.1', () => ok()))
+  const addr = srv.address()
+  const port = typeof addr === 'object' && addr ? addr.port : 0
+
+  try {
+    const pm1 = new ProxyManager(dir)
+    await pm1.load()
+    const initSt = await pm1.status()
+    assert.equal(initSt.independentTray, true)
+
+    pm1.attachMockControllerForTest({
+      controllerUrl: `http://127.0.0.1:${port}`,
+      secret: 'keep-secret',
+      mixedPort: 17895,
+    })
+    await pm1.updateSettings({ independentTray: true, proxyPackLeader: true })
+
+    // 模拟主界面关闭 / 覆盖更新退出：不应关闭代理，且持久化 daemon-session.json 与 keep-alive.flag
+    await pm1.shutdownOnHostExit()
+    assert.equal(existsSync(pm1.daemonSessionFile), true)
+    assert.equal(existsSync(pm1.keepAliveFlagFile), true)
+
+    // 模拟新主进程启动加载：自动探测存活 Controller 并无缝重连
+    delete process.env.HTTP_PROXY
+    const pm2 = new ProxyManager(dir)
+    await pm2.load()
+    const st2 = await pm2.status()
+    assert.equal(st2.running, true)
+    assert.equal(st2.mixedPort, 17895)
+    assert.equal(process.env.HTTP_PROXY, 'http://127.0.0.1:17895')
+
+    // 显式停止后清理会话与保活标记并还原环境变量
+    await pm2.stop()
+    assert.equal(existsSync(pm2.daemonSessionFile), false)
+    assert.equal(existsSync(pm2.keepAliveFlagFile), false)
+    assert.equal(process.env.HTTP_PROXY, undefined)
   } finally {
     srv.close()
     if (prevHttp !== undefined) process.env.HTTP_PROXY = prevHttp

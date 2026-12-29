@@ -81,6 +81,21 @@ $cscArgs += $asmInfo
 Remove-Item $asmInfo -Force -ErrorAction SilentlyContinue
 if ($LASTEXITCODE -ne 0) { throw "csc 失败（$LASTEXITCODE）" }
 
+# 编译独立网络代理系统托盘守护进程（零外部 DLL 依赖，运行时复制到 %LOCALAPPDATA%\PackLeader\proxy\ 独立驻留）
+$proxyTraySrc = Join-Path $root 'build\proxy-tray.cs'
+$proxyTrayExe = Join-Path $out 'PackLeaderProxyTray.exe'
+if (Test-Path $proxyTraySrc) {
+  $trayArgs = @(
+    '/nologo', '/target:winexe', '/codepage:65001', '/platform:x64', '/optimize+',
+    "/out:$proxyTrayExe",
+    '/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll',
+    $proxyTraySrc
+  )
+  if (Test-Path $icon) { $trayArgs += "/win32icon:$icon" }
+  & $csc @trayArgs
+  if ($LASTEXITCODE -ne 0) { throw "PackLeaderProxyTray csc 失败（$LASTEXITCODE）" }
+}
+
 Copy-Item (Join-Path $sdk 'lib\net462\Microsoft.Web.WebView2.Core.dll') $out -Force
 Copy-Item (Join-Path $sdk 'lib\net462\Microsoft.Web.WebView2.WinForms.dll') $out -Force
 Copy-Item (Join-Path $sdk 'runtimes\win-x64\native\WebView2Loader.dll') $out -Force

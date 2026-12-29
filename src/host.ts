@@ -1211,7 +1211,7 @@ async function main(): Promise<void> {
   clearInterval(lagTimer)
   clearInterval(resTimer)
   taskScheduler.stop()
-  await proxyManager.stop().catch(() => {})
+  await proxyManager.shutdownOnHostExit().catch(() => {})
   await mcpManager.closeAll().catch(() => {})
   audit.close()
   readModel?.close()

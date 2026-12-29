@@ -14,14 +14,14 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { createSocket } from 'node:dgram'
-import { existsSync } from 'node:fs'
-import { createWriteStream } from 'node:fs'
-import { mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
+import { closeSync, createWriteStream, existsSync, openSync, statSync } from 'node:fs'
+import { copyFile, mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { killProcessTree } from './proc.ts'
 import { registerSecret } from './redact.ts'
@@ -58,6 +58,8 @@ export interface ProxyConfig {
   chainLandingGroup: string
   proxyPackLeader: boolean
   systemProxy: boolean
+  /** 独立进程与系统托盘常驻：开启后主界面关闭/退出/更新时不终止 Mihomo 进程，并由独立托盘守护接管 */
+  independentTray: boolean
   noProxy: string
   customRules: string[]
   activeProfileId?: string
@@ -111,6 +113,7 @@ export interface ProxyStatusPayload {
   chainLandingGroup: string
   proxyPackLeader: boolean
   systemProxy: boolean
+  independentTray: boolean
   noProxy: string
   customRules: string[]
   activeProfileId: string
@@ -134,6 +137,7 @@ const DEFAULT_CONFIG: ProxyConfig = {
   chainLandingGroup: 'US',
   proxyPackLeader: true,
   systemProxy: false,
+  independentTray: true,
   noProxy: DEFAULT_NO_PROXY,
   customRules: [],
   profiles: [],
@@ -852,16 +856,39 @@ async function applyWindowsSystemProxy(enable: boolean, proxyHostPort?: string, 
   await execFileAsync('powershell.exe', ['-NoProfile', '-Command', ps], { windowsHide: true, timeout: 10_000 }).catch(() => {})
 }
 
+export interface ProxyDaemonSession {
+  runId: string
+  pid: number
+  mixedPort: number
+  controllerUrl: string
+  secret: string
+  stopSigPath: string
+  logPath: string
+  errPath: string
+  tunMode: boolean
+  mode: ProxyMode
+  appExe?: string
+  startedAt: number
+}
+
 export class ProxyManager {
   readonly dataDir: string
   readonly proxyDataDir: string
   readonly profilesDir: string
   readonly stateFile: string
+  readonly daemonSessionFile: string
+  readonly keepAliveFlagFile: string
+  readonly trayStopSigFile: string
 
   private cfg: ProxyConfig = { ...DEFAULT_CONFIG, customRules: [], profiles: [] }
   private child: ChildProcess | null = null
   private elevatedPid: number | null = null
   private elevatedStopFile = ''
+  private activeRunId = ''
+  private activeLogPath = ''
+  private activeErrPath = ''
+  private readLogOffset = 0
+  private readErrOffset = 0
   private running = false
   private activeMixedPort = 17890
   private activeControllerUrl = ''
@@ -876,6 +903,9 @@ export class ProxyManager {
     this.proxyDataDir = join(this.dataDir, 'proxy')
     this.profilesDir = join(this.proxyDataDir, 'profiles')
     this.stateFile = join(this.proxyDataDir, 'state.json')
+    this.daemonSessionFile = join(this.proxyDataDir, 'daemon-session.json')
+    this.keepAliveFlagFile = join(this.proxyDataDir, 'keep-alive.flag')
+    this.trayStopSigFile = join(this.proxyDataDir, 'tray-stop.sig')
   }
 
   private pushLog(line: string): void {
@@ -904,6 +934,7 @@ export class ProxyManager {
         chainLandingGroup: typeof raw.chainLandingGroup === 'string' && raw.chainLandingGroup.trim() ? raw.chainLandingGroup.trim() : 'US',
         proxyPackLeader: raw.proxyPackLeader !== false,
         systemProxy: raw.systemProxy === true,
+        independentTray: raw.independentTray !== false,
         noProxy: typeof raw.noProxy === 'string' && raw.noProxy.trim() ? raw.noProxy.trim() : DEFAULT_NO_PROXY,
         customRules: Array.isArray(raw.customRules) ? raw.customRules.map(String).filter(Boolean) : [],
         profiles: Array.isArray(raw.profiles) ? raw.profiles : [],
@@ -912,7 +943,197 @@ export class ProxyManager {
     } catch {
       this.cfg = { ...DEFAULT_CONFIG, customRules: [], profiles: [] }
     }
-    await this.recoverStaleSystemProxy()
+    const reattached = await this.tryReattachDaemon()
+    if (!reattached) {
+      await this.recoverStaleSystemProxy()
+    }
+  }
+
+  /** 启动时尝试无缝接管上次退出/更新后仍在后台独立运行的 Mihomo 守护进程 */
+  private async tryReattachDaemon(): Promise<boolean> {
+    if (!existsSync(this.daemonSessionFile)) return false
+    try {
+      const sess = JSON.parse(await readFile(this.daemonSessionFile, 'utf8')) as Partial<ProxyDaemonSession>
+      if (!sess.controllerUrl || typeof sess.mixedPort !== 'number') return false
+      this.activeControllerUrl = sess.controllerUrl
+      this.activeSecret = sess.secret ?? ''
+      await this.apiFetch('/version', undefined, 1_200)
+
+      // Controller 存活：无缝恢复全部运行态与停止句柄（无需重启内核、无需重弹 UAC）
+      this.running = true
+      this.activeMixedPort = sess.mixedPort
+      this.activeRunId = sess.runId ?? ''
+      this.elevatedPid = typeof sess.pid === 'number' && sess.pid > 0 ? sess.pid : null
+      this.elevatedStopFile = sess.stopSigPath ?? ''
+      this.activeLogPath = sess.logPath ?? ''
+      this.activeErrPath = sess.errPath ?? ''
+      this.readLogOffset = 0
+      this.readErrOffset = 0
+      this.sysProxyApplied = this.cfg.systemProxy
+      await this.pullFileLogsIncremental()
+      this.applyEnvProxy()
+      await this.syncKeepAliveState()
+      this.pushLog(`已无缝重连后台独立运行的 Mihomo 代理进程（127.0.0.1:${this.activeMixedPort}）`)
+      return true
+    } catch {
+      this.activeControllerUrl = ''
+      this.activeSecret = ''
+      await unlink(this.daemonSessionFile).catch(() => {})
+      await unlink(this.keepAliveFlagFile).catch(() => {})
+      return false
+    }
+  }
+
+  private async pullFileLogsIncremental(): Promise<boolean> {
+    let sawFatal = false
+    for (const [p, isErr] of [
+      [this.activeLogPath, false],
+      [this.activeErrPath, true],
+    ] as const) {
+      if (!p) continue
+      const text = await readFile(p, 'utf8').catch(() => '')
+      if (!text) continue
+      const all = text.split(/\r?\n/).filter((l) => l.trim())
+      const prev = isErr ? this.readErrOffset : this.readLogOffset
+      for (let i = prev; i < all.length; i++) {
+        const line = all[i]!
+        this.pushLog(line)
+        if (/level=fatal/i.test(line)) sawFatal = true
+      }
+      if (isErr) this.readErrOffset = all.length
+      else this.readLogOffset = all.length
+    }
+    return sawFatal
+  }
+
+  private resolveLauncherAppExe(): string {
+    try {
+      const here = dirname(fileURLToPath(import.meta.url))
+      const repoOrAppRoot = resolve(here, '..', '..')
+      const candidates = [
+        join(repoOrAppRoot, 'PackLeader.exe'),
+        join(repoOrAppRoot, 'desk', 'PackLeaderDesk.exe'),
+        join(repoOrAppRoot, 'build', 'out', 'PackLeaderDesk.exe'),
+      ]
+      for (const c of candidates) {
+        if (existsSync(c)) return c
+      }
+    } catch {
+      /* ignore */
+    }
+    return ''
+  }
+
+  private async writeDaemonSession(): Promise<void> {
+    if (!this.running || !this.activeControllerUrl) return
+    const payload: ProxyDaemonSession = {
+      runId: this.activeRunId,
+      pid: this.elevatedPid ?? this.child?.pid ?? 0,
+      mixedPort: this.activeMixedPort,
+      controllerUrl: this.activeControllerUrl,
+      secret: this.activeSecret,
+      stopSigPath: this.elevatedStopFile,
+      logPath: this.activeLogPath,
+      errPath: this.activeErrPath,
+      tunMode: this.cfg.tunMode,
+      mode: this.cfg.mode,
+      appExe: this.resolveLauncherAppExe(),
+      startedAt: Date.now(),
+    }
+    await mkdir(this.proxyDataDir, { recursive: true })
+    await writeFile(this.daemonSessionFile, `${JSON.stringify(payload, null, 2)}\n`, 'utf8')
+  }
+
+  /** 同步独立保活标记与独立系统托盘守护进程（PackLeaderProxyTray.exe） */
+  private async syncKeepAliveState(): Promise<void> {
+    await mkdir(this.proxyDataDir, { recursive: true })
+    if (this.cfg.independentTray) {
+      await writeFile(this.keepAliveFlagFile, '1\n', 'utf8').catch(() => {})
+      if (this.running) {
+        await this.writeDaemonSession()
+        await this.launchIndependentTray()
+      }
+    } else {
+      await unlink(this.keepAliveFlagFile).catch(() => {})
+      if (existsSync(this.proxyDataDir)) {
+        await writeFile(this.trayStopSigFile, 'stop\n', 'utf8').catch(() => {})
+      }
+    }
+  }
+
+  private async ensureIndependentTrayBinary(): Promise<string> {
+    if (process.platform !== 'win32') return ''
+    const targetDir = localProxyDir()
+    await mkdir(targetDir, { recursive: true })
+    const targetExe = join(targetDir, 'PackLeaderProxyTray.exe')
+
+    try {
+      const here = dirname(fileURLToPath(import.meta.url))
+      const repoOrAppRoot = resolve(here, '..', '..')
+      const prebuiltCandidates = [
+        join(repoOrAppRoot, 'desk', 'PackLeaderProxyTray.exe'),
+        join(repoOrAppRoot, 'build', 'out', 'PackLeaderProxyTray.exe'),
+      ]
+      for (const srcExe of prebuiltCandidates) {
+        if (!existsSync(srcExe)) continue
+        const needCopy =
+          !existsSync(targetExe) ||
+          statSync(srcExe).mtimeMs > statSync(targetExe).mtimeMs + 500 ||
+          statSync(srcExe).size !== statSync(targetExe).size
+        if (needCopy) {
+          await copyFile(srcExe, targetExe).catch(() => {})
+        }
+        if (existsSync(targetExe)) return targetExe
+      }
+
+      // 开发模式兜底：若未预先执行 build-desk.ps1，直接调用系统内置 .NET 4.8 csc.exe 秒编到 localProxyDir
+      const csSrc = join(repoOrAppRoot, 'build', 'proxy-tray.cs')
+      const csc = join(process.env.SystemRoot || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
+      if (existsSync(csSrc) && existsSync(csc)) {
+        const needCompile = !existsSync(targetExe) || statSync(csSrc).mtimeMs > statSync(targetExe).mtimeMs
+        if (needCompile) {
+          await execFileAsync(
+            csc,
+            [
+              '/nologo',
+              '/target:winexe',
+              '/codepage:65001',
+              '/platform:x64',
+              '/optimize+',
+              `/out:${targetExe}`,
+              '/r:System.dll',
+              '/r:System.Core.dll',
+              '/r:System.Drawing.dll',
+              '/r:System.Windows.Forms.dll',
+              csSrc,
+            ],
+            { windowsHide: true, timeout: 15_000 },
+          )
+        }
+        if (existsSync(targetExe)) return targetExe
+      }
+    } catch {
+      /* 编译或正在运行导致目标 exe 被占用时，直接复用已有 targetExe */
+    }
+    return existsSync(targetExe) ? targetExe : ''
+  }
+
+  private async launchIndependentTray(): Promise<void> {
+    if (process.platform !== 'win32' || process.env.NODE_TEST_CONTEXT) return
+    const exe = await this.ensureIndependentTrayBinary()
+    if (!exe) return
+    await unlink(this.trayStopSigFile).catch(() => {})
+    try {
+      const trayChild = spawn(exe, ['--dir', this.proxyDataDir], {
+        cwd: dirname(exe),
+        detached: true,
+        windowsHide: true,
+        stdio: 'ignore',
+      })
+      trayChild.unref()
+    } catch {
+      /* ignore */
+    }
   }
 
   private async save(): Promise<void> {
@@ -1298,13 +1519,25 @@ export class ProxyManager {
     const coreErrPath = join(this.proxyDataDir, `core-${runId}.err.log`)
     const corePidPath = join(this.proxyDataDir, 'core.pid')
     const stopSigPath = join(this.proxyDataDir, `stop-${runId}.sig`)
+    this.activeRunId = runId
+    this.activeLogPath = coreLogPath
+    this.activeErrPath = coreErrPath
+    this.readLogOffset = 0
+    this.readErrOffset = 0
+
+    if (this.cfg.independentTray) {
+      await writeFile(this.keepAliveFlagFile, '1\n', 'utf8').catch(() => {})
+    } else {
+      await unlink(this.keepAliveFlagFile).catch(() => {})
+    }
+
     let useElevatedLog = false
 
     if (process.platform === 'win32' && this.cfg.tunMode && !isAdmin) {
       // Windows 虚拟网卡（Wintun）需要管理员权限：
       // 1) 通过提权脚本先清理残留的旧 mihomo.exe（避免端口/cache.db/Wintun 网卡与日志文件锁冲突）；
       // 2) 使用每次启动独立的日志文件捕获 stdout/stderr；
-      // 3) 提权侧留驻轻量看门狗，监听 stop 信号文件或宿主进程退出，实现无需二次 UAC 的彻底停止与防僵尸清理。
+      // 3) 提权侧留驻轻量看门狗：开启独立托盘常驻（keep-alive.flag 存在）时，主界面退出或更新不会杀掉 mihomo，仅响应显式 stop 信号。
       this.pushLog('正在请求 Windows 管理员权限以开启虚拟网卡（TUN 模式）…')
       const esc = (s: string) => s.replace(/'/g, "''")
       const runnerPath = join(this.proxyDataDir, 'elevated-run.ps1')
@@ -1317,6 +1550,7 @@ export class ProxyManager {
         `$err = '${esc(coreErrPath)}'`,
         `$pidFile = '${esc(corePidPath)}'`,
         `$stopSig = '${esc(stopSigPath)}'`,
+        `$keepFlag = '${esc(this.keepAliveFlagFile)}'`,
         `$runId = '${runId}'`,
         `$hostPid = ${process.pid}`,
         "Get-CimInstance Win32_Process -Filter \"Name='mihomo.exe'\" | Where-Object { $_.CommandLine -like \"*$dir*\" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
@@ -1329,8 +1563,9 @@ export class ProxyManager {
         'Set-Content -Path $pidFile -Value ($runId + ":" + $p.Id) -Encoding ASCII',
         'while (-not $p.HasExited) {',
         '  Start-Sleep -Milliseconds 400',
+        '  $keepAlive = Test-Path -LiteralPath $keepFlag',
         '  $hostAlive = $null -ne (Get-Process -Id $hostPid -ErrorAction SilentlyContinue)',
-        '  if ((Test-Path -LiteralPath $stopSig) -or (-not $hostAlive)) {',
+        '  if ((Test-Path -LiteralPath $stopSig) -or ((-not $keepAlive) -and (-not $hostAlive))) {',
         '    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue',
         '    Remove-Item -LiteralPath $stopSig -Force -ErrorAction SilentlyContinue',
         '    break',
@@ -1358,18 +1593,27 @@ export class ProxyManager {
         throw new Error(`虚拟网卡需要管理员权限，UAC 授权已取消或失败：${cleanMsg}`)
       }
     } else {
-      const child = spawn(coreBin, ['-d', this.proxyDataDir, '-f', runtimePath], {
-        cwd: this.proxyDataDir,
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
+      // 普通模式同样将 stdout/stderr 重定向到独立文件并以 detached 启动，确保主进程退出或更新时不因管道关闭而终止 mihomo
+      const outFd = openSync(coreLogPath, 'a')
+      const errFd = openSync(coreErrPath, 'a')
+      let child: ChildProcess
+      try {
+        child = spawn(coreBin, ['-d', this.proxyDataDir, '-f', runtimePath], {
+          cwd: this.proxyDataDir,
+          detached: true,
+          windowsHide: true,
+          stdio: ['ignore', outFd, errFd],
+        })
+      } finally {
+        try { closeSync(outFd) } catch { /* ignore */ }
+        try { closeSync(errFd) } catch { /* ignore */ }
+      }
       this.child = child
-      child.stdout?.on('data', (b: Buffer) => {
-        for (const l of b.toString('utf8').split(/\r?\n/)) this.pushLog(l)
-      })
-      child.stderr?.on('data', (b: Buffer) => {
-        for (const l of b.toString('utf8').split(/\r?\n/)) this.pushLog(l)
-      })
+      this.elevatedPid = child.pid ?? null
+      if (this.cfg.independentTray) {
+        child.unref()
+      }
+      useElevatedLog = true
       child.once('exit', (code) => {
         if (this.child === child) {
           this.child = null
@@ -1377,6 +1621,7 @@ export class ProxyManager {
           this.running = false
           this.applyEnvProxy()
           void this.syncSystemProxy()
+          void unlink(this.daemonSessionFile).catch(() => {})
           if (wasRunning && code && code !== 0) {
             this.lastError = `代理内核异常退出（exit=${code}）`
             this.pushLog(this.lastError)
@@ -1385,14 +1630,12 @@ export class ProxyManager {
       })
     }
 
-    // 轮询等待 Controller 就绪（提权模式 20 秒，普通模式 15 秒；提权模式同步增量读取 core.log 并检测进程早退）
-    const deadline = Date.now() + (useElevatedLog ? 20_000 : 15_000)
+    // 轮询等待 Controller 就绪（提权模式 20 秒，普通模式 15 秒；同步增量读取日志文件并检测进程早退）
+    const deadline = Date.now() + (this.cfg.tunMode ? 20_000 : 15_000)
     let ready = false
-    let readLogLines = 0
-    let readErrLines = 0
     const syncElevatedState = async (): Promise<boolean> => {
       if (!useElevatedLog) return false
-      if (!this.elevatedPid) {
+      if (!this.elevatedPid && existsSync(corePidPath)) {
         const pidText = await readFile(corePidPath, 'utf8').catch(() => '')
         const prefix = `${runId}:`
         if (pidText.trim().startsWith(prefix)) {
@@ -1400,24 +1643,7 @@ export class ProxyManager {
           if (Number.isInteger(pid) && pid > 0) this.elevatedPid = pid
         }
       }
-      let sawFatal = false
-      for (const [p, isErr] of [
-        [coreLogPath, false],
-        [coreErrPath, true],
-      ] as const) {
-        const text = await readFile(p, 'utf8').catch(() => '')
-        if (!text) continue
-        const all = text.split(/\r?\n/).filter((l) => l.trim())
-        const prev = isErr ? readErrLines : readLogLines
-        for (let i = prev; i < all.length; i++) {
-          const line = all[i]!
-          this.pushLog(line)
-          if (/level=fatal/i.test(line)) sawFatal = true
-        }
-        if (isErr) readErrLines = all.length
-        else readLogLines = all.length
-      }
-      return sawFatal
+      return this.pullFileLogsIncremental()
     }
 
     while (Date.now() < deadline) {
@@ -1462,7 +1688,26 @@ export class ProxyManager {
     }
 
     await this.save()
+    await this.writeDaemonSession()
+    await this.syncKeepAliveState()
     return this.status()
+  }
+
+  /** Host 退出或版本更新重启时的收尾：开启独立托盘常驻时保持 Mihomo 与系统代理继续运行，否则彻底停止 */
+  async shutdownOnHostExit(): Promise<void> {
+    if (this.running && this.cfg.independentTray) {
+      await this.syncKeepAliveState().catch(() => {})
+      if (this.child) {
+        try {
+          this.child.unref()
+        } catch {
+          /* ignore */
+        }
+        this.child = null
+      }
+      return
+    }
+    await this.stop()
   }
 
   async stop(): Promise<ProxyStatusPayload> {
@@ -1476,6 +1721,8 @@ export class ProxyManager {
     this.running = false
     this.applyEnvProxy()
     await this.syncSystemProxy()
+    await unlink(this.keepAliveFlagFile).catch(() => {})
+    await unlink(this.daemonSessionFile).catch(() => {})
     if (this.child) {
       const c = this.child
       this.child = null
@@ -1504,6 +1751,8 @@ export class ProxyManager {
     }
     this.activeControllerUrl = ''
     this.activeSecret = ''
+    this.activeLogPath = ''
+    this.activeErrPath = ''
     this.pushLog('代理已停止')
     return this.status()
   }
@@ -1517,6 +1766,7 @@ export class ProxyManager {
     chainLandingGroup?: string
     proxyPackLeader?: boolean
     systemProxy?: boolean
+    independentTray?: boolean
     noProxy?: string
     customRules?: string[]
   }): Promise<ProxyStatusPayload> {
@@ -1553,6 +1803,7 @@ export class ProxyManager {
     }
     if (typeof patch.proxyPackLeader === 'boolean') this.cfg.proxyPackLeader = patch.proxyPackLeader
     if (typeof patch.systemProxy === 'boolean') this.cfg.systemProxy = patch.systemProxy
+    if (typeof patch.independentTray === 'boolean') this.cfg.independentTray = patch.independentTray
     if (typeof patch.noProxy === 'string') this.cfg.noProxy = patch.noProxy.trim() || DEFAULT_NO_PROXY
     if (Array.isArray(patch.customRules)) {
       this.cfg.customRules = patch.customRules.map((r) => String(r).trim()).filter(Boolean)
@@ -1566,6 +1817,10 @@ export class ProxyManager {
     } else {
       this.applyEnvProxy()
       await this.syncSystemProxy()
+      await this.syncKeepAliveState()
+      if (this.child && this.cfg.independentTray) {
+        try { this.child.unref() } catch { /* ignore */ }
+      }
     }
     return this.status()
   }
@@ -1835,6 +2090,30 @@ export class ProxyManager {
   }
 
   async status(withTraffic = false): Promise<ProxyStatusPayload> {
+    if (this.running) {
+      await this.pullFileLogsIncremental()
+      // 若外部通过独立托盘图标直接停止了代理，这里探测并同步回未运行态
+      if (!existsSync(this.daemonSessionFile) && !this.child && this.activeRunId) {
+        try {
+          await this.apiFetch('/version', undefined, 600)
+        } catch {
+          this.running = false
+          this.activeControllerUrl = ''
+          this.activeSecret = ''
+          this.applyEnvProxy()
+        }
+      } else if (existsSync(this.stateFile)) {
+        // 同步独立托盘右键切换的最新路由模式
+        try {
+          const disk = JSON.parse(await readFile(this.stateFile, 'utf8')) as Partial<ProxyConfig>
+          if (disk.mode === 'rule' || disk.mode === 'global' || disk.mode === 'direct') {
+            this.cfg.mode = disk.mode
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+    }
     const corePath = this.resolveCoreBinary()
     const traffic = withTraffic && this.running ? await this.sampleTraffic() : undefined
     return {
@@ -1850,6 +2129,7 @@ export class ProxyManager {
       chainLandingGroup: this.cfg.chainLandingGroup,
       proxyPackLeader: this.cfg.proxyPackLeader,
       systemProxy: this.cfg.systemProxy,
+      independentTray: this.cfg.independentTray,
       noProxy: this.cfg.noProxy,
       customRules: [...this.cfg.customRules],
       activeProfileId: this.cfg.activeProfileId ?? '',

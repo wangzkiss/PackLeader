@@ -350,7 +350,7 @@ export type ClientCommand =
   | { cmd: 'proxy-install-core' }
   | { cmd: 'proxy-start' }
   | { cmd: 'proxy-stop' }
-  | { cmd: 'proxy-settings'; mode?: 'rule' | 'global' | 'direct'; mixedPort?: number; corePath?: string; tunMode?: boolean; chainEnabled?: boolean; chainLandingGroup?: string; proxyPackLeader?: boolean; systemProxy?: boolean; noProxy?: string; customRules?: string[] }
+  | { cmd: 'proxy-settings'; mode?: 'rule' | 'global' | 'direct'; mixedPort?: number; corePath?: string; tunMode?: boolean; chainEnabled?: boolean; chainLandingGroup?: string; proxyPackLeader?: boolean; systemProxy?: boolean; independentTray?: boolean; noProxy?: string; customRules?: string[] }
   | { cmd: 'proxy-groups' }
   | { cmd: 'proxy-select'; group: string; node: string }
   | { cmd: 'proxy-delay'; group: string }

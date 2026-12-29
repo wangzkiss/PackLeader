@@ -190,7 +190,7 @@ try {
   if (Test-Path (Join-Path $deskOut 'PackLeaderDesk.exe')) {
     $stageDesk = Join-Path $stage 'desk'
     New-Item -ItemType Directory -Force -Path $stageDesk | Out-Null
-    foreach ($f in @('PackLeaderDesk.exe', 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'WebView2Loader.dll')) {
+    foreach ($f in @('PackLeaderDesk.exe', 'PackLeaderProxyTray.exe', 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'WebView2Loader.dll')) {
       $srcFile = Join-Path $deskOut $f
       if (Test-Path $srcFile) { Copy-Item $srcFile $stageDesk -Force }
     }

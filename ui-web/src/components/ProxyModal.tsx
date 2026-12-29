@@ -32,6 +32,7 @@ export interface ProxyStatusView {
   chainLandingGroup: string
   proxyPackLeader: boolean
   systemProxy: boolean
+  independentTray?: boolean
   noProxy: string
   customRules: string[]
   activeProfileId: string
@@ -319,33 +320,55 @@ export function ProxyModal({
                     </div>
                     <div className="px-hero-sub mono">
                       {status?.running
-                        ? `${status.proxyUrl}${status.chainEnabled ? ` · 🚀 前置中转 → 🔗 链式落地 (${status.chainLandingGroup})` : ''}`
-                        : '由 PackLeader 内置托管 Mihomo 内核，停止或退出自动还原网络'}
+                        ? `${status.proxyUrl}${status.chainEnabled ? ` · 🚀 前置中转 → 🔗 链式落地 (${status.chainLandingGroup})` : ''}${status.independentTray !== false ? ' · 独立进程驻留托盘（退出/更新不断流）' : ''}`
+                        : status?.independentTray !== false
+                          ? '启动后以独立进程驻留系统托盘，主界面退出或自动更新时不中断代理'
+                          : '由 PackLeader 内置托管 Mihomo 内核，停止或退出自动还原网络'}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    className={`px-hero-btn${status?.running ? ' stop' : ' start'}`}
-                    disabled={busy || coreInstalling}
-                    onClick={() => {
-                      setBusy(true)
-                      void sendCmd({ cmd: status?.running ? 'proxy-stop' : 'proxy-start' })
-                    }}
-                  >
-                    {busy
-                      ? coreProgress?.phase === 'extracting'
-                        ? '解压内核…'
-                        : coreProgress?.phase === 'resolving'
-                          ? '获取内核…'
-                          : coreProgress?.phase === 'downloading'
-                            ? coreProgress.percent !== undefined
-                              ? `下载内核 ${coreProgress.percent}%`
-                              : '下载内核…'
-                            : '处理中…'
-                      : status?.running
-                        ? '停止代理'
-                        : '启动代理'}
-                  </button>
+                  <div className="px-hero-actions">
+                    <button
+                      type="button"
+                      className={`px-tray-keep-btn${status?.independentTray !== false ? ' on' : ''}`}
+                      title={
+                        status?.independentTray !== false
+                          ? '已开启独立进程与系统托盘驻留：主界面退出或更新时不关闭网络代理，可在系统托盘独立控制/停止（点击切换）'
+                          : '当前跟随主界面退出而关闭；点击开启「独立进程驻留系统托盘」'
+                      }
+                      onClick={() =>
+                        void sendCmd({
+                          cmd: 'proxy-settings',
+                          independentTray: !(status?.independentTray !== false),
+                        })
+                      }
+                    >
+                      <span className="px-tray-keep-dot" />
+                      <span>{status?.independentTray !== false ? '独立托盘驻留' : '随主程序退出'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`px-hero-btn${status?.running ? ' stop' : ' start'}`}
+                      disabled={busy || coreInstalling}
+                      onClick={() => {
+                        setBusy(true)
+                        void sendCmd({ cmd: status?.running ? 'proxy-stop' : 'proxy-start' })
+                      }}
+                    >
+                      {busy
+                        ? coreProgress?.phase === 'extracting'
+                          ? '解压内核…'
+                          : coreProgress?.phase === 'resolving'
+                            ? '获取内核…'
+                            : coreProgress?.phase === 'downloading'
+                              ? coreProgress.percent !== undefined
+                                ? `下载内核 ${coreProgress.percent}%`
+                                : '下载内核…'
+                              : '处理中…'
+                        : status?.running
+                          ? '停止代理'
+                          : '启动代理'}
+                    </button>
+                  </div>
                 </div>
 
                 {coreProgress && (

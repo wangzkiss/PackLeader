@@ -57,6 +57,11 @@ export function isResponsesRequiredError(status: number, detail: string): boolea
 /** 识别模型网关不支持当前 reasoning_effort 取值（如拒绝 'medium' 仅认 off/low/high/xhigh）的 400/422 报错 */
 export function isUnsupportedReasoningEffortError(status: number, detail: string): boolean {
   if (status !== 400 && status !== 422) return false
+  // 「Function tools with reasoning_effort are not supported ... use /v1/responses」这类报错同时长得像
+  // 「不支持该 reasoning_effort 取值」，但根因是协议路径：正确做法是先切 /v1/responses（见调用点的
+  // isResponsesRequiredError 分支），只有 responses 端点也不通时才退回去掉 reasoning_effort。
+  // 这里显式让两判定互斥，否则会先白白重试一次 /chat/completions。
+  if (isResponsesRequiredError(status, detail)) return false
   return /unsupported\s+reasoning_effort|invalid[^\n]*reasoning_effort|reasoning_effort[^\n]*(not\s+supported|expected\s+one\s+of)/i.test(
     detail,
   )

@@ -38,7 +38,7 @@ import {
 import type { PerfMode, Provider, ReasoningEffort } from './core/settings.ts'
 import { PerfLog, resolveLogsDir, shouldEmitResSample, type ResThrottleState } from './core/perf.ts'
 import { registerSecret } from './core/redact.ts'
-import { formatSkillsContext, formatUserSkillsContext, registerSkillSecrets, type SkillState } from './core/skills.ts'
+import { formatSkillsContext, formatUserSkillsContext, materializeEnabledSkills, registerSkillSecrets, type SkillState } from './core/skills.ts'
 import { SubagentManager } from './core/subagent-manager.ts'
 import { McpManager, formatMcpConfigJson, registerMcpSecrets, type McpServersMap } from './core/mcp.ts'
 import { MemoryStore } from './core/memory.ts'
@@ -173,6 +173,7 @@ async function main(): Promise<void> {
   registerSecret(opts.apiKey)
   let skillStates: Record<string, SkillState> | undefined = saved.skills
   registerSkillSecrets(skillStates)
+  void materializeEnabledSkills(opts.dataDir, skillStates)
   let mcpServers: McpServersMap | undefined = saved.mcpServers
   registerMcpSecrets(mcpServers)
   let hostReady = false
@@ -500,7 +501,7 @@ async function main(): Promise<void> {
         [
           await formatProjectRulesContext({ root: sessRoot, dataDir: opts.dataDir }),
           formatMemoryContext(await curMemory.all(), await globalMemory.all()),
-          formatSkillsContext(skillStates, { root: sessRoot }),
+          formatSkillsContext(skillStates, { root: sessRoot, dataDir: opts.dataDir }),
           await formatUserSkillsContext({ root: sessRoot, dataDir: opts.dataDir }),
           mcpManager.describeForContext(),
         ]

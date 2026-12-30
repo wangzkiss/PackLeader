@@ -149,7 +149,12 @@ namespace PackLeader
         private string _pendingOpenFile;
         private FileSystemWatcher _openWatcher;
         private System.Windows.Forms.Timer _revealFallback;
+        private System.Windows.Forms.Timer _saveBoundsTimer;
         private WebPluginManager _webPlugins;
+        private Rectangle _normalBounds;
+        private bool _savedMaximized;
+        private double _savedZoom = 1.0;
+        private bool _boundsReady;
 
         public DeskForm(Options opt)
         {
@@ -157,14 +162,29 @@ namespace PackLeader
             _cwd = opt.Cwd;
             Text = "PackLeader";
             Rectangle wa = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1920, 1080);
-            Width = Math.Max(860, Math.Min(1560, wa.Width - 40));
-            Height = Math.Max(520, Math.Min(840, wa.Height - 40));
+            int defW = Math.Max(860, Math.Min(1560, wa.Width - 40));
+            int defH = Math.Max(520, Math.Min(840, wa.Height - 40));
             MinimumSize = new Size(860, 520);
+            Width = defW;
+            Height = defH;
             StartPosition = FormStartPosition.CenterScreen;
+            _normalBounds = new Rectangle(
+                wa.Left + Math.Max(0, (wa.Width - defW) / 2),
+                wa.Top + Math.Max(0, (wa.Height - defH) / 2),
+                defW,
+                defH
+            );
+            LoadSavedWindowBounds(wa);
             BackColor = Color.FromArgb(0x07, 0x07, 0x08);
             ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
             FormBorderStyle = FormBorderStyle.None;
             AutoScaleMode = AutoScaleMode.Dpi;
+            if (_savedMaximized)
+            {
+                WindowState = FormWindowState.Maximized;
+                _lastWindowState = FormWindowState.Maximized;
+            }
+            _boundsReady = true;
             // 启动先保持全透明，等前端把「会话列表等首屏数据渲染完」再显现（时机见 App.tsx 的 notifyWebReady）。
             // 这中间由 launcher 的 splash 遮着，所以用户不会看到空白或半成品界面，
             // 第一眼看到的就是带内容的完整窗口。
@@ -409,6 +429,7 @@ namespace PackLeader
             core.Settings.AreDefaultContextMenusEnabled = true;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsZoomControlEnabled = true;
+            if (Math.Abs(_savedZoom - 1.0) >= 0.001) ApplyZoomFactor(_savedZoom);
             // 允许前端用 CSS app-region: drag 标记标题栏拖动区
             try { core.Settings.IsNonClientRegionSupportEnabled = true; } catch { }
             core.ProcessFailed += delegate(object s, CoreWebView2ProcessFailedEventArgs ev)
@@ -854,12 +875,165 @@ namespace PackLeader
 
         private FormWindowState _lastWindowState = FormWindowState.Normal;
 
+        private static string WindowBoundsFile()
+        {
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "PackLeader"
+            );
+            return Path.Combine(dir, "window-bounds.txt");
+        }
+
+        private static bool IsRectVisibleOnAnyScreen(Rectangle r)
+        {
+            foreach (Screen s in Screen.AllScreens)
+            {
+                Rectangle inter = Rectangle.Intersect(r, s.WorkingArea);
+                if (inter.Width >= 120 && inter.Height >= 80) return true;
+            }
+            return false;
+        }
+
+        private void LoadSavedWindowBounds(Rectangle primaryWa)
+        {
+            try
+            {
+                string path = WindowBoundsFile();
+                if (!File.Exists(path)) return;
+                string raw = File.ReadAllText(path, Encoding.UTF8).Trim();
+                string[] parts = raw.Split(',');
+                if (parts.Length < 5) return;
+                int x, y, w, h, maxFlag;
+                if (!int.TryParse(parts[0], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out x)) return;
+                if (!int.TryParse(parts[1], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out y)) return;
+                if (!int.TryParse(parts[2], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out w)) return;
+                if (!int.TryParse(parts[3], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out h)) return;
+                if (!int.TryParse(parts[4], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out maxFlag)) return;
+                if (parts.Length >= 6)
+                {
+                    double z;
+                    if (double.TryParse(parts[5], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out z))
+                    {
+                        _savedZoom = Math.Max(MinZoom, Math.Min(MaxZoom, z));
+                    }
+                }
+                w = Math.Max(860, w);
+                h = Math.Max(520, h);
+                Rectangle savedRect = new Rectangle(x, y, w, h);
+                if (IsRectVisibleOnAnyScreen(savedRect))
+                {
+                    StartPosition = FormStartPosition.Manual;
+                    Bounds = savedRect;
+                    _normalBounds = savedRect;
+                }
+                else
+                {
+                    int cw = Math.Min(w, primaryWa.Width);
+                    int ch = Math.Min(h, primaryWa.Height);
+                    Width = cw;
+                    Height = ch;
+                    StartPosition = FormStartPosition.CenterScreen;
+                    _normalBounds = new Rectangle(
+                        primaryWa.Left + Math.Max(0, (primaryWa.Width - cw) / 2),
+                        primaryWa.Top + Math.Max(0, (primaryWa.Height - ch) / 2),
+                        cw,
+                        ch
+                    );
+                }
+                _savedMaximized = maxFlag == 1;
+            }
+            catch { }
+        }
+
+        private void ScheduleSaveWindowBounds()
+        {
+            if (!_boundsReady || _closing) return;
+            try
+            {
+                if (_saveBoundsTimer == null)
+                {
+                    _saveBoundsTimer = new System.Windows.Forms.Timer();
+                    _saveBoundsTimer.Interval = 250;
+                    _saveBoundsTimer.Tick += delegate
+                    {
+                        try { if (_saveBoundsTimer != null) _saveBoundsTimer.Stop(); } catch { }
+                        SaveWindowBounds();
+                    };
+                }
+                _saveBoundsTimer.Stop();
+                _saveBoundsTimer.Start();
+            }
+            catch { }
+        }
+
+        private void SaveWindowBounds()
+        {
+            if (!_boundsReady) return;
+            try
+            {
+                Rectangle nb = WindowState == FormWindowState.Normal ? Bounds : _normalBounds;
+                if (nb.Width < 860 || nb.Height < 520) return;
+                bool isMax = WindowState == FormWindowState.Maximized
+                    ? true
+                    : (WindowState == FormWindowState.Normal ? false : _savedMaximized);
+                _savedMaximized = isMax;
+                double zoom = _web != null
+                    ? Math.Max(MinZoom, Math.Min(MaxZoom, _web.ZoomFactor))
+                    : _savedZoom;
+                _savedZoom = zoom;
+                string path = WindowBoundsFile();
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                string line = string.Format(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    "{0},{1},{2},{3},{4},{5:0.###}",
+                    nb.X, nb.Y, nb.Width, nb.Height, isMax ? 1 : 0, zoom
+                );
+                File.WriteAllText(path, line, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        protected override void OnMove(EventArgs e)
+        {
+            base.OnMove(e);
+            if (_boundsReady && WindowState == FormWindowState.Normal && Width >= 860 && Height >= 520)
+            {
+                _normalBounds = Bounds;
+                ScheduleSaveWindowBounds();
+            }
+        }
+
+        protected override void OnResizeEnd(EventArgs e)
+        {
+            base.OnResizeEnd(e);
+            if (_boundsReady && WindowState == FormWindowState.Normal && Width >= 860 && Height >= 520)
+            {
+                _normalBounds = Bounds;
+                SaveWindowBounds();
+            }
+        }
+
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
             if (_lastWindowState == FormWindowState.Minimized && WindowState != FormWindowState.Minimized)
             {
                 RefreshWebViewSurface();
+            }
+            if (_boundsReady)
+            {
+                if (WindowState == FormWindowState.Normal && Width >= 860 && Height >= 520)
+                {
+                    _normalBounds = Bounds;
+                    _savedMaximized = false;
+                    if (_lastWindowState == FormWindowState.Maximized) SaveWindowBounds();
+                    else ScheduleSaveWindowBounds();
+                }
+                else if (WindowState == FormWindowState.Maximized)
+                {
+                    _savedMaximized = true;
+                    if (_lastWindowState != FormWindowState.Maximized) SaveWindowBounds();
+                }
             }
             _lastWindowState = WindowState;
         }
@@ -1061,6 +1235,10 @@ namespace PackLeader
                 if (t == "window") { WindowAction(line); return; }
                 if (t == "zoom") { HandleZoomMessage(line); return; }
                 if (t == "mini-player") { HandleMiniPlayerMessage(line); return; }
+                if (t == "player-progress-save") { HandlePlayerProgressSave(line); return; }
+                if (t == "player-progress-query") { HandlePlayerProgressQuery(); return; }
+                if (t == "player-handoff") { HandlePlayerHandoff(line); return; }
+                if (t == "player-stop") { HandlePlayerStop(); return; }
                 if (t == "detached-viewer") { HandleDetachedViewerMessage(line); return; }
                 if (t == "web-plugin") { HandleWebPluginMessage(line); return; }
                 if (t == "perf") { ReadPerf(line); return; }
@@ -1253,12 +1431,14 @@ namespace PackLeader
         private void ApplyZoomFactor(double factor)
         {
             double clamped = Math.Max(MinZoom, Math.Min(MaxZoom, factor));
+            _savedZoom = clamped;
             if (_web == null) return;
             if (Math.Abs(_web.ZoomFactor - clamped) < 0.001) return;
             _clampingZoom = true;
             try { _web.ZoomFactor = clamped; }
             catch { }
             finally { _clampingZoom = false; }
+            ScheduleSaveWindowBounds();
         }
 
         private void OnZoomFactorChanged(object sender, EventArgs e)
@@ -1266,6 +1446,11 @@ namespace PackLeader
             if (_clampingZoom) return;
             double z = _web.ZoomFactor;
             if (z < MinZoom || z > MaxZoom) ApplyZoomFactor(z);
+            else
+            {
+                _savedZoom = z;
+                ScheduleSaveWindowBounds();
+            }
         }
 
         private void HandleZoomMessage(string json)
@@ -1873,6 +2058,112 @@ namespace PackLeader
             catch { }
         }
 
+        private static string PlayerRuntimeDir()
+        {
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "PackLeader",
+                "player"
+            );
+        }
+
+        private void HandlePlayerProgressSave(string json)
+        {
+            try
+            {
+                string dir = PlayerRuntimeDir();
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "last-playback.json"), json, Encoding.UTF8);
+            }
+            catch (Exception ex) { Log("player-progress-save: " + ex.Message); }
+        }
+
+        private void HandlePlayerProgressQuery()
+        {
+            try
+            {
+                if (_web == null || _web.CoreWebView2 == null) return;
+                string file = Path.Combine(PlayerRuntimeDir(), "last-playback.json");
+                if (!File.Exists(file)) return;
+                string raw = File.ReadAllText(file, Encoding.UTF8).Trim();
+                if (!raw.StartsWith("{")) return;
+                _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"player-progress\",\"record\":" + raw + "}");
+            }
+            catch (Exception ex) { Log("player-progress-query: " + ex.Message); }
+        }
+
+        private void HandlePlayerStop()
+        {
+            try
+            {
+                string dir = PlayerRuntimeDir();
+                if (!Directory.Exists(dir)) return;
+                File.WriteAllText(Path.Combine(dir, "stop.sig"), DateTime.UtcNow.Ticks.ToString(), Encoding.UTF8);
+            }
+            catch (Exception ex) { Log("player-stop: " + ex.Message); }
+        }
+
+        private void HandlePlayerHandoff(string json)
+        {
+            try
+            {
+                string dir = PlayerRuntimeDir();
+                Directory.CreateDirectory(dir);
+                string stopSig = Path.Combine(dir, "stop.sig");
+                try { if (File.Exists(stopSig)) File.Delete(stopSig); } catch { }
+
+                string dataDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    ".packleader"
+                );
+                string appExe = Application.ExecutablePath;
+                // 注入 dataDir 与 appExe 到 session.json，便于独立播放器自动续读下一章与唤醒主程序
+                string trimmed = json.Trim();
+                if (trimmed.EndsWith("}"))
+                {
+                    string extra = ",\"dataDir\":" + SimpleJson.Quote(dataDir)
+                        + ",\"appExe\":" + SimpleJson.Quote(appExe) + "}";
+                    trimmed = trimmed.Substring(0, trimmed.Length - 1) + extra;
+                }
+                File.WriteAllText(Path.Combine(dir, "session.json"), trimmed, Encoding.UTF8);
+
+                string srcExe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "PackLeaderPlayer.exe");
+                string dstExe = Path.Combine(dir, "PackLeaderPlayer.exe");
+                if (File.Exists(srcExe))
+                {
+                    bool needCopy = !File.Exists(dstExe);
+                    if (!needCopy)
+                    {
+                        try
+                        {
+                            FileInfo sf = new FileInfo(srcExe);
+                            FileInfo df = new FileInfo(dstExe);
+                            needCopy = sf.Length != df.Length || sf.LastWriteTimeUtc > df.LastWriteTimeUtc;
+                        }
+                        catch { needCopy = false; }
+                    }
+                    if (needCopy)
+                    {
+                        try { File.Copy(srcExe, dstExe, true); } catch { /* 独立进程运行中则沿用已复制副本 */ }
+                    }
+                }
+
+                string runExe = File.Exists(dstExe) ? dstExe : srcExe;
+                if (!File.Exists(runExe))
+                {
+                    Log("player-handoff: PackLeaderPlayer.exe not found");
+                    return;
+                }
+                ProcessStartInfo psi = new ProcessStartInfo(runExe);
+                psi.Arguments = "--dir \"" + dir + "\"";
+                psi.WorkingDirectory = dir;
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                Process.Start(psi);
+            }
+            catch (Exception ex) { Log("player-handoff: " + ex.Message); }
+        }
+
         private static bool JsonBool(string json, string key, bool fallback)
         {
             if (string.IsNullOrEmpty(json)) return fallback;
@@ -2005,6 +2296,7 @@ namespace PackLeader
 
         private void OnClosing(object sender, FormClosingEventArgs e)
         {
+            SaveWindowBounds();
             if (!_exiting && _tray != null && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
@@ -2012,6 +2304,7 @@ namespace PackLeader
                 return;
             }
             _closing = true;
+            try { if (_saveBoundsTimer != null) { _saveBoundsTimer.Stop(); _saveBoundsTimer.Dispose(); _saveBoundsTimer = null; } } catch { }
             try { if (_viewerWin != null && !_viewerWin.IsDisposed) _viewerWin.Close(); } catch { }
             try { if (_miniPlayer != null && !_miniPlayer.IsDisposed) _miniPlayer.Close(); } catch { }
             try { if (_hostIn != null) _hostIn.Close(); } catch { }
@@ -2453,7 +2746,7 @@ namespace PackLeader
             _bodyMenu.BackColor = Color.FromArgb(0x18, 0x1C, 0x24);
             _bodyMenu.ForeColor = Color.FromArgb(0xE2, 0xE8, 0xF0);
             _bodyMenu.Padding = new Padding(4, 5, 4, 5);
-            _bodyMenu.Items.Add("最小化到系统托盘（单击托盘图标恢复）", null, delegate { MinimizeToTray(); });
+            _bodyMenu.Items.Add("独立托盘后台播放（主程序关闭仍持续播放）", null, delegate { if (_onAction != null) _onAction("detach-tray", null); else MinimizeToTray(); });
             _bodyMenu.Items.Add("显示 / 隐藏独立桌面歌词", null, delegate { ToggleLyric(); });
             _bodyMenu.Items.Add("桌面歌词外观与行数设置…", null, delegate
             {
@@ -2871,7 +3164,8 @@ namespace PackLeader
             }
             if (hit == 5)
             {
-                MinimizeToTray();
+                if (_onAction != null) _onAction("detach-tray", null);
+                else MinimizeToTray();
                 return;
             }
             if (hit >= 0)

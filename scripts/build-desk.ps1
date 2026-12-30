@@ -96,6 +96,24 @@ if (Test-Path $proxyTraySrc) {
   if ($LASTEXITCODE -ne 0) { throw "PackLeaderProxyTray csc 失败（$LASTEXITCODE）" }
 }
 
+# 编译独立后台朗读托盘播放器（零外部 DLL 依赖，复用 desktop-lyric.cs，运行时复制到 %LOCALAPPDATA%\PackLeader\player\ 独立驻留）
+$playerTraySrc = Join-Path $root 'build\player-tray.cs'
+$playerTrayExe = Join-Path $out 'PackLeaderPlayer.exe'
+if (Test-Path $playerTraySrc) {
+  $speechDll = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\WPF\System.Speech.dll'
+  $playerArgs = @(
+    '/nologo', '/target:winexe', '/codepage:65001', '/platform:x64', '/optimize+',
+    "/out:$playerTrayExe",
+    '/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll',
+    "/r:`"$speechDll`"",
+    $playerTraySrc
+  )
+  if (Test-Path $lyricSrc) { $playerArgs += $lyricSrc }
+  if (Test-Path $icon) { $playerArgs += "/win32icon:$icon" }
+  & $csc @playerArgs
+  if ($LASTEXITCODE -ne 0) { throw "PackLeaderPlayer csc 失败（$LASTEXITCODE）" }
+}
+
 Copy-Item (Join-Path $sdk 'lib\net462\Microsoft.Web.WebView2.Core.dll') $out -Force
 Copy-Item (Join-Path $sdk 'lib\net462\Microsoft.Web.WebView2.WinForms.dll') $out -Force
 Copy-Item (Join-Path $sdk 'runtimes\win-x64\native\WebView2Loader.dll') $out -Force

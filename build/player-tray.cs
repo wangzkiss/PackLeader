@@ -1,0 +1,1483 @@
+// PackLeader 独立后台朗读播放器（PackLeaderPlayer.exe）：
+//   - 复制并运行于 %LOCALAPPDATA%\PackLeader\player\ 目录，完全脱离主程序安装目录，主程序关闭或更新时持续播放不中断
+//   - 支持系统托盘常驻 + 独立悬浮迷你控制条 + 独立桌面卡拉 OK 歌词（复用 desktop-lyric.cs）
+//   - 双音频引擎：Edge-TTS（Python 异步合成 + 下一段预取 + winmm MCI 播放）与 Windows SAPI5 / Win11 自然语音自动降级
+//   - 实时把播放进度写回 %LOCALAPPDATA%\PackLeader\player\last-playback.json，支持跨重启恢复上次播放位置与自动连播下一章
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Speech.Synthesis;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace PackLeader
+{
+    internal static class PlayerProgram
+    {
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            string playerDir = ResolvePlayerDir(args);
+            bool createdNew = false;
+            using (Mutex mutex = new Mutex(true, @"Local\PackLeaderPlayerTrayMutex", out createdNew))
+            {
+                if (!createdNew)
+                {
+                    // 已在运行：写 reload.sig 让已有独立播放器热加载最新 session.json
+                    try { File.WriteAllText(Path.Combine(playerDir, "reload.sig"), DateTime.UtcNow.Ticks.ToString(), Encoding.UTF8); } catch { }
+                    return;
+                }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (StandalonePlayerContext ctx = new StandalonePlayerContext(playerDir))
+                {
+                    if (ctx.Initialized)
+                    {
+                        Application.Run(ctx);
+                    }
+                }
+            }
+        }
+
+        private static string ResolvePlayerDir(string[] args)
+        {
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length - 1; i++)
+                {
+                    if (string.Equals(args[i], "--dir", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(args[i + 1]))
+                    {
+                        return args[i + 1].Trim();
+                    }
+                }
+            }
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return Path.Combine(localApp, "PackLeader", "player");
+        }
+    }
+
+    internal sealed class PlayerSession
+    {
+        public string Kind = "book";
+        public string BookId = "";
+        public string NovelDir = "";
+        public string BookTitle = "";
+        public int ChapterNum = 1;
+        public string ChapterTitle = "";
+        public int ParaIdx = 0;
+        public int TotalParas = 0;
+        public double Rate = 1.0;
+        public string VoiceId = "zh-CN-YunxiNeural";
+        public string VoiceEngine = "edge";
+        public string DataDir = "";
+        public string AppExe = "";
+        public bool StartInTray = true;
+        public bool ShowLyric = false;
+        public List<string> Paragraphs = new List<string>();
+    }
+
+    internal sealed class StandalonePlayerContext : ApplicationContext
+    {
+        private readonly string _playerDir;
+        private readonly string _sessionFile;
+        private readonly string _progressFile;
+        private readonly string _reloadSig;
+        private readonly string _stopSig;
+
+        private PlayerSession _session;
+        private StandaloneMiniForm _miniForm;
+        private DesktopLyricForm _lyricForm;
+        private NotifyIcon _tray;
+        private ContextMenuStrip _menu;
+        private Font _menuFont;
+        private Icon _iconPlay;
+        private Icon _iconPause;
+
+        private ToolStripMenuItem _hdrItem;
+        private ToolStripMenuItem _visItem;
+        private ToolStripMenuItem _toggleItem;
+        private ToolStripMenuItem _lyricItem;
+
+        private System.Windows.Forms.Timer _uiTimer;
+        private System.Windows.Forms.Timer _sigTimer;
+
+        // 播放状态
+        private int _runId = 0;
+        private int _paraIdx = 0;
+        private bool _playing = false;
+        private bool _paused = false;
+        private bool _loading = false;
+        private bool _showLyric = false;
+        private bool _inTray = true;
+        private bool _mciActive = false;
+        private string _mciAlias = "pl_standalone_tts";
+        private long _mciLengthMs = 0;
+        private string _currentParaText = "";
+        private double _paraProgress = 0.0;
+        private string _prefetchedKey = "";
+        private string _prefetchedPath = "";
+
+        private SpeechSynthesizer _sapi;
+        private bool _sapiActive = false;
+        private int _sapiRunId = 0;
+        private readonly object _sync = new object();
+
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
+        private static extern int mciSendString(string command, StringBuilder returnValue, int returnLength, IntPtr winHandle);
+
+        public bool Initialized { get; private set; }
+
+        public StandalonePlayerContext(string playerDir)
+        {
+            _playerDir = playerDir;
+            _sessionFile = Path.Combine(_playerDir, "session.json");
+            _progressFile = Path.Combine(_playerDir, "last-playback.json");
+            _reloadSig = Path.Combine(_playerDir, "reload.sig");
+            _stopSig = Path.Combine(_playerDir, "stop.sig");
+
+            try { if (File.Exists(_stopSig)) File.Delete(_stopSig); } catch { }
+            try { if (File.Exists(_reloadSig)) File.Delete(_reloadSig); } catch { }
+
+            _session = LoadSession(_sessionFile);
+            if (_session == null || _session.Paragraphs.Count == 0)
+            {
+                Initialized = false;
+                return;
+            }
+
+            _paraIdx = Math.Max(0, Math.Min(_session.ParaIdx, _session.Paragraphs.Count - 1));
+            _showLyric = _session.ShowLyric;
+            _inTray = _session.StartInTray;
+
+            _iconPlay = CreateTrayIcon(true);
+            _iconPause = CreateTrayIcon(false);
+            BuildTray();
+
+            _lyricForm = new DesktopLyricForm(
+                delegate { UpdateVisualState(); },
+                delegate
+                {
+                    _showLyric = false;
+                    if (_miniForm != null && !_miniForm.IsDisposed) _miniForm.SetShowLyric(false);
+                    if (_lyricForm != null && !_lyricForm.IsDisposed) _lyricForm.Hide();
+                }
+            );
+            _miniForm = new StandaloneMiniForm(OnMiniAction, _session.Rate, _showLyric);
+            if (!_inTray)
+            {
+                _miniForm.ShowInactive();
+            }
+            if (_showLyric)
+            {
+                _lyricForm.ShowInactive();
+            }
+
+            _uiTimer = new System.Windows.Forms.Timer();
+            _uiTimer.Interval = 90;
+            _uiTimer.Tick += OnUiTick;
+            _uiTimer.Start();
+
+            _sigTimer = new System.Windows.Forms.Timer();
+            _sigTimer.Interval = 500;
+            _sigTimer.Tick += OnSigTick;
+            _sigTimer.Start();
+
+            StartFrom(_paraIdx);
+            Initialized = true;
+        }
+
+        private void OnSigTick(object sender, EventArgs e)
+        {
+            try
+            {
+                if (File.Exists(_stopSig))
+                {
+                    try { File.Delete(_stopSig); } catch { }
+                    SaveProgressNow();
+                    ShutdownAndExit();
+                    return;
+                }
+                if (File.Exists(_reloadSig))
+                {
+                    try { File.Delete(_reloadSig); } catch { }
+                    PlayerSession next = LoadSession(_sessionFile);
+                    if (next != null && next.Paragraphs.Count > 0)
+                    {
+                        StopAudioOnly();
+                        _session = next;
+                        _paraIdx = Math.Max(0, Math.Min(_session.ParaIdx, _session.Paragraphs.Count - 1));
+                        _showLyric = _session.ShowLyric;
+                        _inTray = _session.StartInTray;
+                        if (_miniForm != null && !_miniForm.IsDisposed)
+                        {
+                            _miniForm.SetRate(_session.Rate);
+                            _miniForm.SetShowLyric(_showLyric);
+                            if (_inTray) _miniForm.Hide();
+                            else _miniForm.ShowInactive();
+                        }
+                        if (_lyricForm != null && !_lyricForm.IsDisposed)
+                        {
+                            if (_showLyric) _lyricForm.ShowInactive();
+                            else _lyricForm.Hide();
+                        }
+                        StartFrom(_paraIdx);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private void OnUiTick(object sender, EventArgs e)
+        {
+            if (_mciActive && _playing && !_paused)
+            {
+                string mode = MciQuery("status " + _mciAlias + " mode");
+                if (string.Equals(mode, "stopped", StringComparison.OrdinalIgnoreCase))
+                {
+                    _mciActive = false;
+                    _paraProgress = 1.0;
+                    MciExec("close " + _mciAlias);
+                    AdvanceNextParagraph(_runId);
+                }
+                else
+                {
+                    long pos = ParseLong(MciQuery("status " + _mciAlias + " position"));
+                    long len = _mciLengthMs > 0 ? _mciLengthMs : ParseLong(MciQuery("status " + _mciAlias + " length"));
+                    if (len > 0)
+                    {
+                        _mciLengthMs = len;
+                        _paraProgress = Math.Max(0.0, Math.Min(1.0, (double)pos / (double)len));
+                    }
+                }
+            }
+
+            UpdateVisualState();
+        }
+
+        private void UpdateVisualState()
+        {
+            int total = _session != null ? _session.Paragraphs.Count : 0;
+            string stText = _loading
+                ? "缓冲中"
+                : (_paused || !_playing ? "已暂停" : "播放中");
+            if (total > 0) stText += " · " + (_paraIdx + 1) + "/" + total;
+            double pct = total > 0 ? Math.Min(100.0, ((double)(_paraIdx + 1) / total) * 100.0) : 0.0;
+
+            if (_miniForm != null && !_miniForm.IsDisposed)
+            {
+                _miniForm.UpdateState(stText, _playing && !_paused, _loading, pct, _session.Rate, _showLyric);
+            }
+            if (_lyricForm != null && !_lyricForm.IsDisposed && _showLyric)
+            {
+                string[] lines = SplitLyricLines(_currentParaText);
+                int lineIdx = 0;
+                double lineProg = _paraProgress;
+                if (lines.Length > 1)
+                {
+                    double scaled = _paraProgress * lines.Length;
+                    lineIdx = Math.Max(0, Math.Min(lines.Length - 1, (int)Math.Floor(scaled)));
+                    lineProg = Math.Max(0.0, Math.Min(1.0, scaled - lineIdx));
+                }
+                _lyricForm.UpdateLyric(_currentParaText, lines, lineIdx, lineProg, _paraProgress, _playing && !_paused, _loading);
+            }
+            UpdateTrayTooltip(stText);
+        }
+
+        private void UpdateTrayTooltip(string stText)
+        {
+            if (_tray == null) return;
+            try
+            {
+                Icon want = (_playing && !_paused) ? _iconPlay : _iconPause;
+                if (_tray.Icon != want) _tray.Icon = want;
+                string title = _session != null ? _session.BookTitle : "朗读";
+                string tip = "PackLeader 朗读 · " + title + " (" + stText + ")";
+                if (tip.Length > 63) tip = tip.Substring(0, 63);
+                if (_tray.Text != tip) _tray.Text = tip;
+            }
+            catch { }
+        }
+
+        private void StartFrom(int idx)
+        {
+            if (_session == null || _session.Paragraphs.Count == 0) return;
+            StopAudioOnly();
+            int myRun = Interlocked.Increment(ref _runId);
+            _paraIdx = Math.Max(0, Math.Min(idx, _session.Paragraphs.Count - 1));
+            _playing = true;
+            _paused = false;
+            _paraProgress = 0.0;
+            PlayParagraphAsync(myRun, _paraIdx);
+        }
+
+        private void AdvanceNextParagraph(int expectedRun)
+        {
+            if (expectedRun != _runId || !_playing || _paused) return;
+            int next = _paraIdx + 1;
+            while (next < _session.Paragraphs.Count && !IsSpeakable(_session.Paragraphs[next]))
+            {
+                next++;
+            }
+            if (next < _session.Paragraphs.Count)
+            {
+                _paraIdx = next;
+                _paraProgress = 0.0;
+                SaveProgressNow();
+                PlayParagraphAsync(expectedRun, _paraIdx);
+                return;
+            }
+            // 本章播完：自动加载下一章连播
+            if (TryLoadAdjacentChapter(1))
+            {
+                _paraIdx = 0;
+                _paraProgress = 0.0;
+                SaveProgressNow();
+                PlayParagraphAsync(expectedRun, 0);
+            }
+            else
+            {
+                _playing = false;
+                _paused = false;
+                _loading = false;
+                SaveProgressNow();
+                UpdateVisualState();
+            }
+        }
+
+        private void PlayParagraphAsync(int expectedRun, int idx)
+        {
+            while (idx < _session.Paragraphs.Count && !IsSpeakable(_session.Paragraphs[idx]))
+            {
+                idx++;
+            }
+            if (idx >= _session.Paragraphs.Count)
+            {
+                AdvanceNextParagraph(expectedRun);
+                return;
+            }
+            _paraIdx = idx;
+            string text = SanitizeText(_session.Paragraphs[idx]);
+            _currentParaText = text;
+            _paraProgress = 0.0;
+            SaveProgressNow();
+
+            bool useEdge = string.Equals(_session.VoiceEngine, "edge", StringComparison.OrdinalIgnoreCase)
+                && !_session.VoiceId.StartsWith("sapi:", StringComparison.OrdinalIgnoreCase);
+
+            if (useEdge)
+            {
+                _loading = true;
+                UpdateVisualState();
+                string voice = string.IsNullOrWhiteSpace(_session.VoiceId) ? "zh-CN-YunxiNeural" : _session.VoiceId;
+                double rate = _session.Rate;
+                string cacheDir = ResolveTtsCacheDir();
+                Task.Run(delegate
+                {
+                    string mp3 = SynthesizeEdgeMp3(text, voice, rate, cacheDir);
+                    // 后台预取下一句，消除段间停顿
+                    PrefetchNextEdge(idx + 1, voice, rate, cacheDir);
+                    InvokeOnUi(delegate
+                    {
+                        if (expectedRun != _runId || !_playing || _paused) return;
+                        _loading = false;
+                        if (!string.IsNullOrEmpty(mp3) && File.Exists(mp3))
+                        {
+                            if (PlayMp3ViaMci(mp3)) return;
+                        }
+                        // Edge 不可用或断网时自动降级到本机 SAPI 语音
+                        PlayViaSapi(expectedRun, text);
+                    });
+                });
+            }
+            else
+            {
+                _loading = false;
+                PlayViaSapi(expectedRun, text);
+            }
+        }
+
+        private void PrefetchNextEdge(int nextIdx, string voice, double rate, string cacheDir)
+        {
+            try
+            {
+                if (_session == null) return;
+                while (nextIdx < _session.Paragraphs.Count && !IsSpeakable(_session.Paragraphs[nextIdx])) nextIdx++;
+                if (nextIdx >= _session.Paragraphs.Count) return;
+                string nextText = SanitizeText(_session.Paragraphs[nextIdx]);
+                string key = nextText + "|" + voice + "|" + rate.ToString("0.##", CultureInfo.InvariantCulture);
+                if (key == _prefetchedKey && File.Exists(_prefetchedPath)) return;
+                string path = SynthesizeEdgeMp3(nextText, voice, rate, cacheDir);
+                if (!string.IsNullOrEmpty(path))
+                {
+                    _prefetchedKey = key;
+                    _prefetchedPath = path;
+                }
+            }
+            catch { }
+        }
+
+        private string ResolveTtsCacheDir()
+        {
+            string baseDir = !string.IsNullOrWhiteSpace(_session.DataDir)
+                ? Path.Combine(_session.DataDir, "tts-cache")
+                : Path.Combine(_playerDir, "tts-cache");
+            try { Directory.CreateDirectory(baseDir); } catch { }
+            return baseDir;
+        }
+
+        private static string SynthesizeEdgeMp3(string text, string voice, double rate, string cacheDir)
+        {
+            try
+            {
+                int pct = (int)Math.Round((rate - 1.0) * 100.0);
+                string rateStr = (pct >= 0 ? "+" : "") + pct.ToString(CultureInfo.InvariantCulture) + "%";
+                string hash = Sha256Hex(voice + "|" + rateStr + "|" + text).Substring(0, 24);
+                string outFile = Path.Combine(cacheDir, "standalone-" + hash + ".mp3");
+                if (File.Exists(outFile) && new FileInfo(outFile).Length > 128) return outFile;
+
+                string tmpFile = outFile + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
+                string pyCode = "import asyncio, sys, edge_tts; asyncio.run(edge_tts.Communicate(sys.argv[1], sys.argv[2], rate=sys.argv[3]).save(sys.argv[4]))";
+                ProcessStartInfo psi = new ProcessStartInfo("python");
+                psi.Arguments = "-u -c \"" + pyCode + "\" " + QuoteArg(text) + " " + QuoteArg(voice) + " " + QuoteArg(rateStr) + " " + QuoteArg(tmpFile);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardError = true;
+                psi.RedirectStandardOutput = true;
+                psi.EnvironmentVariables["PYTHONUTF8"] = "1";
+                psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+                using (Process p = Process.Start(psi))
+                {
+                    if (p == null) return null;
+                    if (!p.WaitForExit(18000))
+                    {
+                        try { p.Kill(); } catch { }
+                        return null;
+                    }
+                    if (p.ExitCode == 0 && File.Exists(tmpFile) && new FileInfo(tmpFile).Length > 128)
+                    {
+                        try
+                        {
+                            if (File.Exists(outFile)) File.Delete(outFile);
+                            File.Move(tmpFile, outFile);
+                            return outFile;
+                        }
+                        catch
+                        {
+                            return tmpFile;
+                        }
+                    }
+                }
+                try { if (File.Exists(tmpFile)) File.Delete(tmpFile); } catch { }
+            }
+            catch { }
+            return null;
+        }
+
+        private bool PlayMp3ViaMci(string mp3Path)
+        {
+            try
+            {
+                MciExec("close " + _mciAlias);
+                int err = MciExec("open \"" + mp3Path + "\" type mpegvideo alias " + _mciAlias);
+                if (err != 0) return false;
+                MciExec("set " + _mciAlias + " time format milliseconds");
+                _mciLengthMs = ParseLong(MciQuery("status " + _mciAlias + " length"));
+                int playErr = MciExec("play " + _mciAlias);
+                if (playErr != 0)
+                {
+                    MciExec("close " + _mciAlias);
+                    return false;
+                }
+                _mciActive = true;
+                return true;
+            }
+            catch
+            {
+                _mciActive = false;
+                return false;
+            }
+        }
+
+        private void PlayViaSapi(int expectedRun, string text)
+        {
+            try
+            {
+                EnsureSapi();
+                if (_sapi == null) return;
+                _sapi.SpeakAsyncCancelAll();
+                SelectSapiVoice(_sapi, _session.VoiceId);
+                int sapiRate = (int)Math.Round((_session.Rate - 1.0) * 7.0);
+                _sapi.Rate = Math.Max(-5, Math.Min(8, sapiRate));
+                _sapiActive = true;
+                _sapiRunId = expectedRun;
+                _sapi.SpeakAsync(text);
+            }
+            catch { }
+        }
+
+        private void EnsureSapi()
+        {
+            if (_sapi != null) return;
+            _sapi = new SpeechSynthesizer();
+            _sapi.SetOutputToDefaultAudioDevice();
+            _sapi.SpeakProgress += delegate(object s, SpeakProgressEventArgs ev)
+            {
+                if (!_sapiActive) return;
+                int totalLen = Math.Max(1, _currentParaText.Length);
+                double p = Math.Max(0.0, Math.Min(1.0, (double)(ev.CharacterPosition + ev.CharacterCount) / totalLen));
+                _paraProgress = p;
+            };
+            _sapi.SpeakCompleted += delegate(object s, SpeakCompletedEventArgs ev)
+            {
+                if (ev.Cancelled) return;
+                int tagRun = _sapiRunId;
+                InvokeOnUi(delegate
+                {
+                    _sapiActive = false;
+                    if (tagRun == _runId && _playing && !_paused)
+                    {
+                        _paraProgress = 1.0;
+                        AdvanceNextParagraph(tagRun);
+                    }
+                });
+            };
+        }
+
+        private static void SelectSapiVoice(SpeechSynthesizer synth, string wantId)
+        {
+            try
+            {
+                string clean = (wantId ?? "").Trim();
+                if (clean.StartsWith("sapi:", StringComparison.OrdinalIgnoreCase)) clean = clean.Substring(5).Trim();
+                string bestZh = null;
+                foreach (InstalledVoice iv in synth.GetInstalledVoices())
+                {
+                    if (!iv.Enabled) continue;
+                    string name = iv.VoiceInfo.Name;
+                    if (!string.IsNullOrEmpty(clean) &&
+                        (string.Equals(name, clean, StringComparison.OrdinalIgnoreCase) || name.IndexOf(clean, StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        synth.SelectVoice(name);
+                        return;
+                    }
+                    if (bestZh == null && iv.VoiceInfo.Culture != null &&
+                        iv.VoiceInfo.Culture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
+                    {
+                        bestZh = name;
+                    }
+                }
+                if (bestZh != null) synth.SelectVoice(bestZh);
+            }
+            catch { }
+        }
+
+        private void TogglePlayPause()
+        {
+            if (!_playing)
+            {
+                StartFrom(_paraIdx);
+                return;
+            }
+            if (!_paused)
+            {
+                _paused = true;
+                if (_mciActive) MciExec("pause " + _mciAlias);
+                if (_sapiActive && _sapi != null) { try { _sapi.Pause(); } catch { } }
+                SaveProgressNow();
+            }
+            else
+            {
+                _paused = false;
+                if (_mciActive) MciExec("resume " + _mciAlias);
+                else if (_sapiActive && _sapi != null) { try { _sapi.Resume(); } catch { } }
+                else StartFrom(_paraIdx);
+            }
+            UpdateVisualState();
+        }
+
+        private void StopAudioOnly()
+        {
+            Interlocked.Increment(ref _runId);
+            _playing = false;
+            _paused = false;
+            _loading = false;
+            if (_mciActive)
+            {
+                _mciActive = false;
+                MciExec("close " + _mciAlias);
+            }
+            if (_sapi != null)
+            {
+                _sapiActive = false;
+                try { _sapi.SpeakAsyncCancelAll(); } catch { }
+            }
+        }
+
+        private bool TryLoadAdjacentChapter(int delta)
+        {
+            if (_session == null) return false;
+            int targetCh = _session.ChapterNum + delta;
+            if (targetCh < 1) return false;
+            try
+            {
+                if (string.Equals(_session.Kind, "book", StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(_session.BookId)
+                    && !string.IsNullOrWhiteSpace(_session.DataDir))
+                {
+                    string chFile = Path.Combine(_session.DataDir, "books", _session.BookId, "chapters",
+                        "c" + targetCh.ToString("D4", CultureInfo.InvariantCulture) + ".txt");
+                    if (!File.Exists(chFile)) return false;
+                    string raw = File.ReadAllText(chFile, Encoding.UTF8);
+                    string chTitle;
+                    List<string> paras = ParsePlainChapter(raw, out chTitle);
+                    if (paras.Count == 0) return false;
+                    _session.ChapterNum = targetCh;
+                    _session.ChapterTitle = !string.IsNullOrEmpty(chTitle) ? chTitle : ("第 " + targetCh + " 章");
+                    _session.Paragraphs = paras;
+                    _session.TotalParas = paras.Count;
+                    return true;
+                }
+                if (string.Equals(_session.Kind, "novel", StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(_session.NovelDir))
+                {
+                    string chDir = Path.Combine(_session.NovelDir, "chapters");
+                    if (!Directory.Exists(chDir)) return false;
+                    string targetName = "c" + targetCh.ToString("D4", CultureInfo.InvariantCulture) + ".md";
+                    string[] hits = Directory.GetFiles(chDir, targetName, SearchOption.AllDirectories);
+                    if (hits.Length == 0) return false;
+                    string raw = File.ReadAllText(hits[0], Encoding.UTF8);
+                    string chTitle;
+                    List<string> paras = ParseMarkdownChapter(raw, out chTitle);
+                    if (paras.Count == 0) return false;
+                    _session.ChapterNum = targetCh;
+                    _session.ChapterTitle = !string.IsNullOrEmpty(chTitle) ? chTitle : ("第 " + targetCh + " 章");
+                    _session.Paragraphs = paras;
+                    _session.TotalParas = paras.Count;
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static List<string> ParsePlainChapter(string raw, out string title)
+        {
+            title = "";
+            List<string> list = new List<string>();
+            string[] lines = raw.Replace("\r\n", "\n").Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string t = lines[i].Trim();
+                if (string.IsNullOrEmpty(t)) continue;
+                if (i == 0 && t.StartsWith("#"))
+                {
+                    title = t.TrimStart('#').Trim();
+                    continue;
+                }
+                list.Add(SanitizeText(t));
+            }
+            return list;
+        }
+
+        private static List<string> ParseMarkdownChapter(string raw, out string title)
+        {
+            title = "";
+            string body = raw.Replace("\r\n", "\n");
+            if (body.StartsWith("---\n"))
+            {
+                int end = body.IndexOf("\n---", 4, StringComparison.Ordinal);
+                if (end > 0)
+                {
+                    string fm = body.Substring(4, end - 4);
+                    Match m = Regex.Match(fm, @"(?m)^title\s*:\s*[""']?(.+?)[""']?\s*$");
+                    if (m.Success) title = m.Groups[1].Value.Trim();
+                    body = body.Substring(end + 4);
+                }
+            }
+            List<string> list = new List<string>();
+            foreach (string line in body.Split('\n'))
+            {
+                string t = line.Trim();
+                if (string.IsNullOrEmpty(t) || Regex.IsMatch(t, @"^[-*_]{3,}$")) continue;
+                if (t.StartsWith("# "))
+                {
+                    if (string.IsNullOrEmpty(title)) title = t.Substring(2).Trim();
+                    continue;
+                }
+                if (t.StartsWith("#")) t = t.TrimStart('#').Trim();
+                list.Add(SanitizeText(t));
+            }
+            return list;
+        }
+
+        private void SaveProgressNow()
+        {
+            if (_session == null) return;
+            try
+            {
+                Directory.CreateDirectory(_playerDir);
+                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                StringBuilder sb = new StringBuilder();
+                sb.Append('{');
+                sb.Append("\"kind\":").Append(QuoteJson(_session.Kind)).Append(',');
+                if (!string.IsNullOrEmpty(_session.BookId)) sb.Append("\"bookId\":").Append(QuoteJson(_session.BookId)).Append(',');
+                if (!string.IsNullOrEmpty(_session.NovelDir)) sb.Append("\"novelDir\":").Append(QuoteJson(_session.NovelDir)).Append(',');
+                sb.Append("\"bookTitle\":").Append(QuoteJson(_session.BookTitle)).Append(',');
+                sb.Append("\"chapterNum\":").Append(_session.ChapterNum.ToString(CultureInfo.InvariantCulture)).Append(',');
+                sb.Append("\"chapterTitle\":").Append(QuoteJson(_session.ChapterTitle)).Append(',');
+                sb.Append("\"paraIdx\":").Append(_paraIdx.ToString(CultureInfo.InvariantCulture)).Append(',');
+                sb.Append("\"totalParas\":").Append(_session.Paragraphs.Count.ToString(CultureInfo.InvariantCulture)).Append(',');
+                sb.Append("\"rate\":").Append(_session.Rate.ToString("0.##", CultureInfo.InvariantCulture)).Append(',');
+                sb.Append("\"voiceId\":").Append(QuoteJson(_session.VoiceId)).Append(',');
+                sb.Append("\"updatedAt\":").Append(nowMs.ToString(CultureInfo.InvariantCulture));
+                sb.Append('}');
+                File.WriteAllText(_progressFile, sb.ToString(), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private void OnMiniAction(string action, double? rate)
+        {
+            if (action == "toggle") TogglePlayPause();
+            else if (action == "prev")
+            {
+                if (TryLoadAdjacentChapter(-1)) StartFrom(0);
+            }
+            else if (action == "next")
+            {
+                if (TryLoadAdjacentChapter(1)) StartFrom(0);
+            }
+            else if (action == "rate" && rate.HasValue)
+            {
+                _session.Rate = Math.Max(0.5, Math.Min(3.0, rate.Value));
+                if (_playing && !_paused) StartFrom(_paraIdx);
+            }
+            else if (action == "lyric")
+            {
+                if (_lyricForm != null && !_lyricForm.IsDisposed && _showLyric && _lyricForm.IsLocked)
+                {
+                    _lyricForm.SetLocked(false, true);
+                }
+                else
+                {
+                    _showLyric = !_showLyric;
+                    if (_miniForm != null && !_miniForm.IsDisposed) _miniForm.SetShowLyric(_showLyric);
+                    if (_lyricForm != null && !_lyricForm.IsDisposed)
+                    {
+                        if (_showLyric) _lyricForm.ShowInactive();
+                        else _lyricForm.Hide();
+                    }
+                }
+            }
+            else if (action == "tray")
+            {
+                _inTray = true;
+                if (_miniForm != null && !_miniForm.IsDisposed) _miniForm.Hide();
+            }
+            else if (action == "restore")
+            {
+                OpenMainApp();
+            }
+            else if (action == "close")
+            {
+                SaveProgressNow();
+                ShutdownAndExit();
+            }
+        }
+
+        private void OpenMainApp()
+        {
+            try
+            {
+                SaveProgressNow();
+                if (!string.IsNullOrWhiteSpace(_session.AppExe) && File.Exists(_session.AppExe))
+                {
+                    Process.Start(new ProcessStartInfo(_session.AppExe) { UseShellExecute = true });
+                }
+            }
+            catch { }
+        }
+
+        private void BuildTray()
+        {
+            _menuFont = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Regular);
+            _menu = new ContextMenuStrip();
+            _menu.Font = _menuFont;
+            _menu.ShowImageMargin = false;
+            _menu.BackColor = Color.FromArgb(0x16, 0x1A, 0x22);
+            _menu.ForeColor = Color.FromArgb(0xE8, 0xEE, 0xF8);
+            _menu.Renderer = new DarkMenuRenderer();
+
+            _hdrItem = new ToolStripMenuItem("PackLeader 独立朗读播放器");
+            _hdrItem.Enabled = false;
+            _visItem = MakeItem("显示迷你播放器", delegate
+            {
+                if (_miniForm == null || _miniForm.IsDisposed) return;
+                if (_miniForm.Visible) { _inTray = true; _miniForm.Hide(); }
+                else { _inTray = false; _miniForm.ShowInactive(); }
+            });
+            _toggleItem = MakeItem("暂停朗读", delegate { TogglePlayPause(); });
+            ToolStripMenuItem prevItem = MakeItem("上一章", delegate { if (TryLoadAdjacentChapter(-1)) StartFrom(0); });
+            ToolStripMenuItem nextItem = MakeItem("下一章", delegate { if (TryLoadAdjacentChapter(1)) StartFrom(0); });
+            _lyricItem = MakeItem("显示独立桌面歌词", delegate { OnMiniAction("lyric", null); });
+            ToolStripMenuItem openAppItem = MakeItem("打开 PackLeader 主程序", delegate { OpenMainApp(); });
+            ToolStripMenuItem exitItem = MakeItem("停止并退出独立播放器", delegate { SaveProgressNow(); ShutdownAndExit(); });
+            exitItem.ForeColor = Color.FromArgb(0xF8, 0x71, 0x71);
+
+            _menu.Items.Add(_hdrItem);
+            _menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add(_visItem);
+            _menu.Items.Add(_toggleItem);
+            _menu.Items.Add(prevItem);
+            _menu.Items.Add(nextItem);
+            _menu.Items.Add(_lyricItem);
+            _menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add(openAppItem);
+            _menu.Items.Add(exitItem);
+
+            _menu.Opening += delegate
+            {
+                int total = _session != null ? _session.Paragraphs.Count : 0;
+                _hdrItem.Text = "《" + (_session != null ? _session.BookTitle : "朗读") + "》第 " + (_session != null ? _session.ChapterNum : 1) + " 章 · " + (_paraIdx + 1) + "/" + total;
+                _visItem.Text = (_miniForm != null && !_miniForm.IsDisposed && _miniForm.Visible) ? "隐藏迷你播放器到托盘" : "显示迷你播放器";
+                _toggleItem.Text = (_playing && !_paused) ? "暂停朗读" : "继续朗读";
+                _lyricItem.Text = (_lyricForm != null && !_lyricForm.IsDisposed && _showLyric && _lyricForm.IsLocked)
+                    ? "解锁独立桌面歌词"
+                    : (_showLyric ? "隐藏独立桌面歌词" : "显示独立桌面歌词");
+            };
+
+            _tray = new NotifyIcon();
+            _tray.Icon = _iconPlay;
+            _tray.Text = "PackLeader 独立朗读播放器";
+            _tray.ContextMenuStrip = _menu;
+            _tray.Visible = true;
+            _tray.MouseClick += delegate(object s, MouseEventArgs ev)
+            {
+                if (ev.Button == MouseButtons.Left && _miniForm != null && !_miniForm.IsDisposed)
+                {
+                    if (_miniForm.Visible) { _inTray = true; _miniForm.Hide(); }
+                    else { _inTray = false; _miniForm.ShowInactive(); }
+                }
+            };
+            _tray.DoubleClick += delegate { OpenMainApp(); };
+        }
+
+        private ToolStripMenuItem MakeItem(string text, EventHandler onClick)
+        {
+            ToolStripMenuItem it = new ToolStripMenuItem(text);
+            it.ForeColor = Color.FromArgb(0xE8, 0xEE, 0xF8);
+            it.Click += onClick;
+            return it;
+        }
+
+        private void InvokeOnUi(Action act)
+        {
+            try
+            {
+                if (_miniForm != null && !_miniForm.IsDisposed && _miniForm.IsHandleCreated)
+                {
+                    _miniForm.BeginInvoke(act);
+                }
+                else
+                {
+                    act();
+                }
+            }
+            catch { }
+        }
+
+        private void ShutdownAndExit()
+        {
+            StopAudioOnly();
+            try { if (_uiTimer != null) { _uiTimer.Stop(); _uiTimer.Dispose(); _uiTimer = null; } } catch { }
+            try { if (_sigTimer != null) { _sigTimer.Stop(); _sigTimer.Dispose(); _sigTimer = null; } } catch { }
+            try { if (_lyricForm != null && !_lyricForm.IsDisposed) { _lyricForm.Close(); _lyricForm.Dispose(); } } catch { }
+            try { if (_miniForm != null && !_miniForm.IsDisposed) { _miniForm.Close(); _miniForm.Dispose(); } } catch { }
+            try { if (_sapi != null) { _sapi.Dispose(); _sapi = null; } } catch { }
+            try { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); _tray = null; } } catch { }
+            try { if (_menu != null) _menu.Dispose(); } catch { }
+            try { if (_menuFont != null) _menuFont.Dispose(); } catch { }
+            try { if (_iconPlay != null) _iconPlay.Dispose(); } catch { }
+            try { if (_iconPause != null) _iconPause.Dispose(); } catch { }
+            ExitThread();
+        }
+
+        // ---------------- 工具函数 ----------------
+
+        private static int MciExec(string cmd)
+        {
+            return mciSendString(cmd, null, 0, IntPtr.Zero);
+        }
+
+        private static string MciQuery(string cmd)
+        {
+            StringBuilder sb = new StringBuilder(128);
+            if (mciSendString(cmd, sb, sb.Capacity, IntPtr.Zero) == 0) return sb.ToString().Trim();
+            return "";
+        }
+
+        private static long ParseLong(string s)
+        {
+            long v;
+            return long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out v) ? v : 0;
+        }
+
+        private static string SanitizeText(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("*", "").Replace("＊", "").Trim();
+        }
+
+        private static bool IsSpeakable(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return false;
+            foreach (char c in s)
+            {
+                if (char.IsLetterOrDigit(c)) return true;
+            }
+            return false;
+        }
+
+        private static string[] SplitLyricLines(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return new string[] { "" };
+            string clean = Regex.Replace(text.Trim(), @"\s+", " ");
+            if (clean.Length <= 28) return new string[] { clean };
+            List<string> lines = new List<string>();
+            int idx = 0;
+            while (idx < clean.Length)
+            {
+                int rem = clean.Length - idx;
+                if (rem <= 30) { lines.Add(clean.Substring(idx)); break; }
+                int take = 26;
+                int cut = -1;
+                for (int j = Math.Min(clean.Length - 1, idx + 30); j >= idx + 14; j--)
+                {
+                    char c = clean[j];
+                    if (c == '，' || c == '。' || c == '！' || c == '？' || c == '；' || c == ',' || c == '.' || c == ' ')
+                    {
+                        cut = j + 1;
+                        break;
+                    }
+                }
+                if (cut < 0) cut = idx + take;
+                lines.Add(clean.Substring(idx, cut - idx).Trim());
+                idx = cut;
+            }
+            return lines.Count > 0 ? lines.ToArray() : new string[] { clean };
+        }
+
+        private static string Sha256Hex(string input)
+        {
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] b = sha.ComputeHash(Encoding.UTF8.GetBytes(input));
+                StringBuilder sb = new StringBuilder(b.Length * 2);
+                for (int i = 0; i < b.Length; i++) sb.Append(b[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        private static string QuoteArg(string a)
+        {
+            return "\"" + (a ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        }
+
+        private static string QuoteJson(string s)
+        {
+            if (s == null) return "\"\"";
+            StringBuilder sb = new StringBuilder(s.Length + 4);
+            sb.Append('"');
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '\\') sb.Append("\\\\");
+                else if (c == '"') sb.Append("\\\"");
+                else if (c == '\r') sb.Append("\\r");
+                else if (c == '\n') sb.Append("\\n");
+                else if (c == '\t') sb.Append("\\t");
+                else if (c < 0x20) sb.Append("\\u" + ((int)c).ToString("x4"));
+                else sb.Append(c);
+            }
+            sb.Append('"');
+            return sb.ToString();
+        }
+
+        private static PlayerSession LoadSession(string file)
+        {
+            try
+            {
+                if (!File.Exists(file)) return null;
+                string raw = File.ReadAllText(file, Encoding.UTF8);
+                PlayerSession s = new PlayerSession();
+                s.Kind = ReadJsonStr(raw, "kind", "book");
+                s.BookId = ReadJsonStr(raw, "bookId", "");
+                s.NovelDir = ReadJsonStr(raw, "novelDir", "");
+                s.BookTitle = ReadJsonStr(raw, "bookTitle", "朗读");
+                s.ChapterNum = Math.Max(1, ReadJsonInt(raw, "chapterNum", 1));
+                s.ChapterTitle = ReadJsonStr(raw, "chapterTitle", "");
+                s.ParaIdx = Math.Max(0, ReadJsonInt(raw, "paraIdx", 0));
+                s.TotalParas = Math.Max(0, ReadJsonInt(raw, "totalParas", 0));
+                s.Rate = Math.Max(0.5, Math.Min(3.0, ReadJsonDouble(raw, "rate", 1.0)));
+                s.VoiceId = ReadJsonStr(raw, "voiceId", "zh-CN-YunxiNeural");
+                s.VoiceEngine = ReadJsonStr(raw, "voiceEngine", "edge");
+                s.DataDir = ReadJsonStr(raw, "dataDir", "");
+                s.AppExe = ReadJsonStr(raw, "appExe", "");
+                s.StartInTray = ReadJsonBool(raw, "startInTray", true);
+                s.ShowLyric = ReadJsonBool(raw, "showLyric", false);
+                s.Paragraphs = ReadJsonStringArray(raw, "paragraphs");
+                return s;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static string ReadJsonStr(string json, string key, string defVal)
+        {
+            string pat = "\"" + key + "\"";
+            int idx = json.IndexOf(pat, StringComparison.Ordinal);
+            if (idx < 0) return defVal;
+            int col = json.IndexOf(':', idx + pat.Length);
+            if (col < 0) return defVal;
+            int i = col + 1;
+            while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+            if (i >= json.Length || json[i] != '"') return defVal;
+            return ParseJsonStringAt(json, ref i);
+        }
+
+        private static int ReadJsonInt(string json, string key, int defVal)
+        {
+            string pat = "\"" + key + "\"";
+            int idx = json.IndexOf(pat, StringComparison.Ordinal);
+            if (idx < 0) return defVal;
+            int col = json.IndexOf(':', idx + pat.Length);
+            if (col < 0) return defVal;
+            int i = col + 1;
+            while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+            int end = i;
+            while (end < json.Length && (char.IsDigit(json[end]) || json[end] == '-')) end++;
+            int v;
+            return int.TryParse(json.Substring(i, end - i), NumberStyles.Integer, CultureInfo.InvariantCulture, out v) ? v : defVal;
+        }
+
+        private static double ReadJsonDouble(string json, string key, double defVal)
+        {
+            string pat = "\"" + key + "\"";
+            int idx = json.IndexOf(pat, StringComparison.Ordinal);
+            if (idx < 0) return defVal;
+            int col = json.IndexOf(':', idx + pat.Length);
+            if (col < 0) return defVal;
+            int i = col + 1;
+            while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+            int end = i;
+            while (end < json.Length && (char.IsDigit(json[end]) || json[end] == '.' || json[end] == '-')) end++;
+            double v;
+            return double.TryParse(json.Substring(i, end - i), NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : defVal;
+        }
+
+        private static bool ReadJsonBool(string json, string key, bool defVal)
+        {
+            string pat = "\"" + key + "\"";
+            int idx = json.IndexOf(pat, StringComparison.Ordinal);
+            if (idx < 0) return defVal;
+            int col = json.IndexOf(':', idx + pat.Length);
+            if (col < 0) return defVal;
+            int i = col + 1;
+            while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+            if (i + 4 <= json.Length && json.Substring(i, 4) == "true") return true;
+            if (i + 5 <= json.Length && json.Substring(i, 5) == "false") return false;
+            return defVal;
+        }
+
+        private static List<string> ReadJsonStringArray(string json, string key)
+        {
+            List<string> list = new List<string>();
+            string pat = "\"" + key + "\"";
+            int idx = json.IndexOf(pat, StringComparison.Ordinal);
+            if (idx < 0) return list;
+            int lb = json.IndexOf('[', idx + pat.Length);
+            if (lb < 0) return list;
+            int i = lb + 1;
+            while (i < json.Length)
+            {
+                while (i < json.Length && (char.IsWhiteSpace(json[i]) || json[i] == ',')) i++;
+                if (i >= json.Length || json[i] == ']') break;
+                if (json[i] == '"')
+                {
+                    list.Add(ParseJsonStringAt(json, ref i));
+                }
+                else
+                {
+                    while (i < json.Length && json[i] != ',' && json[i] != ']') i++;
+                }
+            }
+            return list;
+        }
+
+        private static string ParseJsonStringAt(string json, ref int i)
+        {
+            StringBuilder sb = new StringBuilder();
+            i++; // skip opening "
+            while (i < json.Length)
+            {
+                char c = json[i++];
+                if (c == '"') break;
+                if (c == '\\' && i < json.Length)
+                {
+                    char e = json[i++];
+                    if (e == '"') sb.Append('"');
+                    else if (e == '\\') sb.Append('\\');
+                    else if (e == '/') sb.Append('/');
+                    else if (e == 'n') sb.Append('\n');
+                    else if (e == 'r') sb.Append('\r');
+                    else if (e == 't') sb.Append('\t');
+                    else if (e == 'u' && i + 4 <= json.Length)
+                    {
+                        int code;
+                        if (int.TryParse(json.Substring(i, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out code))
+                        {
+                            sb.Append((char)code);
+                            i += 4;
+                        }
+                    }
+                    else sb.Append(e);
+                }
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private static Icon CreateTrayIcon(bool playing)
+        {
+            using (Bitmap bmp = new Bitmap(32, 32))
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (SolidBrush bg = new SolidBrush(Color.FromArgb(0x14, 0x18, 0x24)))
+                {
+                    g.FillEllipse(bg, 1, 1, 30, 30);
+                }
+                Color accent = playing ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0xFB, 0xBF, 0x24);
+                using (Pen ring = new Pen(accent, 2f))
+                {
+                    g.DrawEllipse(ring, 2, 2, 28, 28);
+                }
+                using (SolidBrush bar = new SolidBrush(accent))
+                {
+                    g.FillRectangle(bar, 9, 15, 3, 9);
+                    g.FillRectangle(bar, 14, 9, 4, 15);
+                    g.FillRectangle(bar, 20, 12, 3, 12);
+                }
+                IntPtr hIcon = bmp.GetHicon();
+                try { return (Icon)Icon.FromHandle(hIcon).Clone(); }
+                finally { DestroyIcon(hIcon); }
+            }
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+
+        private sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
+        {
+            public DarkMenuRenderer() : base(new DarkColorTable()) { }
+            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+            {
+                e.TextColor = e.Item.Enabled ? e.Item.ForeColor : Color.FromArgb(0x88, 0x94, 0xA8);
+                base.OnRenderItemText(e);
+            }
+        }
+
+        private sealed class DarkColorTable : ProfessionalColorTable
+        {
+            public override Color ToolStripDropDownBackground { get { return Color.FromArgb(0x16, 0x1A, 0x22); } }
+            public override Color MenuBorder { get { return Color.FromArgb(0x2D, 0x35, 0x45); } }
+            public override Color MenuItemSelected { get { return Color.FromArgb(0x24, 0x2C, 0x3D); } }
+            public override Color MenuItemBorder { get { return Color.FromArgb(0x3B, 0x4A, 0x66); } }
+            public override Color SeparatorDark { get { return Color.FromArgb(0x2A, 0x31, 0x40); } }
+        }
+    }
+
+    /** 独立播放器内置的原生悬浮迷你控制条（风格与主程序 MiniPlayerForm 一致） */
+    internal sealed class StandaloneMiniForm : Form
+    {
+        private readonly Action<string, double?> _onAction;
+        private string _status = "播放中";
+        private bool _playing = true;
+        private bool _loading = false;
+        private double _progress = 0;
+        private double _rate = 1.0;
+        private bool _showLyric = false;
+        private int _hoverBtn = -1;
+        private bool _dragging = false;
+        private Point _dragStart;
+        private Point _winStart;
+        private int _eqTick = 0;
+        private System.Windows.Forms.Timer _animTimer;
+        private readonly Rectangle[] _btns = new Rectangle[8];
+        private static readonly string[] BtnActs = new string[] { "prev", "toggle", "next", "rate", "lyric", "tray", "restore", "close" };
+        private static readonly double[] Rates = new double[] { 0.8, 1.0, 1.2, 1.4, 1.6, 1.8 };
+
+        public StandaloneMiniForm(Action<string, double?> onAction, double rate, bool showLyric)
+        {
+            _onAction = onAction;
+            _rate = rate;
+            _showLyric = showLyric;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            ShowInTaskbar = false;
+            DoubleBuffered = true;
+            ClientSize = new Size(424, 52);
+            BackColor = Color.FromArgb(0x13, 0x15, 0x1A);
+            Cursor = UiCursors.Grab;
+            LoadPos();
+            LayoutButtons();
+
+            _animTimer = new System.Windows.Forms.Timer();
+            _animTimer.Interval = 140;
+            _animTimer.Tick += delegate { if (_playing) { _eqTick++; Invalidate(new Rectangle(10, 10, 28, 28)); } };
+            _animTimer.Start();
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        public void ShowInactive()
+        {
+            if (!Visible) Show();
+            Invalidate();
+        }
+
+        public void SetRate(double r) { _rate = r; Invalidate(); }
+        public void SetShowLyric(bool v) { _showLyric = v; Invalidate(); }
+
+        public void UpdateState(string status, bool playing, bool loading, double progress, double rate, bool showLyric)
+        {
+            _status = status;
+            _playing = playing;
+            _loading = loading;
+            _progress = progress;
+            _rate = rate;
+            _showLyric = showLyric;
+            if (Visible) Invalidate();
+        }
+
+        private void LayoutButtons()
+        {
+            int y = 10;
+            int h = 28;
+            int x = 148;
+            _btns[0] = new Rectangle(x, y, 24, h); x += 26;
+            _btns[1] = new Rectangle(x, y, 30, h); x += 32;
+            _btns[2] = new Rectangle(x, y, 24, h); x += 28;
+            _btns[3] = new Rectangle(x, y, 50, h); x += 54;
+            _btns[4] = new Rectangle(x, y, 28, h); x += 30;
+            _btns[5] = new Rectangle(x, y, 26, h); x += 28;
+            _btns[6] = new Rectangle(x, y, 26, h); x += 28;
+            _btns[7] = new Rectangle(x, y, 24, h);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(BackColor);
+
+            using (Pen border = new Pen(Color.FromArgb(0x2D, 0x35, 0x46), 1f))
+            {
+                g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+            }
+
+            // 律动条
+            using (SolidBrush badgeBg = new SolidBrush(Color.FromArgb(0x1C, 0x22, 0x30)))
+            {
+                g.FillRectangle(badgeBg, 10, 12, 24, 24);
+            }
+            Color eqColor = _playing ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0x8A, 0x94, 0xA6);
+            using (SolidBrush eqBr = new SolidBrush(eqColor))
+            {
+                int[] hs = _playing
+                    ? new int[] { 5 + ((_eqTick * 3) % 10), 7 + ((_eqTick * 5 + 3) % 9), 5 + ((_eqTick * 4 + 6) % 10) }
+                    : new int[] { 6, 10, 7 };
+                for (int i = 0; i < 3; i++)
+                {
+                    g.FillRectangle(eqBr, 14 + i * 6, 32 - hs[i], 3, hs[i]);
+                }
+            }
+
+            // 状态文字
+            using (Font f = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Regular))
+            using (SolidBrush txtBr = new SolidBrush(Color.FromArgb(0xD8, 0xE1, 0xF0)))
+            {
+                g.DrawString(_status, f, txtBr, new RectangleF(40, 16, 106, 20));
+            }
+
+            // 8 个按钮
+            string[] labels = new string[]
+            {
+                "‹", _playing ? "❚❚" : "▶", "›",
+                _rate.ToString("0.0", CultureInfo.InvariantCulture) + "x",
+                "词", "↓", "⤢", "×"
+            };
+            using (Font bf = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular))
+            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                for (int i = 0; i < _btns.Length; i++)
+                {
+                    Rectangle r = _btns[i];
+                    bool hov = (_hoverBtn == i);
+                    bool active = (i == 4 && _showLyric) || i == 1;
+                    if (hov || active)
+                    {
+                        Color bg = i == 7 && hov
+                            ? Color.FromArgb(0x5A, 0x22, 0x28)
+                            : (i == 4 && _showLyric ? Color.FromArgb(0x3B, 0x2E, 0x16) : Color.FromArgb(0x23, 0x2A, 0x38));
+                        using (SolidBrush br = new SolidBrush(bg)) g.FillRectangle(br, r);
+                    }
+                    Color fg = (i == 4 && _showLyric)
+                        ? Color.FromArgb(0xFB, 0xBF, 0x24)
+                        : (i == 1 ? Color.FromArgb(0xF8, 0xFA, 0xFC) : Color.FromArgb(0xB8, 0xC4, 0xD8));
+                    using (SolidBrush fb = new SolidBrush(fg)) g.DrawString(labels[i], bf, fb, r, sf);
+                }
+            }
+
+            // 底部进度条
+            using (SolidBrush track = new SolidBrush(Color.FromArgb(0x22, 0x28, 0x34)))
+            {
+                g.FillRectangle(track, 0, Height - 3, Width, 3);
+            }
+            int fillW = (int)Math.Round(Width * Math.Max(0, Math.Min(100, _progress)) / 100.0);
+            if (fillW > 0)
+            {
+                using (SolidBrush fill = new SolidBrush(Color.FromArgb(0x3B, 0x82, 0xF6)))
+                {
+                    g.FillRectangle(fill, 0, Height - 3, fillW, 3);
+                }
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (_dragging)
+            {
+                Point cur = Cursor.Position;
+                Location = new Point(_winStart.X + cur.X - _dragStart.X, _winStart.Y + cur.Y - _dragStart.Y);
+                return;
+            }
+            int hit = HitBtn(e.Location);
+            if (hit != _hoverBtn)
+            {
+                _hoverBtn = hit;
+                Cursor = hit >= 0 ? UiCursors.Hand : UiCursors.Grab;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_hoverBtn != -1) { _hoverBtn = -1; Invalidate(); }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            int hit = HitBtn(e.Location);
+            if (hit >= 0)
+            {
+                string act = BtnActs[hit];
+                if (act == "rate")
+                {
+                    int idx = 0;
+                    for (int i = 0; i < Rates.Length; i++) if (Math.Abs(Rates[i] - _rate) < 0.05) { idx = i; break; }
+                    double next = Rates[(idx + 1) % Rates.Length];
+                    _onAction("rate", next);
+                }
+                else
+                {
+                    _onAction(act, null);
+                }
+                return;
+            }
+            _dragging = true;
+            _dragStart = Cursor.Position;
+            _winStart = Location;
+            Cursor = UiCursors.Grabbing;
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (_dragging)
+            {
+                _dragging = false;
+                Cursor = UiCursors.Grab;
+                SavePos();
+            }
+        }
+
+        private int HitBtn(Point p)
+        {
+            for (int i = 0; i < _btns.Length; i++) if (_btns[i].Contains(p)) return i;
+            return -1;
+        }
+
+        private static string PosFile()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PackLeader", "mini-player-pos.txt");
+        }
+
+        private void LoadPos()
+        {
+            try
+            {
+                string p = PosFile();
+                if (File.Exists(p))
+                {
+                    string[] parts = File.ReadAllText(p, Encoding.UTF8).Trim().Split(',');
+                    int x, y;
+                    if (parts.Length >= 2 && int.TryParse(parts[0], out x) && int.TryParse(parts[1], out y))
+                    {
+                        Location = new Point(x, y);
+                        return;
+                    }
+                }
+            }
+            catch { }
+            Rectangle wa = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1920, 1080);
+            Location = new Point(wa.Right - Width - 28, wa.Bottom - Height - 28);
+        }
+
+        private void SavePos()
+        {
+            try
+            {
+                string p = PosFile();
+                Directory.CreateDirectory(Path.GetDirectoryName(p));
+                File.WriteAllText(p, Location.X + "," + Location.Y, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                try { if (_animTimer != null) { _animTimer.Stop(); _animTimer.Dispose(); } } catch { }
+            }
+            base.Dispose(disposing);
+        }
+    }
+}

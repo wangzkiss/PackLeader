@@ -1,5 +1,5 @@
 /**
- * 长篇网文写作工具：拆分为只读工具 `novel` 与写入工具 `novel_write`，
+ * 长篇写作工具：拆分为只读工具 `novel` 与写入工具 `novel_write`，
  * 天然适配 Policy 的 read-only / guarded / full 权限档位，并接入检查点（targets）与高危变更确认（dangerOf）。
  */
 
@@ -128,14 +128,14 @@ export function createNovelTools(opts: {
     return defDir
   }
   const disabledOutcome = (): ToolOutcome => ({
-    content: '技能 novel（长篇网文写作）未启用：请在 设置 → 插件与 MCP → 长篇网文写作 中开启。',
+    content: '技能 novel（长篇写作）未启用：请在 设置 → 插件与 MCP → 长篇写作 中开启。',
     exitCode: 1,
   })
 
   const readTool: Tool = {
     name: 'novel',
     description:
-      '长篇网文写作只读工具：查阅工程状态/设定/人物/大纲/伏笔/全书检索/规则一致性检查，以及按预算组装单章写作上下文包（context_pack）。' +
+      '长篇写作只读工具：查阅工程状态/设定/人物/大纲/伏笔/全书检索/规则一致性检查，以及按预算组装单章写作上下文包（context_pack）。' +
       '写章前必须先 status + context_pack，不要凭对话记忆编造设定。',
     parameters: {
       type: 'object',
@@ -327,7 +327,7 @@ export function createNovelTools(opts: {
   const writeTool: Tool = {
     name: 'novel_write',
     description:
-      '长篇网文写作写入工具：初始化工程(init)、更新设定/人物/大纲、写入章节草稿(chapter_write)、提交章节并更新结构化记忆(chapter_commit)、导出全书(export)与重建索引(reindex)。',
+      '长篇写作写入工具：初始化工程(init)、更新设定/人物/大纲、写入章节草稿(chapter_write)、提交章节并更新结构化记忆(chapter_commit)、导出全书(export)与重建索引(reindex)。',
     parameters: {
       type: 'object',
       properties: {

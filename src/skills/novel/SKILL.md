@@ -1,6 +1,6 @@
-# 长篇网文写作（novel）
+# 长篇写作（novel）
 
-面向几十万到几百万字长篇网文的工程化写作插件。核心原则：**文件是唯一真相，对话只是工作台**。
+面向长篇小说、连载文章与中英双语逐句精读的工程化写作插件。核心原则：**文件是唯一真相，对话只是工作台**。
 
 ## 工程目录
 
@@ -56,3 +56,13 @@
 3. **一章一审一提交**：正文写完先 `novel_write(action=chapter_write)`；若返回任何 `error`、`warn`、`ai-cliche` 或 `local-repeat`（改稿拼接重复句），**必须先做局部改写并通读前后衔接，重新 `chapter_write` 消除问题**；若开启自动审校，再按 `novel(action=review_guide)` 派 `subagent`（如插件配置了 `reviewerModel` 则显式指定 `model`）做 40 分制审校（≥32 且无 P0 不碰全文，否则只改问题段落），并用 `novel_write(action=quality_record)` 落盘评分；最后 `novel_write(action=chapter_commit)` 提交（存在 P0 高危问题时门禁会自动拦截）。提交时道具转移与状态变更须通过规范的 `state_changes({ who, field, ... })` 落盘。
 4. **重大变更先问作者**：总纲、卷纲、硬设定（`rules.md`）、核心人物生死、覆盖已提交章节、跨章批量替换，先征得作者同意。
 5. **保持原创**：不得复制他人作品；风格参考仅来自用户自己放入 `style/samples/` 的样章。
+
+## 内置能力：中英双语逐句精读（bilingual-novel）
+
+本插件已内置「中英双语逐句精读」完整体例规范与零依赖 Node.js 校验脚本（随插件自动释放到技能目录 `<skill-directory>`，换新电脑启用本插件即可直接使用）：
+
+- 规范指南：`<skill-directory>/bilingual-guide.md`
+- 源文切句脚本：`<skill-directory>/split_source.mjs`（按中文句末标点切句并保留引号完整性）
+- 双语校验脚本：`<skill-directory>/verify_bilingual.mjs`（校验句块数、中文逐字 0 差异、每块译文与 ≥2 条词汇精解）
+
+当用户要求做 **中英双语 / 双语精读 / 逐句翻译 / 逐句对照 / 词汇精解 / 单词词组详解** 时，先 `read` 上述 `bilingual-guide.md` 并严格按三层体例（中文原句 → `> 英文译文` → `**词汇精解**`）编写、校验与提交。

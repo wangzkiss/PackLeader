@@ -44,7 +44,7 @@ export interface SkillDef {
   entry: string
   fields: SkillField[]
   /** 技能启用后注入 runtimeContext 的使用要点（声明式，消除 host.ts 硬编码分支） */
-  contextHint?: (config: Record<string, string>, env?: { root?: string }) => string
+  contextHint?: (config: Record<string, string>, env?: { root?: string; dataDir?: string }) => string
 }
 
 export interface SkillState {
@@ -204,10 +204,10 @@ export const SKILL_DEFS: SkillDef[] = [
   },
   {
     id: 'novel',
-    title: '长篇网文写作',
-    summary: '长篇小说工程化写作：设定/人物/大纲/章节/伏笔台账，按章组装上下文包，提交时自动维护记忆与一致性检查。',
+    title: '长篇写作',
+    summary: '长篇小说与中英双语精读工程化写作：设定/人物/大纲/章节/伏笔台账，按章组装上下文包，内置双语逐句精读规范与校验脚本，提交时自动维护记忆与一致性检查。',
     tool: 'novel',
-    files: ['SKILL.md'],
+    files: ['SKILL.md', 'bilingual-guide.md', 'split_source.mjs', 'verify_bilingual.mjs'],
     entry: '',
     fields: [
       { key: 'dir', label: '工程子目录', type: 'text', placeholder: 'novel', defaultValue: 'novel' },
@@ -255,8 +255,9 @@ export const SKILL_DEFS: SkillDef[] = [
       const plannerHint = cfg.plannerModel?.trim()
         ? `规划总纲/卷纲/章纲时可派 subagent(model="${cfg.plannerModel.trim()}")；`
         : ''
+      const skillDir = env?.dataDir ? join(env.dataDir, 'skills', 'novel') : join(BUILTIN_ROOT, 'novel')
       return (
-        `- novel / novel_write：长篇网文写作已启用（工程目录 ${subDir}/，每章约 ${targetWords} 字）。${progress}` +
+        `- novel / novel_write：长篇写作已启用（工程目录 ${subDir}/，每章约 ${targetWords} 字）。${progress}` +
         '写章前必须先调 novel(action=status) + novel(action=context_pack) 组装上下文，不要凭记忆写设定；' +
         plannerHint +
         '写完调 novel_write(action=chapter_write) 再 novel_write(action=chapter_commit) 落盘摘要与人物状态/伏笔变化（支持 realm 与 publicRealm 双轨）；' +
@@ -264,7 +265,8 @@ export const SKILL_DEFS: SkillDef[] = [
           ? ''
           : `提交前按 novel(action=review_guide) 派 subagent 审校${reviewerHint}，并用 novel_write(action=quality_record) 落盘评分；`) +
         '排查角色修为/出场用 novel(action=character_track)，跨章改名用 novel_write(action=batch_replace)；' +
-        '总纲/卷纲/硬设定(rules.md)修改先征得作者同意。'
+        '总纲/卷纲/硬设定(rules.md)修改先征得作者同意。' +
+        `内置「中英双语逐句精读（bilingual-novel）」：当用户说中英双语/双语精读/逐句翻译/逐句对照/词汇精解/单词词组详解时，先 read "${join(skillDir, 'bilingual-guide.md')}" 并使用 "${join(skillDir, 'split_source.mjs')}" 与 "${join(skillDir, 'verify_bilingual.mjs')}" 按规范执行。`
       )
     },
   },
@@ -338,7 +340,7 @@ export const skillDefOf = (id: string): SkillDef | undefined => SKILL_DEFS.find(
 /** 将所有已启用技能的使用要点拼成 runtimeContext 段落（供 host 注入） */
 export function formatSkillsContext(
   states: Record<string, SkillState> | undefined,
-  env?: { root?: string },
+  env?: { root?: string; dataDir?: string },
 ): string {
   const lines: string[] = []
   for (const def of SKILL_DEFS) {
@@ -395,8 +397,10 @@ export function mergeSkills(
 
 /** 把随包资源物化到数据目录（内容一致就跳过写盘），返回技能目录 */
 export async function materializeSkill(dataDir: string, def: SkillDef): Promise<string> {
-  // 无脚本技能（如 knowledge）：不物化，直接给文档目录
-  if (!def.entry) return def.id === 'knowledge' ? knowledgeDir(dataDir) : join(dataDir, 'skills', def.id)
+  // 无脚本且无附属随包文件的技能（如 knowledge / daily-report / clash-proxy）：不物化，直接给文档目录
+  if (!def.entry && def.files.length <= 1) {
+    return def.id === 'knowledge' ? knowledgeDir(dataDir) : join(dataDir, 'skills', def.id)
+  }
   const dir = join(dataDir, 'skills', def.id)
   await mkdir(dir, { recursive: true })
   for (const name of def.files) {
@@ -417,6 +421,21 @@ export async function materializeSkill(dataDir: string, def: SkillDef): Promise<
     await cp(vendorSrc, join(dir, 'node_modules'), { recursive: true })
   }
   return dir
+}
+
+/** 启动时物化已启用技能的随包脚本/指南，确保新电脑无需打开设置页即可直接使用 */
+export async function materializeEnabledSkills(
+  dataDir: string,
+  states: Record<string, SkillState> | undefined,
+): Promise<void> {
+  for (const def of SKILL_DEFS) {
+    if (!states?.[def.id]?.enabled) continue
+    try {
+      await materializeSkill(dataDir, def)
+    } catch {
+      /* 单个技能物化失败不阻塞启动 */
+    }
+  }
 }
 
 // ---------------- 知识库（knowledge）：md 文档导入/清单/移除 ----------------

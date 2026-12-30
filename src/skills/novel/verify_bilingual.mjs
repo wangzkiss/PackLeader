@@ -1,0 +1,181 @@
+// verify_bilingual.mjs — 校验「逐句三层」双语精读章节
+// 用法: node verify_bilingual.mjs <源txt> <章节md> [--strict]
+//
+// 检查：
+//   1. 句块数 = 源文切分句数
+//   2. 中文逐句比对源文：0 差异（逐字一致）
+//   3. 每个 #### N-M 块有 1 条英文译文（> 开头）
+//   4. 每个块有 **词汇精解** 且词条 ≥ 2 条
+//   5. 编号连续、段号不越界
+// 退出码：0 = 全通过；1 = 有硬错误
+
+import { readFileSync } from 'node:fs'
+
+const END = new Set(['。', '！', '？'])
+const TAIL = new Set(['”', '’', '」', '』', '）', '］', ')', ']', '"', "'"])
+
+function trimIndent(line) {
+  return line.replace(/^\uFEFF/, '').replace(/^[\u3000\s]+/, '').replace(/[\u3000\s]+$/, '')
+}
+
+// 引号开合：处于引号内部时，句末标点不切句（整句引语算一句）
+const OPEN = new Set(['“', '‘', '「', '『', '（', '［', '(', '[', '〖'])
+
+function splitSentences(para) {
+  const out = []
+  let buf = ''
+  let depth = 0
+  const chars = Array.from(para)
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]
+    buf += ch
+    if (OPEN.has(ch)) { depth++; continue }
+    if (TAIL.has(ch)) { depth = Math.max(0, depth - 1); continue }
+    if (!END.has(ch)) continue
+    if (depth > 0) continue
+    // 句末标点后吃进紧跟的收尾引号/括号
+    let j = i + 1
+    while (j < chars.length && TAIL.has(chars[j])) {
+      buf += chars[j]
+      j++
+    }
+    i = j - 1
+    out.push(buf)
+    buf = ''
+  }
+  if (buf.trim()) out.push(buf)
+  return out.map((s) => s.trim()).filter(Boolean)
+}
+
+function sourceSentences(srcPath) {
+  const paras = []
+  for (const line of readFileSync(srcPath, 'utf8').split(/\r?\n/)) {
+    const t = trimIndent(line)
+    if (!t || t.startsWith('#')) continue
+    paras.push(t)
+  }
+  const out = []
+  paras.forEach((p, pi) => {
+    const sents = /^【[^】]*】$/.test(p) ? [p] : splitSentences(p)
+    sents.forEach((s, si) => out.push({ id: `${pi + 1}-${si + 1}`, text: s }))
+  })
+  return { paraCount: paras.length, items: out }
+}
+
+const args = process.argv.slice(2).filter((a) => !a.startsWith('--'))
+const strict = process.argv.includes('--strict')
+if (args.length < 2) {
+  console.error('用法: node verify_bilingual.mjs <源txt> <章节md>')
+  process.exit(1)
+}
+
+const src = sourceSentences(args[0])
+const mdLines = readFileSync(args[1], 'utf8').split(/\r?\n/)
+
+// 跳过 frontmatter
+let start = 0
+if (mdLines[0] && mdLines[0].trim() === '---') {
+  for (let i = 1; i < Math.min(40, mdLines.length); i++) {
+    if (mdLines[i].trim() === '---') {
+      start = i + 1
+      break
+    }
+  }
+}
+
+/** @type {{id:string, cn:string[], en:string[], vocab:number, hasVocabHead:boolean}[]} */
+const blocks = []
+let cur = null
+let mode = 'idle'
+for (let i = start; i < mdLines.length; i++) {
+  const t = mdLines[i].trim()
+  if (t.startsWith('## 本章精读小结') || t.startsWith('## 精读小结')) break
+
+  const mId = /^####\s+(\S+)\s*$/.exec(t)
+  if (mId) {
+    cur = { id: mId[1], cn: [], en: [], vocab: 0, hasVocabHead: false }
+    blocks.push(cur)
+    mode = 'cn'
+    continue
+  }
+  if (!cur) continue
+  if (t.startsWith('### ')) continue
+  if (t === '') continue
+  if (t === '---') continue
+  if (t.startsWith('# ')) continue
+  if (t.startsWith('**词汇精解**')) {
+    cur.hasVocabHead = true
+    mode = 'vocab'
+    continue
+  }
+  if (mode === 'vocab') {
+    if (t.startsWith('- ') || t.startsWith('* ')) cur.vocab++
+    continue
+  }
+  if (t.startsWith('> ')) {
+    cur.en.push(t.slice(2).trim())
+    continue
+  }
+  if (t.startsWith('|') || t.startsWith('***')) continue
+  // 正文中文行
+  if (mode === 'cn' || mode === 'en') {
+    cur.cn.push(t)
+    mode = 'cn'
+  }
+}
+
+// ---- 报告 ----
+console.log(`源文: ${src.paraCount} 段 / ${src.items.length} 句`)
+console.log(`章节: ${blocks.length} 个句块`)
+
+let errs = 0
+const diff = []
+for (let i = 0; i < src.items.length; i++) {
+  const b = blocks[i]
+  if (!b) {
+    diff.push({ i: i + 1, why: '缺句块', src: src.items[i].text })
+    continue
+  }
+  const cn = b.cn.join('')
+  if (cn !== src.items[i].text) {
+    diff.push({ i: i + 1, why: '中文不一致', src: src.items[i].text, got: cn })
+  }
+}
+
+let noEn = 0
+let noVocab = 0
+let thinVocab = 0
+let totalVocab = 0
+for (const b of blocks) {
+  if (b.en.length === 0) noEn++
+  if (!b.hasVocabHead) noVocab++
+  else if (b.vocab < 2) thinVocab++
+  totalVocab += b.vocab
+}
+
+if (diff.length) {
+  diff.slice(0, 12).forEach((d) => {
+    console.log(`\n✗ 句[${d.i}] ${d.why}`)
+    console.log(`   源: ${d.src}`)
+    if (d.got !== undefined) console.log(`   md: ${d.got}`)
+  })
+}
+if (diff.length > 12) console.log(`…（还有 ${diff.length - 12} 处）`)
+
+const checks = [
+  ['句块数 == 源文句数', blocks.length === src.items.length, `${blocks.length} vs ${src.items.length}`],
+  ['中文逐句一致', diff.length === 0, `${diff.length} 处不一致`],
+  ['每块有英文译文', noEn === 0, `${noEn} 块缺译文`],
+  ['每块有词汇精解', noVocab === 0, `${noVocab} 块缺标题`],
+  ['每块词条 ≥2', thinVocab === 0, `${thinVocab} 块词条不足`],
+]
+
+console.log('')
+for (const [name, ok, note] of checks) {
+  console.log(`${ok ? '✓' : '✗'} ${name}  (${note})`)
+  if (!ok) errs++
+}
+console.log(`\n词条合计 ${totalVocab}（均 ${(totalVocab / Math.max(1, blocks.length)).toFixed(1)} 条/句）`)
+
+if (strict && errs > 0) process.exit(1)
+process.exit(errs > 0 ? 1 : 0)

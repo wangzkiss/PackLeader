@@ -335,3 +335,52 @@ export function postViewerShellMsg(msg: Record<string, unknown>): void {
     wv.postMessage(JSON.stringify(msg))
   }
 }
+
+export interface LastPlaybackRecord {
+  kind: 'book' | 'novel'
+  bookId?: string
+  novelDir?: string
+  bookTitle: string
+  chapterNum: number
+  chapterTitle: string
+  paraIdx: number
+  totalParas: number
+  rate?: number
+  voiceId?: string
+  updatedAt: number
+}
+
+export interface StandalonePlayerHandoff extends LastPlaybackRecord {
+  voiceEngine: 'edge' | 'sapi'
+  paragraphs: string[]
+  startInTray?: boolean
+  showLyric?: boolean
+}
+
+/** 持久化上次播放位置到桌面壳本地文件（与独立托盘播放器共享） */
+export function saveLastPlaybackShell(rec: LastPlaybackRecord): void {
+  if (wv) {
+    wv.postMessage(JSON.stringify({ t: 'player-progress-save', ...rec }))
+  }
+}
+
+/** 查询桌面壳本地保存的最新播放位置（含独立播放器在主程序关闭期间推进的进度） */
+export function queryLastPlaybackShell(): void {
+  if (wv) {
+    wv.postMessage(JSON.stringify({ t: 'player-progress-query' }))
+  }
+}
+
+/** 把当前朗读会话移交给独立进程 PackLeaderPlayer.exe（隐藏到托盘，主程序关闭仍持续播放） */
+export function handoffStandalonePlayer(payload: StandalonePlayerHandoff): boolean {
+  if (!wv) return false
+  wv.postMessage(JSON.stringify({ t: 'player-handoff', ...payload }))
+  return true
+}
+
+/** 通知独立播放器停止（主程序重新接管朗读时调用，避免双声道重叠） */
+export function stopStandalonePlayer(): void {
+  if (wv) {
+    wv.postMessage(JSON.stringify({ t: 'player-stop' }))
+  }
+}

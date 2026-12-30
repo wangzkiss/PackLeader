@@ -30,6 +30,13 @@ const ASSET_EXT = new Set([
 ])
 const MAX_READ_BYTES = 2 * 1024 * 1024
 
+/** 全局读缓存代际号：上下文压缩/裁剪后递增，使旧的「未变」读缓存立即失效，避免模型看不到已被压掉的原文 */
+let readCacheEpoch = 0
+
+export function invalidateAllReadCaches(): void {
+  readCacheEpoch++
+}
+
 function rel(root: string, abs: string): string {
   return relative(root, abs).split(sep).join('/') || '.'
 }
@@ -180,7 +187,7 @@ export function createFsTools(
    * 工具自己写/改/搬/删之后主动失效，外部改动靠 mtime + size 兜住。
    */
   const READ_CACHE_LIMIT = 300
-  const readCache = new Map<string, { mtimeMs: number; size: number }>()
+  const readCache = new Map<string, { mtimeMs: number; size: number; epoch: number; skipped: number }>()
   const readKey = (file: string, args: Record<string, unknown>) =>
     `${file}\u0000${JSON.stringify({ offset: args.offset ?? null, limit: args.limit ?? null, ranges: args.ranges ?? null })}`
   const dropReadCache = (file: string) => {
@@ -192,7 +199,7 @@ export function createFsTools(
   const rememberRead = (key: string, mtimeMs: number, size: number) => {
     // 重新插入保证「最近用过的在最后」，超过上限就丢最旧的
     readCache.delete(key)
-    readCache.set(key, { mtimeMs, size })
+    readCache.set(key, { mtimeMs, size, epoch: readCacheEpoch, skipped: 0 })
     if (readCache.size > READ_CACHE_LIMIT) {
       const oldest = readCache.keys().next().value
       if (oldest !== undefined) readCache.delete(oldest)
@@ -233,7 +240,9 @@ export function createFsTools(
       if (st.size > MAX_READ_BYTES) throw new Error(`文件过大（${(st.size / 1024 / 1024).toFixed(1)} MB），请用 offset/limit 或 grep`)
       const key = readKey(file, args)
       const hit = readCache.get(key)
-      if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+      if (hit && hit.epoch === readCacheEpoch && hit.mtimeMs === st.mtimeMs && hit.size === st.size && hit.skipped === 0) {
+        // 仅跳过一次重复贴正文；若模型仍坚持再读同一文件（例如早期上下文已被压缩/遗忘），下次直接重新返回正文，避免陷入死锁
+        hit.skipped = 1
         return {
           content: `[未变] ${rel(root, file)} 与上次读取时完全相同（${fmtSize(st.size)}，${fmtTime(st.mtimeMs)}），正文同上次返回，这里不再重复。要看别的地方就换 offset/limit。`,
         }

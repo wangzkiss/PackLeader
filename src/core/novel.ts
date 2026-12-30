@@ -571,6 +571,24 @@ function volumeNumber(v?: string): number {
   return m ? Number(m[1]) : 0
 }
 
+function toStringList(v: unknown): string[] {
+  if (Array.isArray(v)) return v.map((x) => String(x ?? '').trim()).filter(Boolean)
+  if (typeof v === 'string') {
+    const t = v.trim()
+    return t ? [t] : []
+  }
+  return []
+}
+
+function normalizeCharacterState(st: CharacterLiveState | undefined): CharacterLiveState {
+  if (!st || typeof st !== 'object') return {}
+  return {
+    ...st,
+    ...(st.items !== undefined ? { items: toStringList(st.items) } : {}),
+    ...(st.notes !== undefined ? { notes: toStringList(st.notes) } : {}),
+  }
+}
+
 export async function getNovelStatus(novelDir: string): Promise<NovelStatusReport> {
   const meta = await readMeta(novelDir)
   if (!meta) {
@@ -598,7 +616,11 @@ export async function getNovelStatus(novelDir: string): Promise<NovelStatusRepor
 
   const charIdx = await readJsonSafe<CharacterIndexEntry[]>(join(novelDir, 'characters/_index.json'), [])
   const stateMap = await readJsonSafe<Record<string, CharacterLiveState>>(join(novelDir, 'memory/state.json'), {})
-  const characters = charIdx.map((c) => ({ ...c, state: stateMap[c.id] ?? {} }))
+  const characters = charIdx.map((c) => ({
+    ...c,
+    aliases: toStringList(c.aliases),
+    state: normalizeCharacterState(stateMap[c.id]),
+  }))
   const qRecords = await readJsonSafe<QualityRecord[]>(join(novelDir, 'memory/quality.json'), [])
   let quality: QualitySummary | undefined
   if (qRecords.length) {
@@ -1453,16 +1475,17 @@ export async function commitChapter(
       cur.realmHistory = [...(cur.realmHistory ?? []), { chapter: id, ...(cur.realm ? { realm: cur.realm } : {}), publicRealm: sc.to }]
     } else if (sc.field === 'location' && sc.to) cur.location = sc.to
     else if (sc.field === 'items') {
-      const set = new Set(cur.items ?? [])
+      const set = new Set(toStringList(cur.items))
       for (const a of sc.add ?? []) set.add(a)
+      if (sc.to) set.add(sc.to)
       for (const r of sc.remove ?? []) set.delete(r)
       cur.items = [...set]
     } else if (sc.field === 'relations' && sc.target && sc.to) {
       cur.relations = { ...(cur.relations ?? {}), [sc.target]: sc.to }
     } else if (sc.field === 'notes' && sc.to) {
-      cur.notes = [...(cur.notes ?? []), `${id}: ${sc.to}`]
+      cur.notes = [...toStringList(cur.notes), `${id}: ${sc.to}`]
     } else if (sc.to) {
-      cur.notes = [...(cur.notes ?? []), `${id}: ${sc.field}=${sc.to}`]
+      cur.notes = [...toStringList(cur.notes), `${id}: ${sc.field}=${sc.to}`]
     }
     stateMap[sc.who] = cur
   }

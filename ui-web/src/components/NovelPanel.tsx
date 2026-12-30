@@ -3191,31 +3191,36 @@ export function NovelPanel({
                   {report.characters.length === 0 ? (
                     <div className="usage-empty-inline">暂无人物卡</div>
                   ) : (
-                    report.characters.map((c) => (
+                    report.characters.map((c) => {
+                      const st = c.state ?? {}
+                      const aliases = Array.isArray(c.aliases) ? c.aliases : c.aliases ? [String(c.aliases)] : []
+                      const items = Array.isArray(st.items) ? st.items : st.items ? [String(st.items)] : []
+                      return (
                       <div key={c.id} className="novel-char-card">
                         <div className="novel-char-head">
                           <span className="novel-char-name">{c.name}</span>
                           <span className="mono usage-dim">{c.id}</span>
                           {c.importance && <span className="novel-tag">{c.importance}</span>}
                         </div>
-                        {c.aliases.length > 0 && <div className="novel-char-line">别名：{c.aliases.join(' / ')}</div>}
+                        {aliases.length > 0 && <div className="novel-char-line">别名：{aliases.join(' / ')}</div>}
                         {c.faction && <div className="novel-char-line">阵营：{c.faction}</div>}
-                        {c.state.realm && (
+                        {st.realm && (
                           <div className="novel-char-line">
-                            境界：{c.state.realm}
-                            {c.state.publicRealm ? `（对外：${c.state.publicRealm}）` : ''}
+                            境界：{st.realm}
+                            {st.publicRealm ? `（对外：${st.publicRealm}）` : ''}
                           </div>
                         )}
-                        {c.state.status && <div className="novel-char-line">状态：{c.state.status}</div>}
-                        {c.state.location && <div className="novel-char-line">位置：{c.state.location}</div>}
-                        {c.state.items && c.state.items.length > 0 && (
-                          <div className="novel-char-line">持有：{c.state.items.join('、')}</div>
+                        {st.status && <div className="novel-char-line">状态：{st.status}</div>}
+                        {st.location && <div className="novel-char-line">位置：{st.location}</div>}
+                        {items.length > 0 && (
+                          <div className="novel-char-line">持有：{items.join('、')}</div>
                         )}
-                        {c.state.lastChapter && (
-                          <div className="novel-char-line mono usage-dim">最近出场：{c.state.lastChapter}</div>
+                        {st.lastChapter && (
+                          <div className="novel-char-line mono usage-dim">最近出场：{st.lastChapter}</div>
                         )}
                       </div>
-                    ))
+                      )
+                    })
                   )}
                 </div>
               )}

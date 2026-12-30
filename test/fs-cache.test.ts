@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import type { ToolContext } from '../src/core/tools.ts'
 import { createDefaultTools } from '../src/tools/index.ts'
+import { invalidateAllReadCaches } from '../src/tools/fs.ts'
 
 async function setup() {
   const root = await mkdtemp(join(tmpdir(), 'pl-cache-'))
@@ -84,4 +85,19 @@ test('限定行范围的读也各自缓存', async () => {
   const a2 = await s.call('read', { path: 'e.txt', offset: 2, limit: 1 })
   assert.match(a2.content, /未变/)
   assert.ok(!a2.content.includes('CACHE-BODY-2'))
+
+  // 第三次仍坚持重读：自动解锁返回真实正文，避免早期上下文丢失后陷入死锁
+  const a3 = await s.call('read', { path: 'e.txt', offset: 2, limit: 1 })
+  assert.ok(a3.content.includes('CACHE-BODY-2'), '坚持再次重读应返回真实正文解开死锁')
+})
+
+test('上下文压缩后调用 invalidateAllReadCaches 立即失效旧读缓存', async () => {
+  const s = await setup()
+  await writeFile(join(s.root, 'f.txt'), body, 'utf8')
+  const f1 = await s.call('read', { path: 'f.txt' })
+  assert.ok(f1.content.includes('CACHE-BODY-2'))
+
+  invalidateAllReadCaches()
+  const f2 = await s.call('read', { path: 'f.txt' })
+  assert.ok(f2.content.includes('CACHE-BODY-2'), '压缩失效后必须重新返回正文')
 })

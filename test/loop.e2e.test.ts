@@ -435,3 +435,22 @@ test('e2e: 思考耗尽 max_tokens 重试后仍为空正文时不再静默标为
     await s.close()
   }
 })
+
+test('e2e: 连续 3 步输出完全相同的思考文本与工具调用时自动熔断死循环', async () => {
+  const dupStep = {
+    text: '预算已紧，我直接看源文确认问题所在，不要再绕弯路。',
+    toolCalls: [{ name: 'read', args: { path: 'a.txt' } }],
+  }
+  const s = await setup([dupStep, dupStep, dupStep, dupStep, { text: '永远不该走到这里' }], {
+    mode: 'read-only',
+    approval: 'allow',
+  })
+  try {
+    const r = await s.agent.runTurn('检查 a.txt')
+    assert.equal(r.reason, 'error')
+    assert.match(r.text, /熔断|死循环/)
+    assert.equal(s.llmServer.requests.length, 3)
+  } finally {
+    await s.close()
+  }
+})

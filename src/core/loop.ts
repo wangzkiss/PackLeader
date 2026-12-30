@@ -31,6 +31,7 @@ import {
   selectCompactionBoundary,
 } from './compact.ts'
 import { RepeatToolGuard, callSignature } from './guard.ts'
+import { invalidateAllReadCaches } from '../tools/fs.ts'
 import type { Attachment, Decision, LlmMessage, ToolCall, ToolResult } from './types.ts'
 import type { DiffPreview } from './diff.ts'
 import { alreadyRanVerifier, detectVerifier, looksPassedDespiteExit, runVerifier, type VerifyResult } from './verify.ts'
@@ -255,6 +256,8 @@ export class Agent {
   pendingApproval: string | null = null
   /** 本轮上一次触发自动压缩的 step（用于短冷却防连续抖动） */
   private lastAutoCompactStep = -999
+  /** 上下文压缩/剪枝代际号：每次压缩或剪枝后递增，用于清空同轮 seenCalls 去重表 */
+  private compactionEpoch = 0
 
   constructor(opts: AgentOptions) {
     this.opts = opts
@@ -519,6 +522,8 @@ export class Agent {
     }
     if (!sel) {
       if (prunedTools > 0) {
+        this.compactionEpoch++
+        invalidateAllReadCaches()
         return {
           coveredTurns: 0,
           throughSeq: 0,
@@ -598,6 +603,8 @@ export class Agent {
       if (estimateTextTokens(fallback) < sel.beforeTokens) {
         summary = fallback
       } else if (prunedTools > 0) {
+        this.compactionEpoch++
+        invalidateAllReadCaches()
         return {
           coveredTurns: 0,
           throughSeq: 0,
@@ -648,6 +655,8 @@ export class Agent {
         at: Date.now(),
       })
     }
+    this.compactionEpoch++
+    invalidateAllReadCaches()
     return {
       coveredTurns: sel.coveredTurns,
       throughSeq: sel.throughSeq,
@@ -982,9 +991,14 @@ export class Agent {
     let stepBase = 0
 
     // 本回合内出现过的 tool+args，用于省去大段重复正文；repeatGuard 检测连续及周期重复并给建议性提醒
-    const seenCalls = new Map<string, { step: number; tool: string; path?: string }>()
+    const seenCalls = new Map<string, { step: number; tool: string; path?: string; dupHits: number }>()
+    let seenCompactionEpoch = this.compactionEpoch
     const repeatGuard = new RepeatToolGuard()
     let consecutiveEmptyArgFails = 0
+    let lastStepFingerprint = ''
+    let consecutiveIdenticalSteps = 0
+    let maxRepeatStreakInStep = 0
+    let lastRepeatToolName = ''
     let userMsgCount = session.userMessageCount
     let turnCostRmb = 0
     let budgetAlerted = false
@@ -1005,12 +1019,20 @@ export class Agent {
             repeatGuard.reset()
             seenCalls.clear()
             consecutiveEmptyArgFails = 0
+            lastStepFingerprint = ''
+            consecutiveIdenticalSteps = 0
+          }
+          if (seenCompactionEpoch !== this.compactionEpoch) {
+            seenCompactionEpoch = this.compactionEpoch
+            seenCalls.clear()
           }
           const curUserMsgs = session.userMessageCount
           if (curUserMsgs !== userMsgCount) {
             userMsgCount = curUserMsgs
             repeatGuard.reset()
             consecutiveEmptyArgFails = 0
+            lastStepFingerprint = ''
+            consecutiveIdenticalSteps = 0
           }
           steps = step
         await session.append({ kind: 'step/start', turn, step })
@@ -1277,6 +1299,19 @@ export class Agent {
           else batches.push({ parallel: readonly, calls: [call] })
         }
 
+        maxRepeatStreakInStep = 0
+        lastRepeatToolName = ''
+        const stepTextTrim = (res.text ?? '').trim()
+        const stepFp =
+          stepTextTrim.length >= 16
+            ? `${stepTextTrim}\u0000${res.toolCalls.map((c) => callSignature(c.name, c.args)).join('|')}`
+            : ''
+        if (stepFp && stepFp === lastStepFingerprint) {
+          consecutiveIdenticalSteps++
+        } else {
+          lastStepFingerprint = stepFp
+          consecutiveIdenticalSteps = stepFp ? 1 : 0
+        }
         for (let b = 0; b < batches.length; b++) {
           const batch = batches[b]!
           // 若在执行完前一批工具期间收到了用户插话，跳过后续尚未开始的批次，尽快把控制权交回模型响应新指令
@@ -1303,16 +1338,19 @@ export class Agent {
             continue
           }
           // 重复判断要在执行前按顺序算好：批里出现两个相同调用时，后一个要被告知
-          const dupOfs: Array<number | undefined> = []
+          const dupInfos: Array<{ step: number; dupHits: number } | undefined> = []
           for (const call of batch.calls) {
             totalCalls++
             await session.append({ kind: 'tool/call', turn, step, call })
             const sig = callSignature(call.name, call.args)
             const prev = seenCalls.get(sig)
-            dupOfs.push(prev?.step)
             if (prev === undefined) {
+              dupInfos.push(undefined)
               const p = (call.args as Record<string, unknown> | undefined)?.path
-              seenCalls.set(sig, { step, tool: call.name, path: typeof p === 'string' ? p : undefined })
+              seenCalls.set(sig, { step, tool: call.name, path: typeof p === 'string' ? p : undefined, dupHits: 0 })
+            } else {
+              prev.dupHits++
+              dupInfos.push({ step: prev.step, dupHits: prev.dupHits })
             }
           }
           const run = (call: ToolCall) => this.executeTool(call, turn, step)
@@ -1323,22 +1361,31 @@ export class Agent {
             const call = batch.calls[k]!
             const { result } = outcomes[k]!
             // 一字不差的重复调用：
-            //  - 大段结果（>= 1024 字）省略正文防撑爆上下文；
-            //  - 短结果（< 1024 字，如 SQL 聚合数值）保留原文并附提示，避免模型因看不到原数而换参打转。
-            const dupOf = dupOfs[k]
-            if (dupOf !== undefined) {
-              const before = result.content.length
-              if (before >= 1024) {
-                result.content =
-                  `[提示] 这一步的调用与第 ${dupOf} 步完全相同，结果同上，正文已省略` +
-                  `（原本 ${before} 字）。若确实没变化，就换别的查法。` +
-                  (result.ok ? '' : `\n原文：${headOfDup(result.content)}`)
-              } else {
-                result.content = `[提示] 这一步的调用与第 ${dupOf} 步完全相同，请直接利用已有结果、不要反复重查：\n${result.content}`
+            //  - 若模型坚持再次 read 且工具已重新返回真实正文（dupHits >= 2 且非 [未变]），直接透传原文解开死锁；
+            //  - 首次重复的大段结果（>= 1024 字）省略正文防撑爆上下文；
+            //  - 短结果（< 1024 字，如 SQL 聚合数值）保留原文并附提示。
+            const dupInfo = dupInfos[k]
+            if (dupInfo !== undefined) {
+              const isForcedFreshRead =
+                call.name === 'read' && dupInfo.dupHits >= 2 && !result.content.startsWith('[未变]')
+              if (!isForcedFreshRead) {
+                const before = result.content.length
+                if (before >= 1024) {
+                  result.content =
+                    `[提示] 这一步的调用与第 ${dupInfo.step} 步完全相同，结果同上，正文已省略` +
+                    `（原本 ${before} 字）。若确实没变化，就换别的查法。` +
+                    (result.ok ? '' : `\n原文：${headOfDup(result.content)}`)
+                } else {
+                  result.content = `[提示] 这一步的调用与第 ${dupInfo.step} 步完全相同，请直接利用已有结果、不要反复重查：\n${result.content}`
+                }
               }
             }
-            // 连续或周期重复护栏（3/5/8 次）：仅附带建议性提醒，不阻断合法重复
+            // 连续或周期重复护栏（3/5/8 次）：附带提醒，并记录连续重复次数供死循环熔断判断
             const guard = repeatGuard.observe(call.name, call.args)
+            if (call.name !== 'waitfor' && guard.streak > maxRepeatStreakInStep) {
+              maxRepeatStreakInStep = guard.streak
+              lastRepeatToolName = call.name
+            }
             if (guard.reminder) {
               result.content = `${result.content}\n\n${guard.reminder}`
             }
@@ -1402,6 +1449,18 @@ export class Agent {
           const msg =
             `模型连续 ${consecutiveEmptyArgFails} 次发出空参数工具调用（可能因流式输出截断或工具参数解析失败），已自动中止本轮以避免无效循环。` +
             (specHint ? `\n${specHint}` : '')
+          renderer?.onNotice?.(msg)
+          finalText = msg
+          reason = 'error'
+          break
+        }
+        // 死循环硬熔断：连续 ≥3 步思考文本与工具调用完全一致，或连续 ≥8 次完全相同参数调用同一工具
+        if (consecutiveIdenticalSteps >= 3 || maxRepeatStreakInStep >= 8) {
+          const toolSummary = res.toolCalls.map((c) => c.name).join(', ') || lastRepeatToolName || 'tool'
+          const msg =
+            consecutiveIdenticalSteps >= 3
+              ? `检测到模型连续 ${consecutiveIdenticalSteps} 步输出完全相同的回复与工具调用（${toolSummary}），已自动熔断中止本轮以避免死循环。`
+              : `检测到模型连续 ${maxRepeatStreakInStep} 次以完全相同的参数重复调用 ${lastRepeatToolName || toolSummary}，已自动熔断中止本轮以避免死循环。`
           renderer?.onNotice?.(msg)
           finalText = msg
           reason = 'error'

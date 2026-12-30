@@ -74,8 +74,8 @@ export class RepeatToolGuard {
   }
 
   /** 观察一次工具调用（无论成功、失败还是被拒绝），命中连续或周期重复阈值时返回建议性提醒 */
-  observe(name: string, args: unknown): { count: number; reminder?: string } {
-    if (this.exclude.has(name)) return { count: 0 }
+  observe(name: string, args: unknown): { count: number; streak: number; reminder?: string } {
+    if (this.exclude.has(name)) return { count: 0, streak: 0 }
     const sig = callSignature(name, args)
     if (sig === this.lastSig) {
       this.streak++
@@ -101,11 +101,13 @@ export class RepeatToolGuard {
       if (this.streak === this.firstThreshold) {
         return {
           count: this.streak,
+          streak: this.streak,
           reminder: `[护栏提醒] 你已连续 ${this.streak} 次以完全相同的参数调用 ${name}。请先分析上一次结果，再决定换一种查法还是直接收尾。`,
         }
       }
       return {
         count: this.streak,
+        streak: this.streak,
         reminder:
           `[护栏提醒] 你已连续 ${this.streak} 次以完全相同的参数调用 ${name}（参数：${previewOf()}）。` +
           '继续重复相同调用不会带来新信息，请立刻调整思路、换用其他工具，或基于已有证据给出结论。',
@@ -117,6 +119,7 @@ export class RepeatToolGuard {
       if (windowCount === this.firstThreshold) {
         return {
           count: windowCount,
+          streak: this.streak,
           reminder:
             `[护栏提醒] 你在最近 ${this.recent.length} 次工具调用中已第 ${windowCount} 次以完全相同的参数调用 ${name}（疑似循环重复）。` +
             '请先汇总前面已拿到的结果，再决定换一种查法还是直接收尾。',
@@ -124,12 +127,13 @@ export class RepeatToolGuard {
       }
       return {
         count: windowCount,
+        streak: this.streak,
         reminder:
           `[护栏提醒] 你在最近 ${this.recent.length} 次工具调用中已第 ${windowCount} 次以完全相同的参数调用 ${name}（参数：${previewOf()}）。` +
           '已陷入周期性循环重复，继续重跑相同查询不会带来新信息，请立刻停止循环并基于已有证据直接作答。',
       }
     }
 
-    return { count: Math.max(this.streak, windowCount) }
+    return { count: Math.max(this.streak, windowCount), streak: this.streak }
   }
 }

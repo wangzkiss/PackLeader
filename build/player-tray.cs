@@ -92,6 +92,7 @@ namespace PackLeader
         private readonly string _progressFile;
         private readonly string _reloadSig;
         private readonly string _stopSig;
+        private readonly string _cmdSig;
 
         private PlayerSession _session;
         private StandaloneMiniForm _miniForm;
@@ -123,16 +124,28 @@ namespace PackLeader
         private long _mciLengthMs = 0;
         private string _currentParaText = "";
         private double _paraProgress = 0.0;
-        private string _prefetchedKey = "";
-        private string _prefetchedPath = "";
 
         private SpeechSynthesizer _sapi;
-        private bool _sapiActive = false;
-        private int _sapiRunId = 0;
+        private string _appliedSapiVoice = "";
+        private readonly object _sapiSynthLock = new object();
         private readonly object _sync = new object();
 
         [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
         private static extern int mciSendString(string command, StringBuilder returnValue, int returnLength, IntPtr winHandle);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint RegisterWindowMessage(string name);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        private static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
 
         public bool Initialized { get; private set; }
 
@@ -143,9 +156,11 @@ namespace PackLeader
             _progressFile = Path.Combine(_playerDir, "last-playback.json");
             _reloadSig = Path.Combine(_playerDir, "reload.sig");
             _stopSig = Path.Combine(_playerDir, "stop.sig");
+            _cmdSig = Path.Combine(_playerDir, "cmd.sig");
 
             try { if (File.Exists(_stopSig)) File.Delete(_stopSig); } catch { }
             try { if (File.Exists(_reloadSig)) File.Delete(_reloadSig); } catch { }
+            try { if (File.Exists(_cmdSig)) File.Delete(_cmdSig); } catch { }
 
             _session = LoadSession(_sessionFile);
             if (_session == null || _session.Paragraphs.Count == 0)
@@ -172,6 +187,8 @@ namespace PackLeader
                 }
             );
             _miniForm = new StandaloneMiniForm(OnMiniAction, _session.Rate, _showLyric);
+            // 提前在 UI 线程创建 HWND，确保隐藏在托盘时 InvokeOnUi 也能安全封送到 STA 主线程（避免 MCI/SAPI 跨线程异常与重复播报）
+            IntPtr _ensureHandle = _miniForm.Handle;
             if (!_inTray)
             {
                 _miniForm.ShowInactive();
@@ -187,7 +204,7 @@ namespace PackLeader
             _uiTimer.Start();
 
             _sigTimer = new System.Windows.Forms.Timer();
-            _sigTimer.Interval = 500;
+            _sigTimer.Interval = 120;
             _sigTimer.Tick += OnSigTick;
             _sigTimer.Start();
 
@@ -202,9 +219,39 @@ namespace PackLeader
                 if (File.Exists(_stopSig))
                 {
                     try { File.Delete(_stopSig); } catch { }
+                    _playing = false;
+                    _paused = false;
                     SaveProgressNow();
                     ShutdownAndExit();
                     return;
+                }
+                if (File.Exists(_cmdSig))
+                {
+                    string cmd = "";
+                    try
+                    {
+                        cmd = File.ReadAllText(_cmdSig, Encoding.UTF8).Trim();
+                        File.Delete(_cmdSig);
+                    }
+                    catch { }
+                    if (!string.IsNullOrEmpty(cmd))
+                    {
+                        if (cmd == "toggle") TogglePlayPause();
+                        else if (cmd == "pause" && _playing && !_paused) TogglePlayPause();
+                        else if (cmd == "resume" && (!_playing || _paused)) TogglePlayPause();
+                        else if (cmd == "prev") OnMiniAction("prev", null);
+                        else if (cmd == "next") OnMiniAction("next", null);
+                        else if (cmd == "hide") OnMiniAction("tray", null);
+                        else if (cmd == "show") { _inTray = false; if (_miniForm != null && !_miniForm.IsDisposed) _miniForm.ShowInactive(); }
+                        else if (cmd.StartsWith("rate:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            double nr;
+                            if (double.TryParse(cmd.Substring(5), NumberStyles.Float, CultureInfo.InvariantCulture, out nr))
+                            {
+                                OnMiniAction("rate", nr);
+                            }
+                        }
+                    }
                 }
                 if (File.Exists(_reloadSig))
                 {
@@ -281,11 +328,23 @@ namespace PackLeader
                 string[] lines = SplitLyricLines(_currentParaText);
                 int lineIdx = 0;
                 double lineProg = _paraProgress;
-                if (lines.Length > 1)
+                if (lines.Length > 0)
                 {
-                    double scaled = _paraProgress * lines.Length;
-                    lineIdx = Math.Max(0, Math.Min(lines.Length - 1, (int)Math.Floor(scaled)));
-                    lineProg = Math.Max(0.0, Math.Min(1.0, scaled - lineIdx));
+                    int totalChars = 0;
+                    for (int i = 0; i < lines.Length; i++) totalChars += Math.Max(1, lines[i].Length);
+                    double exactCharPos = _paraProgress * totalChars;
+                    int acc = 0;
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        int len = Math.Max(1, lines[i].Length);
+                        if (exactCharPos <= acc + len || i == lines.Length - 1)
+                        {
+                            lineIdx = i;
+                            lineProg = Math.Max(0.0, Math.Min(1.0, (exactCharPos - acc) / (double)len));
+                            break;
+                        }
+                        acc += len;
+                    }
                 }
                 _lyricForm.UpdateLyric(_currentParaText, lines, lineIdx, lineProg, _paraProgress, _playing && !_paused, _loading);
             }
@@ -332,7 +391,7 @@ namespace PackLeader
                 _paraIdx = next;
                 _paraProgress = 0.0;
                 SaveProgressNow();
-                PlayParagraphAsync(expectedRun, _paraIdx);
+                PlayParagraphAsync(expectedRun, _paraIdx, true);
                 return;
             }
             // 本章播完：自动加载下一章连播
@@ -341,7 +400,7 @@ namespace PackLeader
                 _paraIdx = 0;
                 _paraProgress = 0.0;
                 SaveProgressNow();
-                PlayParagraphAsync(expectedRun, 0);
+                PlayParagraphAsync(expectedRun, 0, true);
             }
             else
             {
@@ -353,7 +412,7 @@ namespace PackLeader
             }
         }
 
-        private void PlayParagraphAsync(int expectedRun, int idx)
+        private void PlayParagraphAsync(int expectedRun, int idx, bool isNaturalNext = false)
         {
             while (idx < _session.Paragraphs.Count && !IsSpeakable(_session.Paragraphs[idx]))
             {
@@ -368,44 +427,66 @@ namespace PackLeader
             string text = SanitizeText(_session.Paragraphs[idx]);
             _currentParaText = text;
             _paraProgress = 0.0;
-            SaveProgressNow();
+            SaveProgressAsync();
 
             bool useEdge = string.Equals(_session.VoiceEngine, "edge", StringComparison.OrdinalIgnoreCase)
                 && !_session.VoiceId.StartsWith("sapi:", StringComparison.OrdinalIgnoreCase);
 
-            if (useEdge)
-            {
-                _loading = true;
-                UpdateVisualState();
-                string voice = string.IsNullOrWhiteSpace(_session.VoiceId) ? "zh-CN-YunxiNeural" : _session.VoiceId;
-                double rate = _session.Rate;
-                string cacheDir = ResolveTtsCacheDir();
-                Task.Run(delegate
-                {
-                    string mp3 = SynthesizeEdgeMp3(text, voice, rate, cacheDir);
-                    // 后台预取下一句，消除段间停顿
-                    PrefetchNextEdge(idx + 1, voice, rate, cacheDir);
-                    InvokeOnUi(delegate
-                    {
-                        if (expectedRun != _runId || !_playing || _paused) return;
-                        _loading = false;
-                        if (!string.IsNullOrEmpty(mp3) && File.Exists(mp3))
-                        {
-                            if (PlayMp3ViaMci(mp3)) return;
-                        }
-                        // Edge 不可用或断网时自动降级到本机 SAPI 语音
-                        PlayViaSapi(expectedRun, text);
-                    });
-                });
-            }
-            else
+            string voice = string.IsNullOrWhiteSpace(_session.VoiceId) ? "zh-CN-YunxiNeural" : _session.VoiceId;
+            double rate = _session.Rate;
+            string cacheDir = ResolveTtsCacheDir();
+
+            // 统一离线合成音频文件（Edge→MP3，SAPI/Win11自然语音→WAV，与主进程完全一致，不吞最后一个词尾音）+ 双句并行预取
+            string cachedHit = FindCachedAudio(text, voice, rate, cacheDir, useEdge);
+            if (!string.IsNullOrEmpty(cachedHit))
             {
                 _loading = false;
-                PlayViaSapi(expectedRun, text);
+                if (PlayAudioFileViaMci(cachedHit))
+                {
+                    SchedulePrefetch(idx, voice, rate, cacheDir, useEdge);
+                    return;
+                }
             }
+
+            _loading = true;
+            UpdateVisualState();
+            Task.Run(delegate
+            {
+                string audioPath = useEdge
+                    ? SynthesizeEdgeMp3(text, voice, rate, cacheDir)
+                    : SynthesizeSapiWav(text, voice, rate, cacheDir);
+                if (string.IsNullOrEmpty(audioPath) && useEdge)
+                {
+                    // Edge 不可用或断网时自动降级到本机 SAPI 离线 WAV 合成
+                    audioPath = SynthesizeSapiWav(text, voice, rate, cacheDir);
+                }
+                InvokeOnUi(delegate
+                {
+                    if (expectedRun != _runId || !_playing || _paused) return;
+                    _loading = false;
+                    if (!string.IsNullOrEmpty(audioPath) && File.Exists(audioPath))
+                    {
+                        if (PlayAudioFileViaMci(audioPath))
+                        {
+                            SchedulePrefetch(idx, voice, rate, cacheDir, useEdge);
+                            return;
+                        }
+                    }
+                    AdvanceNextParagraph(expectedRun);
+                });
+            });
         }
 
-        private void PrefetchNextEdge(int nextIdx, string voice, double rate, string cacheDir)
+        private void SchedulePrefetch(int curIdx, string voice, double rate, string cacheDir, bool useEdge)
+        {
+            Task.Run(delegate
+            {
+                PrefetchOne(curIdx + 1, voice, rate, cacheDir, useEdge);
+                PrefetchOne(curIdx + 2, voice, rate, cacheDir, useEdge);
+            });
+        }
+
+        private void PrefetchOne(int nextIdx, string voice, double rate, string cacheDir, bool useEdge)
         {
             try
             {
@@ -413,16 +494,77 @@ namespace PackLeader
                 while (nextIdx < _session.Paragraphs.Count && !IsSpeakable(_session.Paragraphs[nextIdx])) nextIdx++;
                 if (nextIdx >= _session.Paragraphs.Count) return;
                 string nextText = SanitizeText(_session.Paragraphs[nextIdx]);
-                string key = nextText + "|" + voice + "|" + rate.ToString("0.##", CultureInfo.InvariantCulture);
-                if (key == _prefetchedKey && File.Exists(_prefetchedPath)) return;
-                string path = SynthesizeEdgeMp3(nextText, voice, rate, cacheDir);
-                if (!string.IsNullOrEmpty(path))
+                if (!string.IsNullOrEmpty(FindCachedAudio(nextText, voice, rate, cacheDir, useEdge))) return;
+                if (useEdge) SynthesizeEdgeMp3(nextText, voice, rate, cacheDir);
+                else SynthesizeSapiWav(nextText, voice, rate, cacheDir);
+            }
+            catch { }
+        }
+
+        private static string FindCachedAudio(string text, string voice, double rate, string cacheDir, bool useEdge)
+        {
+            try
+            {
+                if (useEdge)
                 {
-                    _prefetchedKey = key;
-                    _prefetchedPath = path;
+                    int pct = (int)Math.Round((rate - 1.0) * 100.0);
+                    string rateStr = (pct >= 0 ? "+" : "") + pct.ToString(CultureInfo.InvariantCulture) + "%";
+                    string hash = Sha256Hex(voice + "|" + rateStr + "|" + text).Substring(0, 24);
+                    string p = Path.Combine(cacheDir, "standalone-" + hash + ".mp3");
+                    if (File.Exists(p) && new FileInfo(p).Length > 128) return p;
+                }
+                else
+                {
+                    int sapiRate = Math.Max(-5, Math.Min(8, (int)Math.Round((rate - 1.0) * 7.0)));
+                    string hash = Sha256Hex("sapi|" + voice + "|" + sapiRate.ToString(CultureInfo.InvariantCulture) + "|" + text).Substring(0, 24);
+                    string p = Path.Combine(cacheDir, "standalone-sapi-" + hash + ".wav");
+                    if (File.Exists(p) && new FileInfo(p).Length > 128) return p;
                 }
             }
             catch { }
+            return null;
+        }
+
+        private string SynthesizeSapiWav(string text, string voiceId, double rate, string cacheDir)
+        {
+            try
+            {
+                int sapiRate = Math.Max(-5, Math.Min(8, (int)Math.Round((rate - 1.0) * 7.0)));
+                string hash = Sha256Hex("sapi|" + voiceId + "|" + sapiRate.ToString(CultureInfo.InvariantCulture) + "|" + text).Substring(0, 24);
+                string outFile = Path.Combine(cacheDir, "standalone-sapi-" + hash + ".wav");
+                if (File.Exists(outFile) && new FileInfo(outFile).Length > 128) return outFile;
+
+                string tmpFile = outFile + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp.wav";
+                lock (_sapiSynthLock)
+                {
+                    if (_sapi == null) _sapi = new SpeechSynthesizer();
+                    if (!string.Equals(_appliedSapiVoice, voiceId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        SelectSapiVoice(_sapi, voiceId);
+                        _appliedSapiVoice = voiceId ?? "";
+                    }
+                    _sapi.Rate = sapiRate;
+                    _sapi.SetOutputToWaveFile(tmpFile);
+                    _sapi.Speak(text);
+                    _sapi.SetOutputToNull();
+                }
+                if (File.Exists(tmpFile) && new FileInfo(tmpFile).Length > 128)
+                {
+                    try
+                    {
+                        if (File.Exists(outFile)) File.Delete(outFile);
+                        File.Move(tmpFile, outFile);
+                        return outFile;
+                    }
+                    catch
+                    {
+                        return tmpFile;
+                    }
+                }
+                try { if (File.Exists(tmpFile)) File.Delete(tmpFile); } catch { }
+            }
+            catch { }
+            return null;
         }
 
         private string ResolveTtsCacheDir()
@@ -482,13 +624,18 @@ namespace PackLeader
             return null;
         }
 
-        private bool PlayMp3ViaMci(string mp3Path)
+        private bool PlayAudioFileViaMci(string audioPath)
         {
             try
             {
                 MciExec("close " + _mciAlias);
-                int err = MciExec("open \"" + mp3Path + "\" type mpegvideo alias " + _mciAlias);
-                if (err != 0) return false;
+                string devType = audioPath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) ? "waveaudio" : "mpegvideo";
+                int err = MciExec("open \"" + audioPath + "\" type " + devType + " alias " + _mciAlias);
+                if (err != 0)
+                {
+                    err = MciExec("open \"" + audioPath + "\" alias " + _mciAlias);
+                    if (err != 0) return false;
+                }
                 MciExec("set " + _mciAlias + " time format milliseconds");
                 _mciLengthMs = ParseLong(MciQuery("status " + _mciAlias + " length"));
                 int playErr = MciExec("play " + _mciAlias);
@@ -505,51 +652,6 @@ namespace PackLeader
                 _mciActive = false;
                 return false;
             }
-        }
-
-        private void PlayViaSapi(int expectedRun, string text)
-        {
-            try
-            {
-                EnsureSapi();
-                if (_sapi == null) return;
-                _sapi.SpeakAsyncCancelAll();
-                SelectSapiVoice(_sapi, _session.VoiceId);
-                int sapiRate = (int)Math.Round((_session.Rate - 1.0) * 7.0);
-                _sapi.Rate = Math.Max(-5, Math.Min(8, sapiRate));
-                _sapiActive = true;
-                _sapiRunId = expectedRun;
-                _sapi.SpeakAsync(text);
-            }
-            catch { }
-        }
-
-        private void EnsureSapi()
-        {
-            if (_sapi != null) return;
-            _sapi = new SpeechSynthesizer();
-            _sapi.SetOutputToDefaultAudioDevice();
-            _sapi.SpeakProgress += delegate(object s, SpeakProgressEventArgs ev)
-            {
-                if (!_sapiActive) return;
-                int totalLen = Math.Max(1, _currentParaText.Length);
-                double p = Math.Max(0.0, Math.Min(1.0, (double)(ev.CharacterPosition + ev.CharacterCount) / totalLen));
-                _paraProgress = p;
-            };
-            _sapi.SpeakCompleted += delegate(object s, SpeakCompletedEventArgs ev)
-            {
-                if (ev.Cancelled) return;
-                int tagRun = _sapiRunId;
-                InvokeOnUi(delegate
-                {
-                    _sapiActive = false;
-                    if (tagRun == _runId && _playing && !_paused)
-                    {
-                        _paraProgress = 1.0;
-                        AdvanceNextParagraph(tagRun);
-                    }
-                });
-            };
         }
 
         private static void SelectSapiVoice(SpeechSynthesizer synth, string wantId)
@@ -591,15 +693,14 @@ namespace PackLeader
             {
                 _paused = true;
                 if (_mciActive) MciExec("pause " + _mciAlias);
-                if (_sapiActive && _sapi != null) { try { _sapi.Pause(); } catch { } }
                 SaveProgressNow();
             }
             else
             {
                 _paused = false;
                 if (_mciActive) MciExec("resume " + _mciAlias);
-                else if (_sapiActive && _sapi != null) { try { _sapi.Resume(); } catch { } }
                 else StartFrom(_paraIdx);
+                SaveProgressNow();
             }
             UpdateVisualState();
         }
@@ -614,11 +715,6 @@ namespace PackLeader
             {
                 _mciActive = false;
                 MciExec("close " + _mciAlias);
-            }
-            if (_sapi != null)
-            {
-                _sapiActive = false;
-                try { _sapi.SpeakAsyncCancelAll(); } catch { }
             }
         }
 
@@ -719,6 +815,11 @@ namespace PackLeader
             return list;
         }
 
+        private void SaveProgressAsync()
+        {
+            Task.Run(delegate { SaveProgressNow(); });
+        }
+
         private void SaveProgressNow()
         {
             if (_session == null) return;
@@ -738,6 +839,8 @@ namespace PackLeader
                 sb.Append("\"totalParas\":").Append(_session.Paragraphs.Count.ToString(CultureInfo.InvariantCulture)).Append(',');
                 sb.Append("\"rate\":").Append(_session.Rate.ToString("0.##", CultureInfo.InvariantCulture)).Append(',');
                 sb.Append("\"voiceId\":").Append(QuoteJson(_session.VoiceId)).Append(',');
+                sb.Append("\"playing\":").Append((_playing && !_paused) ? "true" : "false").Append(',');
+                sb.Append("\"paused\":").Append((_playing && _paused) ? "true" : "false").Append(',');
                 sb.Append("\"updatedAt\":").Append(nowMs.ToString(CultureInfo.InvariantCulture));
                 sb.Append('}');
                 File.WriteAllText(_progressFile, sb.ToString(), Encoding.UTF8);
@@ -759,7 +862,9 @@ namespace PackLeader
             else if (action == "rate" && rate.HasValue)
             {
                 _session.Rate = Math.Max(0.5, Math.Min(3.0, rate.Value));
+                SaveProgressNow();
                 if (_playing && !_paused) StartFrom(_paraIdx);
+                else UpdateVisualState();
             }
             else if (action == "lyric")
             {
@@ -799,9 +904,33 @@ namespace PackLeader
             try
             {
                 SaveProgressNow();
+                // 优先唤醒已运行的 PackLeaderDesk 实例（包括隐藏在托盘里的实例），避免启动重复主进程
+                Process[] desks = Process.GetProcessesByName("PackLeaderDesk");
+                if (desks != null && desks.Length > 0)
+                {
+                    PostMessage(HWND_BROADCAST, RegisterWindowMessage("PackLeaderActivate"), IntPtr.Zero, IntPtr.Zero);
+                    foreach (Process p in desks)
+                    {
+                        try
+                        {
+                            if (p.MainWindowHandle != IntPtr.Zero)
+                            {
+                                ShowWindow(p.MainWindowHandle, 9);
+                                SetForegroundWindow(p.MainWindowHandle);
+                                break;
+                            }
+                        }
+                        catch { }
+                    }
+                    return;
+                }
                 if (!string.IsNullOrWhiteSpace(_session.AppExe) && File.Exists(_session.AppExe))
                 {
-                    Process.Start(new ProcessStartInfo(_session.AppExe) { UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo(_session.AppExe)
+                    {
+                        WorkingDirectory = Path.GetDirectoryName(_session.AppExe) ?? "",
+                        UseShellExecute = true,
+                    });
                 }
             }
             catch { }
@@ -1224,6 +1353,8 @@ namespace PackLeader
         private Point _winStart;
         private int _eqTick = 0;
         private System.Windows.Forms.Timer _animTimer;
+        private ContextMenuStrip _rateMenu;
+        private Font _rateMenuFont;
         private readonly Rectangle[] _btns = new Rectangle[8];
         private static readonly string[] BtnActs = new string[] { "prev", "toggle", "next", "rate", "lyric", "tray", "restore", "close" };
         private static readonly double[] Rates = new double[] { 0.8, 1.0, 1.2, 1.4, 1.6, 1.8 };
@@ -1238,11 +1369,13 @@ namespace PackLeader
             TopMost = true;
             ShowInTaskbar = false;
             DoubleBuffered = true;
-            ClientSize = new Size(424, 52);
+            ClientSize = new Size(456, 52);
             BackColor = Color.FromArgb(0x13, 0x15, 0x1A);
             Cursor = UiCursors.Grab;
+            ApplyRoundedRegion();
             LoadPos();
             LayoutButtons();
+            BuildRateMenu();
 
             _animTimer = new System.Windows.Forms.Timer();
             _animTimer.Interval = 140;
@@ -1272,19 +1405,112 @@ namespace PackLeader
             if (Visible) Invalidate();
         }
 
+        private void ApplyRoundedRegion()
+        {
+            using (GraphicsPath gp = RoundRect(new Rectangle(0, 0, Width, Height), 12))
+            {
+                Region = new Region(gp);
+            }
+        }
+
+        private static GraphicsPath RoundRect(Rectangle r, int radius)
+        {
+            int d = radius * 2;
+            GraphicsPath gp = new GraphicsPath();
+            gp.AddArc(r.X, r.Y, d, d, 180, 90);
+            gp.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            gp.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            gp.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            gp.CloseFigure();
+            return gp;
+        }
+
+        private void BuildRateMenu()
+        {
+            _rateMenuFont = new Font("Consolas", 9.2f, FontStyle.Regular);
+            _rateMenu = new ContextMenuStrip();
+            _rateMenu.Font = _rateMenuFont;
+            _rateMenu.ShowImageMargin = false;
+            _rateMenu.BackColor = Color.FromArgb(0x16, 0x1A, 0x22);
+            _rateMenu.ForeColor = Color.FromArgb(0xE8, 0xEE, 0xF8);
+            _rateMenu.Renderer = new RateMenuRenderer();
+            foreach (double r in Rates)
+            {
+                double val = r;
+                ToolStripMenuItem item = new ToolStripMenuItem(val.ToString("0.0", CultureInfo.InvariantCulture) + "x");
+                item.Tag = val;
+                item.ForeColor = Color.FromArgb(0xE8, 0xEE, 0xF8);
+                item.Click += delegate
+                {
+                    _rate = val;
+                    Invalidate();
+                    _onAction("rate", val);
+                };
+                _rateMenu.Items.Add(item);
+            }
+            _rateMenu.Opening += delegate
+            {
+                foreach (ToolStripItem ti in _rateMenu.Items)
+                {
+                    ToolStripMenuItem mi = ti as ToolStripMenuItem;
+                    if (mi == null || !(mi.Tag is double)) continue;
+                    double v = (double)mi.Tag;
+                    bool cur = Math.Abs(v - _rate) < 0.05;
+                    mi.Text = (cur ? "✓ " : "   ") + v.ToString("0.0", CultureInfo.InvariantCulture) + "x";
+                    mi.ForeColor = cur ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0xE8, 0xEE, 0xF8);
+                }
+            };
+        }
+
+        private void ShowRateDropdown()
+        {
+            if (_rateMenu == null) BuildRateMenu();
+            Rectangle btn = _btns[3];
+            Point screenBelow = PointToScreen(new Point(btn.Left, btn.Bottom + 4));
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            int estH = Rates.Length * 26 + 12;
+            if (screenBelow.Y + estH > wa.Bottom)
+            {
+                Point screenAbove = PointToScreen(new Point(btn.Left, btn.Top - estH - 4));
+                _rateMenu.Show(screenAbove);
+            }
+            else
+            {
+                _rateMenu.Show(screenBelow);
+            }
+        }
+
+        private sealed class RateMenuRenderer : ToolStripProfessionalRenderer
+        {
+            public RateMenuRenderer() : base(new RateColorTable()) { }
+            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+            {
+                e.TextColor = e.Item.ForeColor;
+                base.OnRenderItemText(e);
+            }
+        }
+
+        private sealed class RateColorTable : ProfessionalColorTable
+        {
+            public override Color ToolStripDropDownBackground { get { return Color.FromArgb(0x16, 0x1A, 0x22); } }
+            public override Color MenuBorder { get { return Color.FromArgb(0x2D, 0x35, 0x45); } }
+            public override Color MenuItemSelected { get { return Color.FromArgb(0x24, 0x2C, 0x3D); } }
+            public override Color MenuItemBorder { get { return Color.FromArgb(0x3B, 0x4A, 0x66); } }
+        }
+
         private void LayoutButtons()
         {
             int y = 10;
-            int h = 28;
-            int x = 148;
-            _btns[0] = new Rectangle(x, y, 24, h); x += 26;
-            _btns[1] = new Rectangle(x, y, 30, h); x += 32;
-            _btns[2] = new Rectangle(x, y, 24, h); x += 28;
-            _btns[3] = new Rectangle(x, y, 50, h); x += 54;
-            _btns[4] = new Rectangle(x, y, 28, h); x += 30;
-            _btns[5] = new Rectangle(x, y, 26, h); x += 28;
-            _btns[6] = new Rectangle(x, y, 26, h); x += 28;
-            _btns[7] = new Rectangle(x, y, 24, h);
+            int h = 30;
+            int x = 166;
+            _btns[0] = new Rectangle(x, y, 26, h); x += 28;
+            _btns[1] = new Rectangle(x, y, 34, h); x += 38;
+            _btns[2] = new Rectangle(x, y, 26, h); x += 30;
+            _btns[3] = new Rectangle(x, y, 56, h); x += 62;
+            _btns[4] = new Rectangle(x, y, 30, h); x += 34;
+            _btns[5] = new Rectangle(x, y, 28, h); x += 30;
+            _btns[6] = new Rectangle(x, y, 28, h); x += 30;
+            _btns[7] = new Rectangle(x, y, 28, h);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1293,15 +1519,17 @@ namespace PackLeader
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(BackColor);
 
-            using (Pen border = new Pen(Color.FromArgb(0x2D, 0x35, 0x46), 1f))
+            using (GraphicsPath borderPath = RoundRect(new Rectangle(0, 0, Width - 1, Height - 1), 12))
+            using (Pen border = new Pen(Color.FromArgb(0x2D, 0x35, 0x46), 1.2f))
             {
-                g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+                g.DrawPath(border, borderPath);
             }
 
-            // 律动条
+            // 律动条圆角徽章
+            using (GraphicsPath bp = RoundRect(new Rectangle(12, 12, 26, 26), 7))
             using (SolidBrush badgeBg = new SolidBrush(Color.FromArgb(0x1C, 0x22, 0x30)))
             {
-                g.FillRectangle(badgeBg, 10, 12, 24, 24);
+                g.FillPath(badgeBg, bp);
             }
             Color eqColor = _playing ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0x8A, 0x94, 0xA6);
             using (SolidBrush eqBr = new SolidBrush(eqColor))
@@ -1311,43 +1539,124 @@ namespace PackLeader
                     : new int[] { 6, 10, 7 };
                 for (int i = 0; i < 3; i++)
                 {
-                    g.FillRectangle(eqBr, 14 + i * 6, 32 - hs[i], 3, hs[i]);
+                    g.FillRectangle(eqBr, 17 + i * 6, 33 - hs[i], 3, hs[i]);
                 }
             }
 
             // 状态文字
             using (Font f = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Regular))
-            using (SolidBrush txtBr = new SolidBrush(Color.FromArgb(0xD8, 0xE1, 0xF0)))
+            using (SolidBrush txtBr = new SolidBrush(Color.FromArgb(0xE2, 0xE8, 0xF0)))
+            using (StringFormat lsf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
             {
-                g.DrawString(_status, f, txtBr, new RectangleF(40, 16, 106, 20));
+                g.DrawString(_status, f, txtBr, new RectangleF(46, 10, 118, 30), lsf);
             }
 
-            // 8 个按钮
-            string[] labels = new string[]
+            // 8 个矢量按钮（与主程序 MiniPlayerForm 保持一致的高清圆角风格）
+            for (int i = 0; i < _btns.Length; i++)
             {
-                "‹", _playing ? "❚❚" : "▶", "›",
-                _rate.ToString("0.0", CultureInfo.InvariantCulture) + "x",
-                "词", "↓", "⤢", "×"
-            };
-            using (Font bf = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular))
-            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-            {
-                for (int i = 0; i < _btns.Length; i++)
+                Rectangle r = _btns[i];
+                bool hov = (_hoverBtn == i);
+                bool isPlayBtn = (i == 1);
+                bool isRateBtn = (i == 3);
+                bool isLyricOn = (i == 4 && _showLyric);
+                if (hov || isPlayBtn || isRateBtn || isLyricOn)
                 {
-                    Rectangle r = _btns[i];
-                    bool hov = (_hoverBtn == i);
-                    bool active = (i == 4 && _showLyric) || i == 1;
-                    if (hov || active)
+                    Color bg = i == 7 && hov
+                        ? Color.FromArgb(0x5A, 0x22, 0x28)
+                        : (isLyricOn ? Color.FromArgb(0x3B, 0x2E, 0x16) : (hov ? Color.FromArgb(0x28, 0x31, 0x42) : Color.FromArgb(0x1D, 0x23, 0x30)));
+                    using (GraphicsPath rp = RoundRect(r, 7))
+                    using (SolidBrush br = new SolidBrush(bg))
                     {
-                        Color bg = i == 7 && hov
-                            ? Color.FromArgb(0x5A, 0x22, 0x28)
-                            : (i == 4 && _showLyric ? Color.FromArgb(0x3B, 0x2E, 0x16) : Color.FromArgb(0x23, 0x2A, 0x38));
-                        using (SolidBrush br = new SolidBrush(bg)) g.FillRectangle(br, r);
+                        g.FillPath(br, rp);
+                        if (isPlayBtn || isRateBtn || isLyricOn)
+                        {
+                            Color bd = isLyricOn ? Color.FromArgb(0xD9, 0x77, 0x06) : Color.FromArgb(0x37, 0x41, 0x56);
+                            using (Pen p = new Pen(bd, 1f)) g.DrawPath(p, rp);
+                        }
                     }
-                    Color fg = (i == 4 && _showLyric)
-                        ? Color.FromArgb(0xFB, 0xBF, 0x24)
-                        : (i == 1 ? Color.FromArgb(0xF8, 0xFA, 0xFC) : Color.FromArgb(0xB8, 0xC4, 0xD8));
-                    using (SolidBrush fb = new SolidBrush(fg)) g.DrawString(labels[i], bf, fb, r, sf);
+                }
+                int cx = r.X + r.Width / 2;
+                int cy = r.Y + r.Height / 2;
+                Color fg = isLyricOn ? Color.FromArgb(0xFB, 0xBF, 0x24) : (isPlayBtn ? Color.FromArgb(0xF8, 0xFA, 0xFC) : Color.FromArgb(0xB8, 0xC4, 0xD8));
+                if (i == 0)
+                {
+                    using (Pen p = new Pen(fg, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        g.DrawLine(p, cx + 2, cy - 4, cx - 2, cy);
+                        g.DrawLine(p, cx - 2, cy, cx + 2, cy + 4);
+                    }
+                }
+                else if (i == 1)
+                {
+                    using (SolidBrush fb = new SolidBrush(fg))
+                    {
+                        if (_playing)
+                        {
+                            g.FillRectangle(fb, cx - 4, cy - 5, 3, 10);
+                            g.FillRectangle(fb, cx + 1, cy - 5, 3, 10);
+                        }
+                        else
+                        {
+                            Point[] tri = new Point[] { new Point(cx - 3, cy - 5), new Point(cx - 3, cy + 5), new Point(cx + 5, cy) };
+                            g.FillPolygon(fb, tri);
+                        }
+                    }
+                }
+                else if (i == 2)
+                {
+                    using (Pen p = new Pen(fg, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        g.DrawLine(p, cx - 2, cy - 4, cx + 2, cy);
+                        g.DrawLine(p, cx + 2, cy, cx - 2, cy + 4);
+                    }
+                }
+                else if (i == 3)
+                {
+                    using (Font rf = new Font("Consolas", 8.8f, FontStyle.Regular))
+                    using (SolidBrush rb = new SolidBrush(Color.FromArgb(0xE2, 0xE8, 0xF0)))
+                    using (StringFormat rsf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                    {
+                        g.DrawString(_rate.ToString("0.0", CultureInfo.InvariantCulture) + "x ▾", rf, rb, r, rsf);
+                    }
+                }
+                else if (i == 4)
+                {
+                    using (Pen p = new Pen(fg, 1.3f))
+                    using (GraphicsPath lp = RoundRect(new Rectangle(cx - 7, cy - 5, 14, 10), 2))
+                    {
+                        g.DrawPath(p, lp);
+                        g.DrawLine(p, cx - 4, cy - 2, cx + 4, cy - 2);
+                        g.DrawLine(p, cx - 4, cy + 2, cx + 2, cy + 2);
+                    }
+                }
+                else if (i == 5)
+                {
+                    using (Pen p = new Pen(fg, 1.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        g.DrawLine(p, cx, cy - 5, cx, cy + 2);
+                        g.DrawLine(p, cx - 3, cy - 1, cx, cy + 2);
+                        g.DrawLine(p, cx + 3, cy - 1, cx, cy + 2);
+                        g.DrawLine(p, cx - 5, cy + 5, cx + 5, cy + 5);
+                    }
+                }
+                else if (i == 6)
+                {
+                    using (Pen p = new Pen(fg, 1.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        g.DrawLine(p, cx - 4, cy + 4, cx + 4, cy - 4);
+                        g.DrawLine(p, cx + 1, cy - 4, cx + 4, cy - 4);
+                        g.DrawLine(p, cx + 4, cy - 1, cx + 4, cy - 4);
+                        g.DrawLine(p, cx - 4, cy + 1, cx - 4, cy + 4);
+                        g.DrawLine(p, cx - 1, cy + 4, cx - 4, cy + 4);
+                    }
+                }
+                else if (i == 7)
+                {
+                    using (Pen p = new Pen(fg, 1.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        g.DrawLine(p, cx - 4, cy - 4, cx + 4, cy + 4);
+                        g.DrawLine(p, cx + 4, cy - 4, cx - 4, cy + 4);
+                    }
                 }
             }
 
@@ -1400,10 +1709,7 @@ namespace PackLeader
                 string act = BtnActs[hit];
                 if (act == "rate")
                 {
-                    int idx = 0;
-                    for (int i = 0; i < Rates.Length; i++) if (Math.Abs(Rates[i] - _rate) < 0.05) { idx = i; break; }
-                    double next = Rates[(idx + 1) % Rates.Length];
-                    _onAction("rate", next);
+                    ShowRateDropdown();
                 }
                 else
                 {
@@ -1476,6 +1782,8 @@ namespace PackLeader
             if (disposing)
             {
                 try { if (_animTimer != null) { _animTimer.Stop(); _animTimer.Dispose(); } } catch { }
+                try { if (_rateMenu != null) _rateMenu.Dispose(); } catch { }
+                try { if (_rateMenuFont != null) _rateMenuFont.Dispose(); } catch { }
             }
             base.Dispose(disposing);
         }

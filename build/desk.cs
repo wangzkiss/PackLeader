@@ -27,31 +27,48 @@ namespace PackLeader
 {
     internal static class Program
     {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint RegisterWindowMessage(string name);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        private static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
+
         [STAThread]
         private static void Main(string[] args)
         {
-            Perf.Begin();
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-            Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs ev)
+            bool createdNew = false;
+            using (System.Threading.Mutex singleMutex = new System.Threading.Mutex(true, @"Local\PackLeaderDeskSingleInstance", out createdNew))
             {
-                Perf.Crash("desk-thread-exception", ev.Exception);
-            };
-            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs ev)
-            {
-                Perf.Crash("desk-unhandled-exception", ev.ExceptionObject as Exception, ev.IsTerminating);
-            };
+                if (!createdNew)
+                {
+                    try { PostMessage(HWND_BROADCAST, RegisterWindowMessage("PackLeaderActivate"), IntPtr.Zero, IntPtr.Zero); } catch { }
+                    return;
+                }
+                Perf.Begin();
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs ev)
+                {
+                    Perf.Crash("desk-thread-exception", ev.Exception);
+                };
+                AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs ev)
+                {
+                    Perf.Crash("desk-unhandled-exception", ev.ExceptionObject as Exception, ev.IsTerminating);
+                };
 
-            Options opt = Options.Parse(args);
-            if (opt.Root == null)
-            {
-                MessageBox.Show("找不到 PackLeader 源码目录（src\\host.ts）。请从安装目录或仓库根目录启动。", "PackLeader",
-                    MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return;
+                Options opt = Options.Parse(args);
+                if (opt.Root == null)
+                {
+                    MessageBox.Show("找不到 PackLeader 源码目录（src\\host.ts）。请从安装目录或仓库根目录启动。", "PackLeader",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                Application.Run(new DeskForm(opt));
             }
-
-            Application.Run(new DeskForm(opt));
         }
     }
 
@@ -150,6 +167,9 @@ namespace PackLeader
         private FileSystemWatcher _openWatcher;
         private System.Windows.Forms.Timer _revealFallback;
         private System.Windows.Forms.Timer _saveBoundsTimer;
+        private System.Windows.Forms.Timer _playerPollTimer;
+        private long _lastPlayerProgressTicks = 0;
+        private bool _lastPlayerRunning = false;
         private WebPluginManager _webPlugins;
         private Rectangle _normalBounds;
         private bool _savedMaximized;
@@ -1238,6 +1258,7 @@ namespace PackLeader
                 if (t == "player-progress-save") { HandlePlayerProgressSave(line); return; }
                 if (t == "player-progress-query") { HandlePlayerProgressQuery(); return; }
                 if (t == "player-handoff") { HandlePlayerHandoff(line); return; }
+                if (t == "player-cmd") { HandlePlayerCmd(line); return; }
                 if (t == "player-stop") { HandlePlayerStop(); return; }
                 if (t == "detached-viewer") { HandleDetachedViewerMessage(line); return; }
                 if (t == "web-plugin") { HandleWebPluginMessage(line); return; }
@@ -2080,14 +2101,20 @@ namespace PackLeader
 
         private void HandlePlayerProgressQuery()
         {
+            EnsurePlayerPollTimer();
             try
             {
                 if (_web == null || _web.CoreWebView2 == null) return;
+                bool running = Process.GetProcessesByName("PackLeaderPlayer").Length > 0;
+                _lastPlayerRunning = running;
                 string file = Path.Combine(PlayerRuntimeDir(), "last-playback.json");
-                if (!File.Exists(file)) return;
-                string raw = File.ReadAllText(file, Encoding.UTF8).Trim();
-                if (!raw.StartsWith("{")) return;
-                _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"player-progress\",\"record\":" + raw + "}");
+                string raw = File.Exists(file) ? File.ReadAllText(file, Encoding.UTF8).Trim() : "";
+                if (raw.StartsWith("{"))
+                {
+                    _lastPlayerProgressTicks = File.GetLastWriteTimeUtc(file).Ticks;
+                    _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"player-progress\",\"record\":" + raw + "}");
+                    _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"player-state\",\"running\":" + (running ? "true" : "false") + ",\"record\":" + raw + "}");
+                }
             }
             catch (Exception ex) { Log("player-progress-query: " + ex.Message); }
         }
@@ -2103,10 +2130,57 @@ namespace PackLeader
             catch (Exception ex) { Log("player-stop: " + ex.Message); }
         }
 
+        private void HandlePlayerCmd(string json)
+        {
+            try
+            {
+                string cmd = JsonField(json, "cmd");
+                if (string.IsNullOrEmpty(cmd)) return;
+                string dir = PlayerRuntimeDir();
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "cmd.sig"), cmd, Encoding.UTF8);
+            }
+            catch (Exception ex) { Log("player-cmd: " + ex.Message); }
+        }
+
+        private void EnsurePlayerPollTimer()
+        {
+            if (_playerPollTimer != null) return;
+            _playerPollTimer = new System.Windows.Forms.Timer();
+            _playerPollTimer.Interval = 350;
+            _playerPollTimer.Tick += delegate
+            {
+                if (_closing || _web == null || _web.CoreWebView2 == null) return;
+                try
+                {
+                    bool running = Process.GetProcessesByName("PackLeaderPlayer").Length > 0;
+                    string file = Path.Combine(PlayerRuntimeDir(), "last-playback.json");
+                    long ticks = File.Exists(file) ? File.GetLastWriteTimeUtc(file).Ticks : 0;
+                    if (running != _lastPlayerRunning || (ticks > 0 && ticks != _lastPlayerProgressTicks))
+                    {
+                        _lastPlayerRunning = running;
+                        _lastPlayerProgressTicks = ticks;
+                        string raw = (ticks > 0 && File.Exists(file)) ? File.ReadAllText(file, Encoding.UTF8).Trim() : "";
+                        string recJson = raw.StartsWith("{") ? raw : "null";
+                        _web.CoreWebView2.PostWebMessageAsJson(
+                            "{\"t\":\"player-state\",\"running\":" + (running ? "true" : "false") + ",\"record\":" + recJson + "}"
+                        );
+                    }
+                }
+                catch { }
+            };
+            _playerPollTimer.Start();
+        }
+
         private void HandlePlayerHandoff(string json)
         {
             try
             {
+                // 立刻隐藏主程序内置迷你播放器，避免与独立托盘播放器重叠显示
+                if (_miniPlayer != null && !_miniPlayer.IsDisposed)
+                {
+                    _miniPlayer.EndSessionHide();
+                }
                 string dir = PlayerRuntimeDir();
                 Directory.CreateDirectory(dir);
                 string stopSig = Path.Combine(dir, "stop.sig");
@@ -2117,6 +2191,16 @@ namespace PackLeader
                     ".packleader"
                 );
                 string appExe = Application.ExecutablePath;
+                try
+                {
+                    string exeDir = Path.GetDirectoryName(appExe) ?? "";
+                    string parentDir = Directory.GetParent(exeDir) != null ? Directory.GetParent(exeDir).FullName : "";
+                    string launcher1 = Path.Combine(parentDir, "PackLeader.exe");
+                    string launcher2 = Path.Combine(exeDir, "PackLeader.exe");
+                    if (File.Exists(launcher1)) appExe = launcher1;
+                    else if (File.Exists(launcher2)) appExe = launcher2;
+                }
+                catch { }
                 // 注入 dataDir 与 appExe 到 session.json，便于独立播放器自动续读下一章与唤醒主程序
                 string trimmed = json.Trim();
                 if (trimmed.EndsWith("}"))
@@ -2144,7 +2228,22 @@ namespace PackLeader
                     }
                     if (needCopy)
                     {
-                        try { File.Copy(srcExe, dstExe, true); } catch { /* 独立进程运行中则沿用已复制副本 */ }
+                        try
+                        {
+                            File.Copy(srcExe, dstExe, true);
+                        }
+                        catch
+                        {
+                            // 旧版独立进程正在运行：先发停止信号等其释放文件后再更新
+                            try
+                            {
+                                File.WriteAllText(stopSig, DateTime.UtcNow.Ticks.ToString(), Encoding.UTF8);
+                                System.Threading.Thread.Sleep(600);
+                                if (File.Exists(stopSig)) File.Delete(stopSig);
+                                File.Copy(srcExe, dstExe, true);
+                            }
+                            catch { }
+                        }
                     }
                 }
 
@@ -2160,6 +2259,7 @@ namespace PackLeader
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 Process.Start(psi);
+                EnsurePlayerPollTimer();
             }
             catch (Exception ex) { Log("player-handoff: " + ex.Message); }
         }
@@ -2305,6 +2405,7 @@ namespace PackLeader
             }
             _closing = true;
             try { if (_saveBoundsTimer != null) { _saveBoundsTimer.Stop(); _saveBoundsTimer.Dispose(); _saveBoundsTimer = null; } } catch { }
+            try { if (_playerPollTimer != null) { _playerPollTimer.Stop(); _playerPollTimer.Dispose(); _playerPollTimer = null; } } catch { }
             try { if (_viewerWin != null && !_viewerWin.IsDisposed) _viewerWin.Close(); } catch { }
             try { if (_miniPlayer != null && !_miniPlayer.IsDisposed) _miniPlayer.Close(); } catch { }
             try { if (_hostIn != null) _hostIn.Close(); } catch { }
@@ -2746,7 +2847,7 @@ namespace PackLeader
             _bodyMenu.BackColor = Color.FromArgb(0x18, 0x1C, 0x24);
             _bodyMenu.ForeColor = Color.FromArgb(0xE2, 0xE8, 0xF0);
             _bodyMenu.Padding = new Padding(4, 5, 4, 5);
-            _bodyMenu.Items.Add("独立托盘后台播放（主程序关闭仍持续播放）", null, delegate { if (_onAction != null) _onAction("detach-tray", null); else MinimizeToTray(); });
+            _bodyMenu.Items.Add("最小化到系统托盘（单击托盘图标恢复）", null, delegate { MinimizeToTray(); });
             _bodyMenu.Items.Add("显示 / 隐藏独立桌面歌词", null, delegate { ToggleLyric(); });
             _bodyMenu.Items.Add("桌面歌词外观与行数设置…", null, delegate
             {
@@ -3164,8 +3265,7 @@ namespace PackLeader
             }
             if (hit == 5)
             {
-                if (_onAction != null) _onAction("detach-tray", null);
-                else MinimizeToTray();
+                MinimizeToTray();
                 return;
             }
             if (hit >= 0)

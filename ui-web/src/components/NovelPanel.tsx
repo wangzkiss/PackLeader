@@ -9,6 +9,7 @@ import {
   queryLastPlaybackShell,
   saveLastPlaybackShell,
   sendCmd,
+  sendStandalonePlayerCmd,
   stopStandalonePlayer,
   syncMiniPlayer,
   type LastPlaybackRecord,
@@ -1102,6 +1103,7 @@ export function NovelPanel({
       const left = Math.max(0, Math.ceil((sleepEndAt - Date.now()) / 1000))
       setSleepLeftSec(left)
       if (left <= 0) {
+        stopStandalonePlayer()
         stopTts()
         setSleepMode('off')
         setSleepEndAt(null)
@@ -1432,16 +1434,60 @@ export function NovelPanel({
               }
             : null
       if (!targetSource || !targetSource.paragraphs.length) return
+      const chosenVoice = override?.voiceId
+        ? pickDefaultVoice(voices, override.voiceId, { edgeCliReady })
+        : activeVoice
+      const chosenRate = override?.rate ?? ttsRate
+      const safeStart = Math.max(0, Math.min(startIdx, targetSource.paragraphs.length - 1))
+
+      // 桌面壳模式下统一交由唯一独立进程 PackLeaderPlayer.exe 播放（点击朗读即独立进程，全局唯一、主程序关闭不中断）
+      if (hasWebView()) {
+        stopTts()
+        ttsSourceRef.current = targetSource
+        setTtsSource(targetSource)
+        setTtsParaIdx(safeStart)
+        setTtsOpen(true)
+        setTtsNotice('')
+        setTtsState('playing')
+        syncMiniPlayer({ visible: false })
+        const voiceStr = chosenVoice?.id || override?.voiceId || voiceId || 'zh-CN-YunxiNeural'
+        const engine: 'edge' | 'sapi' = voiceStr.startsWith('sapi:') ? 'sapi' : (edgeCliReady ? 'edge' : 'sapi')
+        const rec: LastPlaybackRecord = {
+          kind: targetSource.bookId ? 'book' : 'novel',
+          ...(targetSource.bookId ? { bookId: targetSource.bookId } : {}),
+          ...(targetSource.novelDir ? { novelDir: targetSource.novelDir } : {}),
+          bookTitle: targetSource.bookTitle,
+          chapterNum: targetSource.chapterNum,
+          chapterTitle: targetSource.chapterTitle,
+          paraIdx: safeStart,
+          totalParas: targetSource.paragraphs.length,
+          rate: chosenRate,
+          voiceId: voiceStr,
+          updatedAt: Date.now(),
+        }
+        setLastPlayback(rec)
+        try {
+          localStorage.setItem('pl.novel.lastPlayback', JSON.stringify(rec))
+        } catch {
+          /* ignore */
+        }
+        saveLastPlaybackShell(rec)
+        handoffStandalonePlayer({
+          ...rec,
+          voiceEngine: engine,
+          paragraphs: targetSource.paragraphs.map((p) => (p.kind === 'hr' ? '' : sanitizeTtsText(p.text))),
+          startInTray: false,
+          showLyric: miniShowLyric,
+        })
+        return
+      }
+
       stopStandalonePlayer()
       stopTts()
       ttsSourceRef.current = targetSource
       setTtsSource(targetSource)
       const targetKey = `${targetSource.bookId ?? '__project__'}::${targetSource.chapterNum}`
       const runId = ++ttsRunIdRef.current
-      const chosenVoice = override?.voiceId
-        ? pickDefaultVoice(voices, override.voiceId, { edgeCliReady })
-        : activeVoice
-      const chosenRate = override?.rate ?? ttsRate
       setTtsOpen(true)
       setTtsNotice('')
       setTtsState('playing')
@@ -1617,26 +1663,64 @@ export function NovelPanel({
     [],
   )
 
-  // 启动时向桌面壳查询独立播放器可能更新过的最新播放位置
+  // 启动时向桌面壳查询独立播放器的最新进度与运行状态，并实时同步播放高亮
   useEffect(() => {
     if (!hasWebView()) return
     queryLastPlaybackShell()
     return onShellMessage((m) => {
-      if (m.t !== 'player-progress') return
-      const rec = m.record as LastPlaybackRecord | null | undefined
-      if (!rec || typeof rec.chapterNum !== 'number' || typeof rec.paraIdx !== 'number' || !rec.bookTitle) return
-      setLastPlayback((prev) => {
-        if (prev && prev.updatedAt >= (rec.updatedAt || 0)) return prev
-        try {
-          localStorage.setItem('pl.novel.lastPlayback', JSON.stringify(rec))
-        } catch {
-          /* ignore */
+      if (m.t === 'player-progress') {
+        const rec = m.record as LastPlaybackRecord | null | undefined
+        if (!rec || typeof rec.chapterNum !== 'number' || typeof rec.paraIdx !== 'number' || !rec.bookTitle) return
+        setLastPlayback((prev) => {
+          if (prev && prev.updatedAt >= (rec.updatedAt || 0)) return prev
+          try {
+            localStorage.setItem('pl.novel.lastPlayback', JSON.stringify(rec))
+          } catch {
+            /* ignore */
+          }
+          if (rec.kind === 'book' && rec.bookId && rec.chapterNum > 0) {
+            saveBookProgress(rec.bookId, { lastChapter: rec.chapterNum, lastPara: rec.paraIdx })
+          }
+          return rec
+        })
+        return
+      }
+      if (m.t === 'player-state') {
+        const running = Boolean(m.running)
+        const rec = m.record as (LastPlaybackRecord & { playing?: boolean; paused?: boolean }) | null | undefined
+        if (!running) {
+          setTtsState('idle')
+          setTtsParaIdx(-1)
+          return
         }
-        if (rec.kind === 'book' && rec.bookId && rec.chapterNum > 0) {
-          saveBookProgress(rec.bookId, { lastChapter: rec.chapterNum, lastPara: rec.paraIdx })
+        if (rec && typeof rec.paraIdx === 'number' && rec.bookTitle) {
+          const nextState = rec.paused ? 'paused' : rec.playing === false ? 'idle' : 'playing'
+          setTtsState(nextState)
+          setTtsParaIdx(rec.paraIdx)
+          if (nextState !== 'idle') setTtsOpen(true)
+          setLastPlayback(rec)
+          try {
+            localStorage.setItem('pl.novel.lastPlayback', JSON.stringify(rec))
+          } catch {
+            /* ignore */
+          }
+          if (rec.kind === 'book' && rec.bookId && rec.chapterNum > 0) {
+            saveBookProgress(rec.bookId, { lastChapter: rec.chapterNum, lastPara: rec.paraIdx })
+          }
+          if (!ttsSourceRef.current || ttsSourceRef.current.chapterNum !== rec.chapterNum || ttsSourceRef.current.bookTitle !== rec.bookTitle) {
+            const synthSrc = {
+              bookId: rec.kind === 'book' ? (rec.bookId ?? null) : null,
+              novelDir: rec.novelDir,
+              bookTitle: rec.bookTitle,
+              chapterNum: rec.chapterNum,
+              chapterTitle: rec.chapterTitle || `第 ${rec.chapterNum} 章`,
+              paragraphs: ttsSourceRef.current?.paragraphs ?? [],
+            }
+            ttsSourceRef.current = synthSrc
+            setTtsSource(synthSrc)
+          }
         }
-        return rec
-      })
+      }
     })
   }, [saveBookProgress])
 
@@ -1783,6 +1867,11 @@ export function NovelPanel({
       void startReadingWithAutoBridge(resumeIdx)
       return
     }
+    if (hasWebView()) {
+      sendStandalonePlayerCmd('toggle')
+      setTtsState((prev) => (prev === 'playing' ? 'paused' : 'playing'))
+      return
+    }
     if (ttsState === 'playing') {
       if (ttsAudioRef.current) {
         ttsAudioRef.current.pause()
@@ -1842,6 +1931,10 @@ export function NovelPanel({
       /* ignore */
     }
     if (ttsState === 'playing' || ttsState === 'paused' || ttsState === 'loading') {
+      if (hasWebView()) {
+        sendStandalonePlayerCmd(`rate:${nextRate}`)
+        return
+      }
       const idx = Math.max(0, ttsParaIdx)
       startTtsFrom(idx, { rate: nextRate, keepSource: true })
     }
@@ -2013,43 +2106,11 @@ export function NovelPanel({
     toggleMiniLyric()
   }, [miniShowLyric, webLyricLocked, toggleMiniLyric])
 
-  // 桌面壳模式下，把后台迷你播放器交给原生置顶悬浮窗（支持拖到整个桌面任意位置、主窗口最小化或展开面板时仍持续存在）
+  // 桌面壳模式下统一由唯一独立进程 PackLeaderPlayer.exe 提供悬浮条与托盘，不再重复显示主程序内置 MiniPlayerForm
   useEffect(() => {
     if (!useNativeMini) return
-    if (!showMiniPlayer) {
-      syncMiniPlayer({ visible: false })
-      return
-    }
-    syncMiniPlayer({
-      visible: true,
-      status: miniStatusText,
-      lyric: currentLyricText,
-      lyricLines: currentLyricModel.lines,
-      lyricLineIdx: lyricFrame.lineIdx,
-      lyricLineProgress: lyricFrame.lineProgress,
-      lyricParaProgress: lyricFrame.paraProgress,
-      playing: ttsState === 'playing',
-      loading: ttsState === 'loading',
-      canPrev: Boolean(prevChapter),
-      canNext: Boolean(nextChapter),
-      progress: ttsProgressPct,
-      rate: ttsRate,
-    })
-  }, [
-    useNativeMini,
-    showMiniPlayer,
-    miniStatusText,
-    currentLyricText,
-    currentLyricModel.lines,
-    lyricFrame.lineIdx,
-    lyricFrame.lineProgress,
-    lyricFrame.paraProgress,
-    ttsState,
-    prevChapter,
-    nextChapter,
-    ttsProgressPct,
-    ttsRate,
-  ])
+    syncMiniPlayer({ visible: false })
+  }, [useNativeMini])
 
   useEffect(() => {
     if (!useNativeMini) return
@@ -2091,11 +2152,20 @@ export function NovelPanel({
         stopTts()
         setMiniPlayerActive(false)
         syncMiniPlayer({ visible: false })
-        setBookNotice(`已移交给独立托盘播放器继续朗读《${src.bookTitle}》（主程序关闭也不中断）`)
+        onClose()
       }
     },
-    [ttsParaIdx, activeVoice?.id, voiceId, edgeCliReady, ttsRate, miniShowLyric, persistLastPlayback, saveBookProgress, stopTts],
+    [ttsParaIdx, activeVoice?.id, voiceId, edgeCliReady, ttsRate, miniShowLyric, persistLastPlayback, saveBookProgress, stopTts, onClose],
   )
+
+  /** 进入后台播放：桌面壳下播放本身就在唯一独立进程 PackLeaderPlayer.exe 中运行，直接关闭看板即可（零卡顿零重载）；网页端沿用内置迷你条 */
+  const enterBackgroundPlay = useCallback(() => {
+    if (useNativeMini) {
+      onClose()
+      return
+    }
+    onMinimize?.()
+  }, [useNativeMini, onClose, onMinimize])
 
   const miniHandlersRef = useRef({
     toggle: () => {},
@@ -2441,15 +2511,15 @@ export function NovelPanel({
                 🎯 定位朗读
               </button>
             )}
-            {ttsState !== 'idle' && onMinimize && (
+            {ttsState !== 'idle' && (onMinimize || useNativeMini) && (
               <button
                 type="button"
                 className="usage-refresh-btn"
-                onClick={onMinimize}
+                onClick={enterBackgroundPlay}
                 title={
                   ttsSource
-                    ? `正在朗读《${ttsSource.bookTitle}》· 最小化为迷你播放器后台继续播放`
-                    : '最小化为迷你播放器，在后台继续朗读'
+                    ? `正在朗读《${ttsSource.bookTitle}》· 切换为独立进程后台播放（主程序关闭仍持续播放）`
+                    : '切换为独立进程后台播放（主程序关闭仍持续播放）'
                 }
               >
                 {ttsSource && !isViewingTtsTarget ? `🔊 《${ttsSource.bookTitle}》 · ▾ 后台播放` : '▾ 后台播放'}
@@ -3089,7 +3159,14 @@ export function NovelPanel({
               </button>
             )}
             {ttsState !== 'idle' && (
-                              <button type="button" className="novel-reader-btn" onClick={stopTts}>
+                              <button
+                                type="button"
+                                className="novel-reader-btn"
+                                onClick={() => {
+                                  stopStandalonePlayer()
+                                  stopTts()
+                                }}
+                              >
                                 ■ 停止
                               </button>
                             )}
@@ -3262,12 +3339,12 @@ export function NovelPanel({
                             </button>
                           )}
 
-                          {ttsState !== 'idle' && onMinimize && (
+                          {ttsState !== 'idle' && (onMinimize || useNativeMini) && (
                             <button
                               type="button"
                               className="novel-reader-btn"
-                              onClick={onMinimize}
-                              title="收缩为后台迷你播放器，可一边对话/工作一边听书"
+                              onClick={enterBackgroundPlay}
+                              title="切换为独立进程后台播放（主程序关闭仍持续播放，点击控制条 ↓ 可隐藏到托盘）"
                             >
                               ▾ 后台播放
                             </button>

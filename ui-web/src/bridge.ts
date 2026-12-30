@@ -384,3 +384,10 @@ export function stopStandalonePlayer(): void {
     wv.postMessage(JSON.stringify({ t: 'player-stop' }))
   }
 }
+
+/** 向运行中的独立播放器发送即时控制指令（toggle / pause / resume / prev / next / rate:1.2 / hide / show） */
+export function sendStandalonePlayerCmd(cmd: string): void {
+  if (wv) {
+    wv.postMessage(JSON.stringify({ t: 'player-cmd', cmd }))
+  }
+}

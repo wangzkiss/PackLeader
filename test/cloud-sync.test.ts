@@ -355,4 +355,37 @@ describe('CloudSyncManager (S3 / MinIO SigV4)', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('pulls new cloud novel into defaultNovelRoot instead of polluting current code directory', async () => {
+    const dataDir = join(tempRoot, 'default-root-data')
+    const srcRoot = join(tempRoot, 'default-root-src')
+    const codeRepo = join(tempRoot, 'some-code-repo')
+    const defaultNovelRoot = join(tempRoot, 'my-novels-home')
+    await mkdir(join(srcRoot, 'novel', 'chapters', 'v01'), { recursive: true })
+    await mkdir(codeRepo, { recursive: true })
+    await writeFile(join(srcRoot, 'novel', 'novel.json'), JSON.stringify({ title: '默认目录测试书', currentChapter: 1 }), 'utf8')
+    await writeFile(join(srcRoot, 'novel', 'chapters', 'v01', 'c0001.md'), '# 第一章\n\n干净隔离。\n', 'utf8')
+
+    const mgr = new CloudSyncManager(dataDir)
+    await mgr.updateConfig({
+      enabled: true,
+      endpoint,
+      bucket: 'packleader-test',
+      prefix: 'sync/u-defroot',
+      accessKey: 'AKIAEXAMPLE',
+      secretKey: 'SECRETEXAMPLE123456',
+      pathStyle: true,
+      defaultNovelRoot,
+    })
+    assert.equal(mgr.getDefaultNovelRoot(), defaultNovelRoot)
+    assert.equal(mgr.getConfigView().defaultNovelRoot, defaultNovelRoot)
+
+    const up = await mgr.uploadNovelProject(srcRoot, 'novel')
+    const pull = await mgr.pullNovelProject(up.slug, codeRepo, 'novel')
+    assert.equal(pull.novelDir, join(defaultNovelRoot, '默认目录测试书'))
+    const pulledCh = await readFile(join(pull.novelDir, 'chapters', 'v01', 'c0001.md'), 'utf8')
+    assert.match(pulledCh, /干净隔离/)
+    const { existsSync } = await import('node:fs')
+    assert.equal(existsSync(join(codeRepo, 'novel')), false, '代码工程目录不应被创建 novel 目录')
+  })
 })

@@ -21,6 +21,7 @@ import {
   type BookSyncBundle,
   type ImportedBookMeta,
 } from './novel-books.ts'
+import { listNovelDirsSync, sanitizeBookSubDir } from './novel.ts'
 import { registerSecret } from './redact.ts'
 
 export interface CloudSyncConfig {
@@ -33,6 +34,7 @@ export interface CloudSyncConfig {
   secretKey: string
   pathStyle: boolean
   autoSync: boolean
+  defaultNovelRoot: string
 }
 
 export interface CloudSyncConfigView {
@@ -47,6 +49,7 @@ export interface CloudSyncConfigView {
   hasSecretKey: boolean
   pathStyle: boolean
   autoSync: boolean
+  defaultNovelRoot: string
   lastSyncAt?: number
 }
 
@@ -115,6 +118,7 @@ const DEFAULT_SYNC_CONFIG: CloudSyncConfig = {
   secretKey: '',
   pathStyle: true,
   autoSync: true,
+  defaultNovelRoot: '',
 }
 
 const hmac = (key: Buffer | string, data: string): Buffer => createHmac('sha256', key).update(data).digest()
@@ -433,6 +437,7 @@ export class CloudSyncManager {
         secretKey: typeof raw.secretKey === 'string' ? raw.secretKey.trim() : '',
         pathStyle: raw.pathStyle !== false,
         autoSync: raw.autoSync !== false,
+        defaultNovelRoot: typeof raw.defaultNovelRoot === 'string' ? raw.defaultNovelRoot.trim() : '',
       }
       if (typeof raw.lastSyncAt === 'number' && raw.lastSyncAt > 0) this.lastSyncAt = raw.lastSyncAt
       this.registerSecrets()
@@ -464,6 +469,10 @@ export class CloudSyncManager {
     return this.cfg.enabled && this.cfg.autoSync && this.isConfigured()
   }
 
+  getDefaultNovelRoot(): string {
+    return this.cfg.defaultNovelRoot.trim()
+  }
+
   getConfigView(): CloudSyncConfigView {
     return {
       enabled: this.cfg.enabled,
@@ -477,6 +486,7 @@ export class CloudSyncManager {
       hasSecretKey: Boolean(this.cfg.secretKey),
       pathStyle: this.cfg.pathStyle,
       autoSync: this.cfg.autoSync,
+      defaultNovelRoot: this.cfg.defaultNovelRoot,
       ...(this.lastSyncAt ? { lastSyncAt: this.lastSyncAt } : {}),
     }
   }
@@ -495,6 +505,7 @@ export class CloudSyncManager {
     }
     if (typeof patch.pathStyle === 'boolean') this.cfg.pathStyle = patch.pathStyle
     if (typeof patch.autoSync === 'boolean') this.cfg.autoSync = patch.autoSync
+    if (typeof patch.defaultNovelRoot === 'string') this.cfg.defaultNovelRoot = patch.defaultNovelRoot.trim()
     await this.save()
     return this.getConfigView()
   }
@@ -858,22 +869,59 @@ export class CloudSyncManager {
     return { slug, title, uploaded, skipped, totalFiles: Object.keys(localFiles).length }
   }
 
-  /** 从云端拉取创作小说工程到本地工作目录（并发下载 + 进度回报，本地有未同步改动时自动保留 .conflict 备份） */
+  /**
+   * 从云端拉取创作小说工程到本地：
+   *   1. 若本地（当前工作目录 / 默认写作工程目录 / 已知历史工程目录）已有同名工程，直接增量更新到原目录；
+   *   2. 否则若配置了「默认写作工程目录 (defaultNovelRoot)」，拉取到 `<defaultNovelRoot>/<书名>/`，避免污染代码工程目录；
+   *   3. 否则退回到 `<rootDir>/<subDir>`（已被其他书占用则放 `<rootDir>/<subDir>/<书名>/`）。
+   */
   async pullNovelProject(
     slug: string,
     rootDir: string,
     subDir = 'novel',
     onProgress?: SyncProgressCb,
-  ): Promise<{ slug: string; title: string; downloaded: number; skipped: number; conflicts: string[] }> {
+    knownLocalDirs?: string[],
+  ): Promise<{ slug: string; title: string; novelDir: string; downloaded: number; skipped: number; conflicts: string[] }> {
     onProgress?.({ phase: 'novel', current: 0, total: 1, percent: 5, label: '正在获取云端工程清单…' })
     const manifest = await this.getJson<CloudNovelManifest>(`novels/${slug}/manifest.json`)
     if (!manifest || !manifest.files) {
       throw new Error(`云端未找到创作工程清单：${slug}`)
     }
-    const novelDir = resolve(rootDir, subDir || 'novel')
-    await mkdir(novelDir, { recursive: true })
+    const title = (manifest.title || slug).trim()
+    const titleLower = title.toLowerCase()
+    const defaultRoot = this.cfg.defaultNovelRoot.trim()
+    const baseDir = resolve(rootDir, subDir || 'novel')
 
-    const title = manifest.title || slug
+    // 1) 在当前工作目录、默认写作工程目录、已知本地工程目录中查找同名工程，找到则原地增量更新
+    const candidates: Array<{ novelDir: string; title: string }> = [
+      ...listNovelDirsSync(rootDir, subDir || 'novel'),
+      ...(defaultRoot ? listNovelDirsSync(defaultRoot, '.') : []),
+    ]
+    for (const d of knownLocalDirs ?? []) {
+      const abs = resolve(d)
+      if (!existsSync(join(abs, 'novel.json'))) continue
+      try {
+        const raw = JSON.parse(await readFile(join(abs, 'novel.json'), 'utf8')) as { title?: string }
+        if (raw.title) candidates.push({ novelDir: abs, title: raw.title })
+      } catch {
+        /* ignore */
+      }
+    }
+    const sameTitleHit = candidates.find((p) => p.title.trim().toLowerCase() === titleLower)
+
+    let novelDir: string
+    if (sameTitleHit) {
+      novelDir = sameTitleHit.novelDir
+    } else if (defaultRoot) {
+      // 2) 配置了默认写作工程目录：统一放入 <defaultNovelRoot>/<书名>/，绝不污染代码工程目录
+      novelDir = join(resolve(defaultRoot), sanitizeBookSubDir(title))
+    } else if (existsSync(join(baseDir, 'novel.json'))) {
+      // 3) 未配置默认目录且当前 novel/ 已被另一部书占用：放入独立子目录 novel/<书名>/
+      novelDir = join(baseDir, sanitizeBookSubDir(title))
+    } else {
+      novelDir = baseDir
+    }
+    await mkdir(novelDir, { recursive: true })
     const validEntries: Array<[string, { sha256: string; size: number; mtimeMs: number }, string]> = []
     for (const [rel, remoteInfo] of Object.entries(manifest.files)) {
       if (rel.includes('..') || rel.startsWith('/')) continue
@@ -941,16 +989,18 @@ export class CloudSyncManager {
     this.lastSyncAt = Date.now()
     await this.save()
     onProgress?.({ phase: 'novel', current: totalCount, total: totalCount, percent: 100, label: `《${title}》拉取完成` })
-    return { slug, title: manifest.title, downloaded, skipped, conflicts }
+    return { slug, title: manifest.title, novelDir, downloaded, skipped, conflicts }
   }
 
-  /** 一键全量同步：增量同步当前创作工程（如有）+ 本地书籍（已同步且无改动直接跳过）+ 刷新云端目录 */
+  /** 一键全量同步：增量同步全部本地创作工程 + 本地书籍（已同步且无改动直接跳过）+ 刷新云端目录 */
   async syncAll(
     rootDir: string,
     subDir = 'novel',
     onProgress?: SyncProgressCb,
+    extraNovelDirs?: string[],
   ): Promise<{
     novel?: { title: string; uploaded: number; skipped: number }
+    novelsSynced: number
     booksUploaded: number
     progressSynced: number
     booksSkipped: number
@@ -959,13 +1009,30 @@ export class CloudSyncManager {
     localBooks: ImportedBookMeta[]
   }> {
     const localBooks = await listImportedBooks(this.dataDir)
-    const novelMetaPath = join(resolve(rootDir, subDir || 'novel'), 'novel.json')
-    const hasNovel = existsSync(novelMetaPath)
-    const totalSteps = (hasNovel ? 1 : 0) + localBooks.length + 1
+    const seenDirs = new Set<string>()
+    const novelDirs: string[] = []
+    const pushNovelDir = (d: string) => {
+      const abs = resolve(d)
+      const k = abs.toLowerCase()
+      if (seenDirs.has(k) || !existsSync(join(abs, 'novel.json'))) return
+      seenDirs.add(k)
+      novelDirs.push(abs)
+    }
+    for (const p of listNovelDirsSync(rootDir, subDir || 'novel')) pushNovelDir(p.novelDir)
+    const defaultRoot = this.cfg.defaultNovelRoot.trim()
+    if (defaultRoot) {
+      for (const p of listNovelDirsSync(defaultRoot, '.')) pushNovelDir(p.novelDir)
+    }
+    pushNovelDir(resolve(rootDir, subDir || 'novel'))
+    for (const d of extraNovelDirs ?? []) pushNovelDir(d)
+
+    const totalSteps = novelDirs.length + localBooks.length + 1
     let step = 0
 
     let novelRes: { title: string; uploaded: number; skipped: number } | undefined
-    if (hasNovel) {
+    let totalNovelUploaded = 0
+    let totalNovelSkipped = 0
+    for (const nDir of novelDirs) {
       onProgress?.({
         phase: 'novel',
         current: step,
@@ -973,11 +1040,13 @@ export class CloudSyncManager {
         percent: Math.round((step / totalSteps) * 100),
         label: '正在检查本地创作工程差异…',
       })
-      const r = await this.uploadNovelProject(rootDir, subDir, (p) => {
+      const r = await this.uploadNovelProject(nDir, '.', (p) => {
         const subPct = Math.round(((step + p.percent / 100) / totalSteps) * 100)
         onProgress?.({ phase: 'novel', current: step, total: totalSteps, percent: Math.min(98, subPct), label: p.label })
       })
-      novelRes = { title: r.title, uploaded: r.uploaded, skipped: r.skipped }
+      totalNovelUploaded += r.uploaded
+      totalNovelSkipped += r.skipped
+      novelRes = { title: r.title, uploaded: totalNovelUploaded, skipped: totalNovelSkipped }
       step++
     }
 
@@ -1029,6 +1098,7 @@ export class CloudSyncManager {
     })
     return {
       novel: novelRes,
+      novelsSynced: novelDirs.length,
       booksUploaded,
       progressSynced,
       booksSkipped,

@@ -14,11 +14,13 @@ import {
   buildContextPack,
   checkAllChapters,
   commitChapter,
+  discoverNovelProjects,
   exportNovel,
   formatChapterId,
   GENRE_STYLE_LABELS,
   getNovelStatus,
   initNovel,
+  listNovelDirsSync,
   parseChapterNum,
   parseFrontmatter,
   readBible,
@@ -32,6 +34,7 @@ import {
   resetIndex,
   resolveNovelDir,
   safeNovelPath,
+  sanitizeBookSubDir,
   sanitizeId,
   sanitizeVolume,
   searchNovel,
@@ -48,6 +51,7 @@ import {
 import { buildReviewGuide, detectGenreStyle, NOVEL_GENRE_STYLES } from '../core/novel-rules.ts'
 
 const READ_ACTIONS = [
+  'projects',
   'status',
   'bible',
   'character',
@@ -93,7 +97,36 @@ export function createNovelTools(opts: {
   states: () => Record<string, SkillState> | undefined
 }): Tool[] {
   const getCfg = () => opts.states()?.novel
-  const getNovelDir = () => resolveNovelDir(opts.root, getCfg()?.config?.dir || 'novel')
+  const baseSubDir = () => getCfg()?.config?.dir?.trim() || 'novel'
+  /** 按参数 dir / book 解析目标小说目录，支持同一工作目录下多部小说同时编写 */
+  const resolveTargetDir = (args?: Record<string, unknown>, forInitTitle?: string): string => {
+    const sub = baseSubDir()
+    const rawDir = typeof args?.dir === 'string' ? args.dir.trim() : ''
+    if (rawDir) return resolveNovelDir(opts.root, rawDir)
+
+    const rawBook = typeof args?.book === 'string' ? args.book.trim() : ''
+    const existing = listNovelDirsSync(opts.root, sub)
+    if (rawBook) {
+      const lower = rawBook.toLowerCase()
+      const hit =
+        existing.find((p) => p.title.toLowerCase() === lower || p.relDir.toLowerCase() === lower) ??
+        existing.find((p) => p.title.toLowerCase().includes(lower) || p.relDir.toLowerCase().includes(lower))
+      if (hit) return hit.novelDir
+      return resolveNovelDir(opts.root, `${sub}/${sanitizeBookSubDir(rawBook)}`)
+    }
+
+    if (forInitTitle) {
+      const defDir = resolveNovelDir(opts.root, sub)
+      // 默认 novel/ 尚未立项时继续落入默认目录（兼容单书习惯）；若已有其他书，自动为新书建立独立子目录
+      if (!existsSync(join(defDir, 'novel.json'))) return defDir
+      return resolveNovelDir(opts.root, `${sub}/${sanitizeBookSubDir(forInitTitle)}`)
+    }
+
+    const defDir = resolveNovelDir(opts.root, sub)
+    if (existsSync(join(defDir, 'novel.json'))) return defDir
+    if (existing.length > 0) return existing[0]!.novelDir
+    return defDir
+  }
   const disabledOutcome = (): ToolOutcome => ({
     content: '技能 novel（长篇网文写作）未启用：请在 设置 → 插件与 MCP → 长篇网文写作 中开启。',
     exitCode: 1,
@@ -107,7 +140,9 @@ export function createNovelTools(opts: {
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: [...READ_ACTIONS], description: '要执行的查询动作' },
+        action: { type: 'string', enum: [...READ_ACTIONS], description: '要执行的查询动作（projects 列出当前工作目录全部小说工程）' },
+        book: { type: 'string', description: '多部作品时指定目标书名（可选，自动匹配对应子目录）' },
+        dir: { type: 'string', description: '多部作品时指定相对工程目录，如 novel/书名（可选）' },
         topic: { type: 'string', description: 'bible 的主题名（world/power-system/factions/glossary/rules）' },
         keyword: { type: 'string', description: 'bible 或 search 的搜索关键词/正则' },
         name: { type: 'string', description: 'character 的人物 id、名字或别名（留空列出全部人物）' },
@@ -129,7 +164,25 @@ export function createNovelTools(opts: {
       const st = getCfg()
       if (!st?.enabled) return disabledOutcome()
       const action = needString(args, 'action')
-      const novelDir = getNovelDir()
+      if (action === 'projects') {
+        const list = await discoverNovelProjects(opts.root, baseSubDir())
+        if (!list.length) {
+          return {
+            content: '当前工作目录尚未初始化任何小说工程。可用 novel_write(action="init", title="书名") 立项新书（支持同目录多部并行）。',
+            exitCode: 0,
+          }
+        }
+        const lines = list.map(
+          (p, i) =>
+            `${i + 1}. 《${p.title}》 · dir="${p.relDir}" · ${p.chapterCount} 章 · ${p.totalWords.toLocaleString()} 字` +
+            (p.currentVolume ? ` · ${p.currentVolume}` : ''),
+        )
+        return {
+          content: `当前工作目录共有 ${list.length} 部小说工程（后续调用可传 book="书名" 或 dir="相对目录" 精准指定）：\n${lines.join('\n')}`,
+          exitCode: 0,
+        }
+      }
+      const novelDir = resolveTargetDir(args)
 
       try {
         if (action === 'status') {
@@ -279,6 +332,8 @@ export function createNovelTools(opts: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: [...WRITE_ACTIONS], description: '要执行的写入动作' },
+        book: { type: 'string', description: '多部作品时指定目标书名（可选，自动匹配对应工程目录）' },
+        dir: { type: 'string', description: '多部作品时指定相对工程目录，如 novel/书名（init 时若默认目录已有书会自动建子目录）' },
         title: { type: 'string', description: 'init 的书名，或 chapter_write 的章节标题' },
         genre: { type: 'array', items: { type: 'string' }, description: 'init 的小说类型列表' },
         genre_style: {
@@ -357,8 +412,8 @@ export function createNovelTools(opts: {
     trusted: true,
     targets: (args) => {
       try {
-        const novelDir = getNovelDir()
         const action = String(args.action ?? '')
+        const novelDir = resolveTargetDir(args, action === 'init' && typeof args.title === 'string' ? args.title : undefined)
         if (action === 'bible_update' && typeof args.topic === 'string') {
           return [safeNovelPath(novelDir, 'bible', `${sanitizeId(args.topic.replace(/\.md$/i, ''), 'topic')}.md`)]
         }
@@ -398,8 +453,8 @@ export function createNovelTools(opts: {
     },
     dangerOf: (args) => {
       try {
-        const novelDir = getNovelDir()
         const action = String(args.action ?? '')
+        const novelDir = resolveTargetDir(args)
         if (action === 'bible_update' && String(args.topic ?? '').replace(/\.md$/i, '') === 'rules') {
           return { why: '修改小说硬设定（bible/rules.md）可能影响全书一致性，需要作者逐条确认', match: 'bible/rules.md' }
         }
@@ -435,8 +490,8 @@ export function createNovelTools(opts: {
     },
     previewOf: async (args): Promise<DiffPreview | null> => {
       try {
-        const novelDir = getNovelDir()
         const action = String(args.action ?? '')
+        const novelDir = resolveTargetDir(args)
         const content = typeof args.content === 'string' ? args.content : ''
         if (!content) return null
         let targetPath = ''
@@ -469,7 +524,7 @@ export function createNovelTools(opts: {
       const st = getCfg()
       if (!st?.enabled) return disabledOutcome()
       const action = needString(args, 'action')
-      const novelDir = getNovelDir()
+      const novelDir = resolveTargetDir(args, action === 'init' && typeof args.title === 'string' ? args.title : undefined)
 
       try {
         if (action === 'init') {
@@ -485,11 +540,13 @@ export function createNovelTools(opts: {
             taboo: asStringArray(args.taboo),
             audience: optString(args, 'audience'),
           })
+          const relDir = relative(opts.root, novelDir).replace(/\\/g, '/') || '.'
           return {
             content:
-              `已初始化小说工程《${meta.title}》于 ${novelDir}\n` +
+              `已初始化小说工程《${meta.title}》于 ${novelDir}（dir="${relDir}"）\n` +
               `- 流派风格：${GENRE_STYLE_LABELS[meta.genreStyle ?? 'general']}（${meta.genreStyle ?? 'general'}）\n` +
               `- 每章字数区间：${meta.chapterWords.min}~${meta.chapterWords.max}（目标 ${meta.chapterWords.target}）\n` +
+              `- 多部并行提示：后续读写本书可传 book="${meta.title}" 或 dir="${relDir}"。\n` +
               `- 下一步：补充 bible/ 设定、characters/ 人物卡与 outline/ 大纲。`,
             exitCode: 0,
           }

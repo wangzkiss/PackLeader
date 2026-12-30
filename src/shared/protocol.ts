@@ -407,7 +407,7 @@ export type ClientCommand =
   | { cmd: 'git-branches' | 'git-refresh' | 'git-pull'; requestId?: unknown }
   | { cmd: 'git-switch'; branch: string; create?: boolean; requestId?: unknown }
   | { cmd: 'cwd'; dir: string }
-  | { cmd: 'novel-status' | 'novel-next' | 'novel-check'; requestId?: unknown }
+  | { cmd: 'novel-status' | 'novel-next' | 'novel-check'; novelDir?: string; requestId?: unknown }
   | { cmd: 'novel-chapter'; chapter: number; requestId?: unknown }
   | { cmd: 'novel-export'; format?: 'md' | 'txt'; requestId?: unknown }
   | { cmd: 'tts-status'; requestId?: unknown }
@@ -421,7 +421,7 @@ export type ClientCommand =
   | { cmd: 'book-chapter'; bookId: string; chapter: number; requestId?: unknown }
   | { cmd: 'book-delete'; bookId: string; requestId?: unknown }
   | { cmd: 'sync-config-get'; requestId?: unknown }
-  | { cmd: 'sync-config-save'; enabled?: boolean; endpoint?: string; bucket?: string; prefix?: string; region?: string; accessKey?: string; secretKey?: string; clearSecretKey?: boolean; pathStyle?: boolean; autoSync?: boolean; requestId?: unknown }
+  | { cmd: 'sync-config-save'; enabled?: boolean; endpoint?: string; bucket?: string; prefix?: string; region?: string; accessKey?: string; secretKey?: string; clearSecretKey?: boolean; pathStyle?: boolean; autoSync?: boolean; defaultNovelRoot?: string; requestId?: unknown }
   | { cmd: 'sync-test'; requestId?: unknown }
   | { cmd: 'sync-catalog'; requestId?: unknown }
   | { cmd: 'sync-book-upload'; bookId: string; requestId?: unknown }
@@ -429,7 +429,7 @@ export type ClientCommand =
   | { cmd: 'sync-book-download'; contentHash: string; requestId?: unknown }
   | { cmd: 'sync-book-delete'; contentHash: string; requestId?: unknown }
   | { cmd: 'sync-article-upload-path'; path: string; requestId?: unknown }
-  | { cmd: 'sync-novel-upload'; requestId?: unknown }
+  | { cmd: 'sync-novel-upload'; novelDir?: string; requestId?: unknown }
   | { cmd: 'sync-novel-pull'; slug: string; requestId?: unknown }
   | { cmd: 'sync-all'; requestId?: unknown }
   | { cmd: 'daily-report-list'; requestId?: unknown }

@@ -13,6 +13,7 @@ import { cp, mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/p
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseFrontmatter } from './project-rules.ts'
+import { listNovelDirsSync } from './novel.ts'
 import { registerSecret } from './redact.ts'
 
 /** 设置面板上的一个可填字段 */
@@ -224,20 +225,25 @@ export const SKILL_DEFS: SkillDef[] = [
       let progress = ''
       if (env?.root) {
         try {
-          const metaPath = join(env.root, subDir, 'novel.json')
-          if (existsSync(metaPath)) {
+          const allProjects = listNovelDirsSync(env.root, subDir)
+          if (allProjects.length > 1) {
+            const listStr = allProjects.map((p) => `《${p.title}》(dir="${p.relDir}")`).join('、')
+            progress = ` 当前工作目录共有 ${allProjects.length} 部小说工程：${listStr}；操作指定作品时务必传 book="书名" 或 dir="相对目录"。`
+          } else if (allProjects.length === 1) {
+            const only = allProjects[0]!
+            const metaPath = join(only.novelDir, 'novel.json')
             const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as {
               title?: string
               currentVolume?: string
               currentChapter?: number
             }
-            const threadsPath = join(env.root, subDir, 'memory', 'threads.json')
+            const threadsPath = join(only.novelDir, 'memory', 'threads.json')
             let openThreads = 0
             if (existsSync(threadsPath)) {
               const list = JSON.parse(readFileSync(threadsPath, 'utf8')) as Array<{ status?: string }>
               if (Array.isArray(list)) openThreads = list.filter((t) => t?.status !== 'closed').length
             }
-            progress = ` 当前工程：《${meta.title || '未命名'}》${meta.currentVolume || 'v01'} 第 ${meta.currentChapter ?? 0} 章，未收伏笔 ${openThreads} 个。`
+            progress = ` 当前工程：《${meta.title || only.title}》(dir="${only.relDir}") ${meta.currentVolume || 'v01'} 第 ${meta.currentChapter ?? 0} 章，未收伏笔 ${openThreads} 个。`
           }
         } catch {
           /* 读取失败不阻塞主链路 */

@@ -13,6 +13,7 @@ export interface CloudSyncConfigView {
   hasSecretKey: boolean
   pathStyle: boolean
   autoSync: boolean
+  defaultNovelRoot?: string
   lastSyncAt?: number
 }
 
@@ -32,6 +33,17 @@ export interface CloudBookIndexItem {
 
 export interface CloudNovelIndexItem {
   slug: string
+  title: string
+  chapterCount: number
+  totalWords: number
+  currentVolume?: string
+  currentChapter?: number
+  updatedAt: number
+}
+
+export interface LocalNovelProjectItem {
+  novelDir: string
+  relDir: string
   title: string
   chapterCount: number
   totalWords: number
@@ -92,6 +104,7 @@ export function CloudSyncConfigModal({
     secretKey?: string
     pathStyle: boolean
     autoSync: boolean
+    defaultNovelRoot?: string
   }) => void
   onTest: () => void
   onSyncAll: () => void
@@ -107,6 +120,7 @@ export function CloudSyncConfigModal({
   const [secretKey, setSecretKey] = useState('')
   const [pathStyle, setPathStyle] = useState(config.pathStyle)
   const [autoSync, setAutoSync] = useState(config.autoSync)
+  const [defaultNovelRoot, setDefaultNovelRoot] = useState(config.defaultNovelRoot || '')
 
   useEffect(() => {
     setEnabled(config.enabled)
@@ -117,6 +131,7 @@ export function CloudSyncConfigModal({
     setAccessKey(config.accessKey || '')
     setPathStyle(config.pathStyle)
     setAutoSync(config.autoSync)
+    setDefaultNovelRoot(config.defaultNovelRoot || '')
   }, [config])
 
   const submitSave = () => {
@@ -130,6 +145,7 @@ export function CloudSyncConfigModal({
       ...(secretKey.trim() ? { secretKey: secretKey.trim() } : {}),
       pathStyle,
       autoSync,
+      defaultNovelRoot: defaultNovelRoot.trim(),
     })
     setSecretKey('')
   }
@@ -207,6 +223,15 @@ export function CloudSyncConfigModal({
                 onChange={(e) => setSecretKey(e.target.value)}
               />
             </label>
+            <label className="cs-field" style={{ gridColumn: '1 / -1' }}>
+              <span>默认写作工程目录（拉取云端新工程的保存位置，避免污染代码工程目录）</span>
+              <input
+                type="text"
+                value={defaultNovelRoot}
+                placeholder="例如 E:\Desktop\ai\novels（留空则拉取到当前对话目录的 novel/ 下）"
+                onChange={(e) => setDefaultNovelRoot(e.target.value)}
+              />
+            </label>
           </div>
 
           <label className="cs-check-row">
@@ -240,10 +265,8 @@ export function CloudSyncConfigModal({
 }
 
 export function UnifiedShelfView({
-  hasProject,
-  projectTitle,
-  projectChapterCount,
-  projectTotalWords,
+  localProjects,
+  activeNovelDir,
   localBooks,
   cloudBooks,
   cloudNovels,
@@ -262,21 +285,19 @@ export function UnifiedShelfView({
   onSyncAll,
   onOpenSyncConfig,
 }: {
-  hasProject: boolean
-  projectTitle?: string
-  projectChapterCount?: number
-  projectTotalWords?: number
+  localProjects: LocalNovelProjectItem[]
+  activeNovelDir?: string
   localBooks: LocalBookItem[]
   cloudBooks: CloudBookIndexItem[]
   cloudNovels: CloudNovelIndexItem[]
   syncConfig: CloudSyncConfigView
   syncBusyId: string
-  onOpenProject: () => void
+  onOpenProject: (novelDir: string) => void
   onOpenBook: (bookId: string) => void
   onImportLocal: () => void
   onRenameBook: (bookId: string, nextTitle: string) => void
   onDeleteLocalBook: (bookId: string) => void
-  onUploadNovel: () => void
+  onUploadNovel: (novelDir?: string) => void
   onPullNovel: (slug: string) => void
   onUploadBook: (bookId: string) => void
   onDownloadBook: (contentHash: string) => void
@@ -312,23 +333,31 @@ export function UnifiedShelfView({
     return q ? list.filter((c) => c.title.toLowerCase().includes(q)) : list
   }, [cloudBooks, localByHash, q])
 
-  const matchedCloudNovel = useMemo(() => {
-    if (!hasProject) return null
-    const localTitle = (projectTitle || '').trim().toLowerCase()
-    if (!localTitle) return null
-    return cloudNovels.find((n) => n.title.trim().toLowerCase() === localTitle) ?? null
-  }, [hasProject, projectTitle, cloudNovels])
+  const cloudNovelByTitle = useMemo(() => {
+    const m = new Map<string, CloudNovelIndexItem>()
+    for (const n of cloudNovels) m.set(n.title.trim().toLowerCase(), n)
+    return m
+  }, [cloudNovels])
 
-  const showLocalProject = useMemo(() => {
-    if (!hasProject) return false
-    if (!q) return true
-    return (projectTitle || '未命名工程').toLowerCase().includes(q)
-  }, [hasProject, projectTitle, q])
+  const localProjectTitles = useMemo(
+    () => new Set(localProjects.map((p) => p.title.trim().toLowerCase())),
+    [localProjects],
+  )
+
+  const filteredLocalProjects = useMemo(
+    () =>
+      q
+        ? localProjects.filter(
+            (p) => p.title.toLowerCase().includes(q) || p.relDir.toLowerCase().includes(q),
+          )
+        : localProjects,
+    [localProjects, q],
+  )
 
   const cloudOnlyNovels = useMemo(() => {
-    const list = matchedCloudNovel ? cloudNovels.filter((n) => n.slug !== matchedCloudNovel.slug) : cloudNovels
+    const list = cloudNovels.filter((n) => !localProjectTitles.has(n.title.trim().toLowerCase()))
     return q ? list.filter((n) => n.title.toLowerCase().includes(q)) : list
-  }, [cloudNovels, matchedCloudNovel, q])
+  }, [cloudNovels, localProjectTitles, q])
 
   return (
     <div className="us-wrap">
@@ -358,53 +387,69 @@ export function UnifiedShelfView({
         </button>
       </div>
 
-      {/* 1. 创作工程区（本地工程已与同名云端工程自动合并，仅云端工程单独展示） */}
-      {(showLocalProject || cloudOnlyNovels.length > 0) && (
+      {/* 1. 创作工程区（支持同目录多部并行：本地全部工程 + 仅云端工程） */}
+      {(filteredLocalProjects.length > 0 || cloudOnlyNovels.length > 0) && (
         <div className="us-section">
           <div className="us-sec-title">
-            ✍️ 创作工程（本地 {showLocalProject ? 1 : 0} · 仅云端 {cloudOnlyNovels.length}）
+            ✍️ 创作工程（本地 {filteredLocalProjects.length} · 仅云端 {cloudOnlyNovels.length}）
           </div>
           <div className="us-grid">
-            {showLocalProject && (
-              <div className="us-card project" onClick={onOpenProject}>
-                <div className="us-card-top">
-                  <span className="us-type-pill project">当前工程</span>
-                  <span className={`us-sync-pill ${matchedCloudNovel ? 'synced' : 'local'}`}>
-                    {matchedCloudNovel ? '☁️ 已同步' : '仅本地'}
-                  </span>
-                </div>
-                <div className="us-card-title">《{projectTitle || '未命名工程'}》</div>
-                <div className="us-card-meta mono">
-                  {projectChapterCount ?? 0} 章 · {fmtWan(projectTotalWords ?? 0)}
-                  {matchedCloudNovel?.currentVolume ? ` · ${matchedCloudNovel.currentVolume}` : ''}
-                </div>
-                <div className="us-card-acts" onClick={(e) => e.stopPropagation()}>
-                  <button type="button" className="us-mini-btn primary" onClick={onOpenProject}>
-                    进入写作看板
-                  </button>
-                  <button
-                    type="button"
-                    className="us-mini-btn"
-                    disabled={syncBusyId === 'novel-upload'}
-                    onClick={syncConfig.configured ? onUploadNovel : onOpenSyncConfig}
-                    title={matchedCloudNovel ? '增量上传本地最新修改到云端' : '上传本工程到云端服务器'}
-                  >
-                    {syncBusyId === 'novel-upload' ? '上传中…' : matchedCloudNovel ? '☁️ 同步' : '☁️ 上传云端'}
-                  </button>
-                  {matchedCloudNovel && (
+            {filteredLocalProjects.map((proj) => {
+              const matchedCloud = cloudNovelByTitle.get(proj.title.trim().toLowerCase()) ?? null
+              const isCurrent = Boolean(
+                activeNovelDir && proj.novelDir.toLowerCase() === activeNovelDir.toLowerCase(),
+              )
+              const uploadKey = `novel-upload:${proj.novelDir}`
+              return (
+                <div
+                  key={proj.novelDir}
+                  className={`us-card project${isCurrent ? ' active' : ''}`}
+                  onClick={() => onOpenProject(proj.novelDir)}
+                  title={proj.novelDir}
+                >
+                  <div className="us-card-top">
+                    <span className="us-type-pill project">{isCurrent ? '当前工程' : '本地工程'}</span>
+                    <span className={`us-sync-pill ${matchedCloud ? 'synced' : 'local'}`}>
+                      {matchedCloud ? '☁️ 已同步' : '仅本地'}
+                    </span>
+                  </div>
+                  <div className="us-card-title">《{proj.title || '未命名工程'}》</div>
+                  <div className="us-card-meta mono">
+                    {proj.chapterCount} 章 · {fmtWan(proj.totalWords)}
+                    {proj.currentVolume ? ` · ${proj.currentVolume}` : ''}
+                  </div>
+                  <div className="us-card-acts" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      className="us-mini-btn primary"
+                      onClick={() => onOpenProject(proj.novelDir)}
+                    >
+                      进入写作看板
+                    </button>
                     <button
                       type="button"
                       className="us-mini-btn"
-                      disabled={syncBusyId === `novel-pull:${matchedCloudNovel.slug}`}
-                      onClick={() => onPullNovel(matchedCloudNovel.slug)}
-                      title="从云端拉取最新版本到本地（冲突文件自动保留 .conflict 备份）"
+                      disabled={syncBusyId === uploadKey || syncBusyId === 'novel-upload'}
+                      onClick={() => (syncConfig.configured ? onUploadNovel(proj.novelDir) : onOpenSyncConfig())}
+                      title={matchedCloud ? '增量上传本地最新修改到云端' : '上传本工程到云端服务器'}
                     >
-                      {syncBusyId === `novel-pull:${matchedCloudNovel.slug}` ? '拉取中…' : '↓ 拉取'}
+                      {syncBusyId === uploadKey ? '上传中…' : matchedCloud ? '☁️ 同步' : '☁️ 上传云端'}
                     </button>
-                  )}
+                    {matchedCloud && (
+                      <button
+                        type="button"
+                        className="us-mini-btn"
+                        disabled={syncBusyId === `novel-pull:${matchedCloud.slug}`}
+                        onClick={() => onPullNovel(matchedCloud.slug)}
+                        title="从云端拉取最新版本到本地（冲突文件自动保留 .conflict 备份）"
+                      >
+                        {syncBusyId === `novel-pull:${matchedCloud.slug}` ? '拉取中…' : '↓ 拉取'}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
+              )
+            })}
             {cloudOnlyNovels.map((cn) => (
               <div className="us-card cloud" key={cn.slug}>
                 <div className="us-card-top">
@@ -422,8 +467,17 @@ export function UnifiedShelfView({
                     className="us-mini-btn primary"
                     disabled={syncBusyId === `novel-pull:${cn.slug}`}
                     onClick={() => onPullNovel(cn.slug)}
+                    title={
+                      syncConfig.defaultNovelRoot?.trim()
+                        ? `将拉取到默认写作工程目录：${syncConfig.defaultNovelRoot.trim()}`
+                        : '将拉取到当前对话目录的 novel/ 下（建议在云同步设置中配置默认写作工程目录）'
+                    }
                   >
-                    {syncBusyId === `novel-pull:${cn.slug}` ? '拉取中…' : '↓ 拉取到当前目录'}
+                    {syncBusyId === `novel-pull:${cn.slug}`
+                      ? '拉取中…'
+                      : syncConfig.defaultNovelRoot?.trim()
+                        ? '↓ 拉取到默认目录'
+                        : '↓ 拉取到当前目录'}
                   </button>
                 </div>
               </div>

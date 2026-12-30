@@ -12,8 +12,8 @@
  *   .index/entities.json
  */
 
-import { existsSync } from 'node:fs'
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join, relative, resolve, sep } from 'node:path'
 import {
   buildWritingRulesText,
@@ -201,9 +201,137 @@ export function sanitizeVolume(raw?: string): string {
   return t
 }
 
+export interface NovelProjectSummary {
+  novelDir: string
+  relDir: string
+  title: string
+  chapterCount: number
+  totalWords: number
+  currentVolume?: string
+  currentChapter?: number
+  updatedAt: number
+}
+
+const SKIP_DISCOVER_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.index',
+  '.idea',
+  '.vscode',
+  'dist',
+  'build',
+  'target',
+  'out',
+  'logs',
+  'chapters',
+  'memory',
+  'outline',
+  'characters',
+  'bible',
+  'style',
+  'exports',
+])
+
+/** 将书名清洗为安全的单级子目录名（支持中英文，防止目录穿越与非法字符） */
+export function sanitizeBookSubDir(title: string): string {
+  const clean = title
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/\.+/g, '.')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 48)
+  return clean || `book-${Date.now().toString(36)}`
+}
+
+/** 同步快速列出工作目录下所有包含 novel.json 的工程目录（供 contextHint / targets 等同步上下文使用） */
+export function listNovelDirsSync(workspaceRoot: string, baseSubDir = 'novel'): Array<{ novelDir: string; relDir: string; title: string }> {
+  const root = resolve(workspaceRoot)
+  const seen = new Set<string>()
+  const out: Array<{ novelDir: string; relDir: string; title: string }> = []
+  const tryAdd = (dir: string) => {
+    const abs = resolve(dir)
+    const key = abs.toLowerCase()
+    if (seen.has(key)) return
+    const metaPath = join(abs, 'novel.json')
+    if (!existsSync(metaPath)) return
+    seen.add(key)
+    let title = basename(abs)
+    try {
+      const m = JSON.parse(readFileSync(metaPath, 'utf8')) as { title?: string }
+      if (typeof m.title === 'string' && m.title.trim()) title = m.title.trim()
+    } catch {
+      /* ignore */
+    }
+    const rel = relative(root, abs).replace(/\\/g, '/') || '.'
+    out.push({ novelDir: abs, relDir: rel, title })
+  }
+
+  const scanChildren = (parent: string) => {
+    try {
+      for (const ent of readdirSync(parent, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue
+        if (ent.name.startsWith('.') || SKIP_DISCOVER_DIRS.has(ent.name.toLowerCase())) continue
+        tryAdd(join(parent, ent.name))
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const sub = baseSubDir.trim().replace(/^[/\\]+/, '') || 'novel'
+  const baseDir = resolve(root, sub)
+  tryAdd(baseDir)
+  scanChildren(baseDir)
+  if (sub !== 'novel') {
+    const defDir = resolve(root, 'novel')
+    tryAdd(defDir)
+    scanChildren(defDir)
+  }
+  tryAdd(root)
+  scanChildren(root)
+  return out
+}
+
+/** 异步发现工作目录下全部本地小说工程（支持单书 <root>/novel 与多书 <root>/novel/<book>/ 并存） */
+export async function discoverNovelProjects(workspaceRoot: string, baseSubDir = 'novel'): Promise<NovelProjectSummary[]> {
+  const dirs = listNovelDirsSync(workspaceRoot, baseSubDir)
+  const out: NovelProjectSummary[] = []
+  for (const item of dirs) {
+    try {
+      const meta = await readMeta(item.novelDir)
+      if (!meta) continue
+      const chs = await listChapters(item.novelDir)
+      const totalWords = chs.reduce((acc, c) => acc + c.words, 0)
+      let updatedAt = meta.updatedAt || meta.createdAt || 0
+      try {
+        const st = await stat(join(item.novelDir, 'novel.json'))
+        updatedAt = Math.max(updatedAt, Math.round(st.mtimeMs))
+      } catch {
+        /* ignore */
+      }
+      out.push({
+        novelDir: item.novelDir,
+        relDir: item.relDir,
+        title: meta.title || item.title,
+        chapterCount: chs.length,
+        totalWords,
+        currentVolume: meta.currentVolume,
+        currentChapter: meta.currentChapter,
+        updatedAt,
+      })
+    } catch {
+      /* ignore */
+    }
+  }
+  out.sort((a, b) => b.updatedAt - a.updatedAt)
+  return out
+}
+
 /** 校验并解析小说工程根目录，确保严格落在 workspace root 下，防止目录穿越 */
 export function resolveNovelDir(workspaceRoot: string, subDir = 'novel'): string {
   const cleanSub = subDir.trim().replace(/^[/\\]+/, '') || 'novel'
+  if (cleanSub === '.') return resolve(workspaceRoot)
   if (cleanSub.includes('..') || /^[a-zA-Z]:/.test(cleanSub)) {
     throw new Error(`非法工程子目录：${subDir}`)
   }

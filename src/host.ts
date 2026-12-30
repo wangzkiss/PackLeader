@@ -71,7 +71,7 @@ import { createUpdateController } from './host/handlers/update.ts'
 import { handleBookTtsCommand } from './host/handlers/books.ts'
 import { handleSyncCommand } from './host/handlers/sync.ts'
 import { handleDailyReportCommand } from './host/handlers/daily-report.ts'
-import { handleNovelCommand } from './host/handlers/novel.ts'
+import { discoverAllLocalNovelProjects, handleNovelCommand, rememberNovelDir } from './host/handlers/novel.ts'
 import { handlePluginsCommand } from './host/handlers/plugins.ts'
 import { handleProxyCommand } from './host/handlers/proxy.ts'
 import { createConfigCommandHandler } from './host/handlers/config.ts'
@@ -1119,6 +1119,7 @@ async function main(): Promise<void> {
         startTurn: turnCtrl.startTurn,
         getActiveNovelDir: () => activeNovelDir,
         setActiveNovelDir: (dir) => { activeNovelDir = dir },
+        getDefaultNovelRoot: () => cloudSync.getDefaultNovelRoot(),
         send,
       })
     ) return
@@ -1127,19 +1128,26 @@ async function main(): Promise<void> {
       await handleSyncCommand(cmd, {
         cloudSync,
         dataDir: opts.dataDir,
-        getRootDir: () => {
-          const cfg = skillStates?.novel?.config as { dir?: string } | undefined
-          const sub = cfg?.dir?.trim() || 'novel'
-          if (existsSync(join(opts.root, sub, 'novel.json'))) return opts.root
-          if (activeNovelDir && existsSync(join(activeNovelDir, 'novel.json'))) return dirname(activeNovelDir)
-          return opts.root
-        },
+        getRootDir: () => opts.root,
         getNovelSubDir: () => {
           const cfg = skillStates?.novel?.config as { dir?: string } | undefined
+          return cfg?.dir?.trim() || 'novel'
+        },
+        getAllNovelDirs: async () => {
+          const cfg = skillStates?.novel?.config as { dir?: string } | undefined
           const sub = cfg?.dir?.trim() || 'novel'
-          if (existsSync(join(opts.root, sub, 'novel.json'))) return sub
-          if (activeNovelDir && existsSync(join(activeNovelDir, 'novel.json'))) return basename(activeNovelDir)
-          return sub
+          const list = await discoverAllLocalNovelProjects(
+            opts.root,
+            opts.dataDir,
+            sub,
+            activeNovelDir,
+            cloudSync.getDefaultNovelRoot(),
+          )
+          return list.map((p) => p.novelDir)
+        },
+        onNovelPulled: async (novelDir) => {
+          activeNovelDir = novelDir
+          await rememberNovelDir(opts.dataDir, novelDir)
         },
         send,
       })

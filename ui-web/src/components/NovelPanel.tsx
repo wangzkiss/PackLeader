@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { NovelChapterBrief, NovelStatusReport } from '../types'
+import type { NovelChapterBrief, NovelProjectSummary, NovelStatusReport } from '../types'
 import { hasWebView, onHostLine, onShellMessage, pickTxtBook, sendCmd, syncMiniPlayer } from '../bridge'
 import {
   CloudSyncConfigModal,
@@ -31,6 +31,7 @@ const DEFAULT_SYNC_CONFIG: CloudSyncConfigView = {
   hasSecretKey: false,
   pathStyle: true,
   autoSync: true,
+  defaultNovelRoot: '',
 }
 
 let bookReqSeq = 1
@@ -77,6 +78,7 @@ import { FloatingLyricBar } from './FloatingLyricBar'
 interface Props {
   enabled: boolean
   report: NovelStatusReport | null
+  projects?: NovelProjectSummary[]
   loading: boolean
   chapterPreview: { chapter: number; content: string; loading: boolean } | null
   actionFeedback?: { kind: 'ok' | 'warn' | 'err'; text: string } | null
@@ -85,6 +87,7 @@ interface Props {
   onMinimize?: () => void
   onRestore?: () => void
   onRefresh: () => void
+  onSelectProject?: (novelDir: string) => void
   onReadChapter: (chapter: number) => void
   onWriteNext: () => void
   onCheckAll: () => void
@@ -246,6 +249,7 @@ function parseReadableChapter(raw: string, fallback?: NovelChapterBrief | null):
 export function NovelPanel({
   enabled,
   report,
+  projects = [],
   loading,
   chapterPreview,
   actionFeedback,
@@ -254,6 +258,7 @@ export function NovelPanel({
   onMinimize,
   onRestore,
   onRefresh,
+  onSelectProject,
   onReadChapter,
   onWriteNext,
   onCheckAll,
@@ -354,6 +359,12 @@ export function NovelPanel({
   const paraRefs = useRef<Map<number, HTMLElement>>(new Map())
   const ttsBarRef = useRef<HTMLDivElement>(null)
   const prevMinimizedRef = useRef(minimized)
+  // 后台迷你播放器驻留开关：开启后台播放后，即使点击「查看面板」展开阅读界面，后台播放器仍持续保留，直到手动点迷你播放器上的关闭按钮
+  const [miniPlayerActive, setMiniPlayerActive] = useState(minimized)
+  useEffect(() => {
+    if (minimized) setMiniPlayerActive(true)
+  }, [minimized])
+  const showMiniPlayer = minimized || miniPlayerActive
 
   // 从后台迷你播放器恢复展开时，若正在朗读则自动进入沉浸式阅读并定位到当前朗读段落
   useEffect(() => {
@@ -599,7 +610,10 @@ export function NovelPanel({
           }
         }
         if (ev.error) setBookNotice(`保存云同步配置失败：${String(ev.error)}`)
-        else if (ev.ok && syncSaving) setBookNotice('云同步配置已保存')
+        else if (ev.ok) {
+          if (syncSaving) setBookNotice('云同步配置已保存')
+          onRefresh()
+        }
         return
       }
 
@@ -700,8 +714,9 @@ export function NovelPanel({
         if (ev.ok) {
           const updated = Number(ev.downloaded ?? 0)
           const conflicts = Array.isArray(ev.conflicts) ? ev.conflicts.length : 0
+          const pulledDir = typeof ev.novelDir === 'string' && ev.novelDir ? ` 到 ${ev.novelDir}` : ''
           setBookNotice(
-            `已拉取云端工程（更新 ${updated} 个文件${conflicts > 0 ? `，${conflicts} 个冲突文件已保留 .conflict 备份` : ''}）`,
+            `已拉取云端工程${pulledDir}（更新 ${updated} 个文件${conflicts > 0 ? `，${conflicts} 个冲突文件已保留 .conflict 备份` : ''}）`,
           )
           setShelfViewOpen(false)
           setActiveBookId(null)
@@ -830,6 +845,7 @@ export function NovelPanel({
       secretKey?: string
       pathStyle: boolean
       autoSync: boolean
+      defaultNovelRoot?: string
     }) => {
       setSyncSaving(true)
       setSyncTestResult(null)
@@ -855,16 +871,23 @@ export function NovelPanel({
     void sendCmd({ cmd: 'sync-all', requestId: `sa-${Date.now()}` })
   }, [armSyncWatchdog, syncConfig.configured])
 
-  const handleUploadNovel = useCallback(() => {
-    if (!syncConfig.configured) {
-      setSyncModalOpen(true)
-      return
-    }
-    setSyncBusyId('novel-upload')
-    setSyncProgress({ percent: 5, label: '正在比对本地创作工程差异…' })
-    armSyncWatchdog('上传创作工程')
-    void sendCmd({ cmd: 'sync-novel-upload', requestId: `snu-${Date.now()}` })
-  }, [armSyncWatchdog, syncConfig.configured])
+  const handleUploadNovel = useCallback(
+    (novelDir?: string) => {
+      if (!syncConfig.configured) {
+        setSyncModalOpen(true)
+        return
+      }
+      setSyncBusyId(novelDir ? `novel-upload:${novelDir}` : 'novel-upload')
+      setSyncProgress({ percent: 5, label: '正在比对本地创作工程差异…' })
+      armSyncWatchdog('上传创作工程')
+      void sendCmd({
+        cmd: 'sync-novel-upload',
+        ...(novelDir ? { novelDir } : {}),
+        requestId: `snu-${Date.now()}`,
+      })
+    },
+    [armSyncWatchdog, syncConfig.configured],
+  )
 
   const handlePullNovel = useCallback(
     (slug: string) => {
@@ -1106,7 +1129,7 @@ export function NovelPanel({
       if (e.key === 'Escape') {
         e.stopPropagation()
         if (immersive) setImmersive(false)
-        else if (ttsState !== 'idle' && onMinimize) onMinimize()
+        else if ((ttsState !== 'idle' || miniPlayerActive) && onMinimize) onMinimize()
         else onClose()
         return
       }
@@ -1144,6 +1167,38 @@ export function NovelPanel({
   }
 
   const meta = report?.meta ?? null
+  const effectiveProjects = useMemo<NovelProjectSummary[]>(() => {
+    if (projects.length > 0) return projects
+    if (report?.exists && meta) {
+      return [
+        {
+          novelDir: report.novelDir,
+          relDir: report.novelDir,
+          title: meta.title,
+          chapterCount: report.chapterCount,
+          totalWords: report.totalWords,
+          currentVolume: meta.currentVolume,
+          currentChapter: meta.currentChapter,
+          updatedAt: meta.updatedAt || Date.now(),
+        },
+      ]
+    }
+    return []
+  }, [projects, report, meta])
+
+  const openLocalProject = useCallback(
+    (novelDir: string) => {
+      setShelfViewOpen(false)
+      setActiveBookId(null)
+      setTab('chapters')
+      if (report?.novelDir && report.novelDir.toLowerCase() === novelDir.toLowerCase()) {
+        return
+      }
+      setSelectedChapter(null)
+      onSelectProject?.(novelDir)
+    },
+    [onSelectProject, report?.novelDir],
+  )
   const pct = meta && meta.targetWords > 0 ? Math.min(100, (report!.totalWords / meta.targetWords) * 100) : 0
   const recentChapters = useMemo(() => chapters.slice(-24), [chapters])
   const maxChWords = useMemo(
@@ -1702,7 +1757,7 @@ export function NovelPanel({
 
   // 窗口缩放时自动把悬浮控制条夹回可视区域内
   useEffect(() => {
-    if (!minimized || !miniPos) return
+    if (!showMiniPlayer || !miniPos) return
     const clamp = () => {
       const el = miniRef.current
       const w = el?.offsetWidth ?? 260
@@ -1717,7 +1772,7 @@ export function NovelPanel({
     clamp()
     window.addEventListener('resize', clamp)
     return () => window.removeEventListener('resize', clamp)
-  }, [minimized, miniPos])
+  }, [showMiniPlayer, miniPos])
 
   const onMiniPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button, select')) return
@@ -1785,10 +1840,10 @@ export function NovelPanel({
     toggleMiniLyric()
   }, [miniShowLyric, webLyricLocked, toggleMiniLyric])
 
-  // 桌面壳模式下，把后台迷你播放器交给原生置顶悬浮窗（支持拖到整个桌面任意位置、主窗口最小化仍可见）
+  // 桌面壳模式下，把后台迷你播放器交给原生置顶悬浮窗（支持拖到整个桌面任意位置、主窗口最小化或展开面板时仍持续存在）
   useEffect(() => {
     if (!useNativeMini) return
-    if (!minimized) {
+    if (!showMiniPlayer) {
       syncMiniPlayer({ visible: false })
       return
     }
@@ -1809,7 +1864,7 @@ export function NovelPanel({
     })
   }, [
     useNativeMini,
-    minimized,
+    showMiniPlayer,
     miniStatusText,
     currentLyricText,
     currentLyricModel.lines,
@@ -1858,7 +1913,8 @@ export function NovelPanel({
     restore: restoreToImmersive,
     close: () => {
       stopTts()
-      onClose()
+      setMiniPlayerActive(false)
+      if (minimized) onClose()
     },
   }
 
@@ -1881,12 +1937,12 @@ export function NovelPanel({
     })
   }, [useNativeMini])
 
-  if (minimized) {
-    if (useNativeMini) return null
-    const miniStyle: React.CSSProperties | undefined = miniPos
-      ? { left: `${miniPos.x}px`, top: `${miniPos.y}px`, right: 'auto', bottom: 'auto' }
-      : undefined
-    return (
+  const miniStyle: React.CSSProperties | undefined = miniPos
+    ? { left: `${miniPos.x}px`, top: `${miniPos.y}px`, right: 'auto', bottom: 'auto' }
+    : undefined
+
+  const webMiniPlayerEl =
+    showMiniPlayer && !useNativeMini ? (
       <>
         <div
           ref={miniRef}
@@ -1999,10 +2055,11 @@ export function NovelPanel({
             <button
               type="button"
               className="novel-mini-btn close"
-              title="停止并关闭"
+              title="停止并关闭后台播放器"
               onClick={() => {
                 stopTts()
-                onClose()
+                setMiniPlayerActive(false)
+                if (minimized) onClose()
               }}
             >
               ×
@@ -2032,14 +2089,18 @@ export function NovelPanel({
         />
       )}
       </>
-    )
+    ) : null
+
+  if (minimized) {
+    return webMiniPlayerEl
   }
 
   return (
+    <>
     <div
       className="settings-mask"
       onClick={() => {
-        if (ttsState !== 'idle' && onMinimize) onMinimize()
+        if ((ttsState !== 'idle' || miniPlayerActive) && onMinimize) onMinimize()
         else onClose()
       }}
     >
@@ -2178,10 +2239,10 @@ export function NovelPanel({
               type="button"
               className="settings-close"
               onClick={() => {
-                if (ttsState !== 'idle' && onMinimize) onMinimize()
+                if ((ttsState !== 'idle' || miniPlayerActive) && onMinimize) onMinimize()
                 else onClose()
               }}
-              title={ttsState !== 'idle' ? '收起看板（后台朗读控件继续播放）' : '关闭 (Esc)'}
+              title={ttsState !== 'idle' || miniPlayerActive ? '收起看板（后台朗读控件继续保留）' : '关闭 (Esc)'}
             >
               ×
             </button>
@@ -2243,23 +2304,28 @@ export function NovelPanel({
               >
                 📚 全部书架
                 <span className="novel-shelf-meta mono">
-                  {books.length + (report?.exists ? 1 : 0)}
-                  {cloudBooks.length > 0 ? `+☁️${cloudBooks.length}` : ''}
+                  {books.length + effectiveProjects.length}
+                  {cloudBooks.length + cloudNovels.length > 0 ? `+☁️${cloudBooks.length + cloudNovels.length}` : ''}
                 </span>
               </button>
-              {report?.exists && (
-                <button
-                  type="button"
-                  className={`novel-shelf-chip${!shelfViewOpen && !activeBookId ? ' active' : ''}`}
-                  onClick={() => {
-                    setShelfViewOpen(false)
-                    setActiveBookId(null)
-                    setSelectedChapter(null)
-                  }}
-                >
-                  ✍️ 当前工程{meta ? `《${meta.title}》` : ''}
-                </button>
-              )}
+              {effectiveProjects.slice(0, 6).map((proj) => {
+                const isCurProj =
+                  !shelfViewOpen &&
+                  !activeBookId &&
+                  Boolean(report?.novelDir && proj.novelDir.toLowerCase() === report.novelDir.toLowerCase())
+                return (
+                  <button
+                    key={proj.novelDir}
+                    type="button"
+                    className={`novel-shelf-chip${isCurProj ? ' active' : ''}`}
+                    title={`${proj.title} · ${proj.chapterCount} 章 · ${proj.novelDir}`}
+                    onClick={() => openLocalProject(proj.novelDir)}
+                  >
+                    ✍️ 《{proj.title}》
+                    <span className="novel-shelf-meta mono">{proj.chapterCount}章</span>
+                  </button>
+                )
+              })}
               {books.slice(0, 8).map((b) => {
                 const on = !shelfViewOpen && activeBookId === b.id
                 return (
@@ -2310,20 +2376,14 @@ export function NovelPanel({
 
           {shelfViewOpen && !immersive ? (
             <UnifiedShelfView
-              hasProject={Boolean(report?.exists && meta)}
-              projectTitle={meta?.title}
-              projectChapterCount={report?.chapterCount}
-              projectTotalWords={report?.totalWords}
+              localProjects={effectiveProjects}
+              activeNovelDir={report?.novelDir}
               localBooks={books}
               cloudBooks={cloudBooks}
               cloudNovels={cloudNovels}
               syncConfig={syncConfig}
               syncBusyId={syncBusyId}
-              onOpenProject={() => {
-                setShelfViewOpen(false)
-                setActiveBookId(null)
-                setSelectedChapter(null)
-              }}
+              onOpenProject={openLocalProject}
               onOpenBook={(bookId) => {
                 setShelfViewOpen(false)
                 setActiveBookId(bookId)
@@ -2346,13 +2406,14 @@ export function NovelPanel({
             <div className="usage-empty-state">正在读取创作与阅读中心…</div>
           ) : !activeBook && (!report?.exists || !meta) ? (
             <UnifiedShelfView
-              hasProject={false}
+              localProjects={effectiveProjects}
+              activeNovelDir={report?.novelDir}
               localBooks={books}
               cloudBooks={cloudBooks}
               cloudNovels={cloudNovels}
               syncConfig={syncConfig}
               syncBusyId={syncBusyId}
-              onOpenProject={() => setShelfViewOpen(false)}
+              onOpenProject={openLocalProject}
               onOpenBook={(bookId) => {
                 setShelfViewOpen(false)
                 setActiveBookId(bookId)
@@ -3177,5 +3238,7 @@ export function NovelPanel({
         />
       )}
     </div>
+    {webMiniPlayerEl}
+    </>
   )
 }

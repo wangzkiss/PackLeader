@@ -28,7 +28,7 @@ import { loadShortcuts, matchesShortcut, SHORTCUTS_CHANGE_EVENT, type ShortcutMa
 import { loadWebPlugins, saveWebPlugins, type WebPluginItem } from './webPlugins'
 import { initialState, reducer, type QueuedMessage } from './store'
 import { getAgyModelFamily } from '../../src/shared/protocol.ts'
-import type { HostEvent, Mode, NovelStatusReport, ReasoningEffort, SessionItem, UsageRange, UsageReport } from './types'
+import type { HostEvent, Mode, NovelProjectSummary, NovelStatusReport, ReasoningEffort, SessionItem, UsageRange, UsageReport } from './types'
 import { TitleBar } from './components/TitleBar'
 import { GeneralSettingsPanel } from './components/GeneralSettingsPanel'
 import { UpdatePanel } from './components/UpdatePanel'
@@ -127,6 +127,7 @@ export default function App() {
   const [memoryOpen, setMemoryOpen] = useState(false)
   const [novelEnabled, setNovelEnabled] = useState(false)
   const [novelReport, setNovelReport] = useState<NovelStatusReport | null>(null)
+  const [novelProjects, setNovelProjects] = useState<NovelProjectSummary[]>([])
   const [novelLoading, setNovelLoading] = useState(false)
   const [novelPreview, setNovelPreview] = useState<{ chapter: number; content: string; loading: boolean } | null>(null)
   const [novelFeedback, setNovelFeedback] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null)
@@ -338,6 +339,9 @@ export default function App() {
         setNovelEnabled(e.enabled === true)
         if (e.report && typeof e.report === 'object') {
           setNovelReport(e.report as NovelStatusReport)
+        }
+        if (Array.isArray(e.projects)) {
+          setNovelProjects(e.projects as NovelProjectSummary[])
         }
         return
       }
@@ -1962,6 +1966,7 @@ export default function App() {
         <NovelPanel
           enabled={novelEnabled}
           report={novelReport}
+          projects={novelProjects}
           loading={novelLoading}
           chapterPreview={novelPreview}
           actionFeedback={novelFeedback}
@@ -1970,6 +1975,12 @@ export default function App() {
             setNovelLoading(true)
             setNovelFeedback(null)
             void sendCmd({ cmd: 'novel-status', requestId: ++reqRef.current })
+          }}
+          onSelectProject={(novelDir) => {
+            setNovelLoading(true)
+            setNovelPreview(null)
+            setNovelFeedback(null)
+            void sendCmd({ cmd: 'novel-status', novelDir, requestId: ++reqRef.current })
           }}
           onReadChapter={(chapter) => {
             setNovelPreview({ chapter, content: '', loading: true })

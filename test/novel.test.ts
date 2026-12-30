@@ -344,3 +344,45 @@ test('novel: 状态同步防 undefined、伏笔短 ID 与句边界截断、局�
   assert.equal(threadsAfter[0].status, 'closed')
   assert.equal(threadsAfter[0].closedAt, 'c0002')
 })
+
+
+test('novel: 同工作目录支持多部小说同时立项、按 book/dir 独立读写与 projects 发现', async (t) => {
+  const { rm: rmDir } = await import('node:fs/promises')
+  const root = await mkdtemp(join(tmpdir(), 'pl-novel-multi-'))
+  t.after(() => rmDir(root, { recursive: true, force: true }))
+  const { createNovelTools } = await import('../src/tools/novel.ts')
+  const { discoverNovelProjects } = await import('../src/core/novel.ts')
+  const tools = createNovelTools({
+    root,
+    states: () => ({ novel: { enabled: true, config: { dir: 'novel' } } }),
+  })
+  const readTool = tools.find((x) => x.name === 'novel')!
+  const writeTool = tools.find((x) => x.name === 'novel_write')!
+
+  // 1) 立项第一部：落在默认 novel/
+  const r1 = await writeTool.run({} as never, { action: 'init', title: '失物招领' })
+  assert.equal(r1.exitCode, 0)
+  // 2) 同工作目录继续立项第二部：自动分目录到 novel/停在三点十七分的表/，绝不报「已存在」
+  const r2 = await writeTool.run({} as never, { action: 'init', title: '停在三点十七分的表' })
+  assert.equal(r2.exitCode, 0)
+  assert.match(r2.content, /停在三点十七分的表/)
+
+  // 3) 两部各自写第 1 章互不干扰
+  await writeTool.run({} as never, { action: 'chapter_write', book: '失物招领', chapter: 1, title: '雨夜伞', content: '失物招领正文' })
+  await writeTool.run({} as never, { action: 'chapter_write', book: '停在三点十七分的表', chapter: 1, title: '旧表', content: '停表正文' })
+
+  const list = await discoverNovelProjects(root, 'novel')
+  assert.equal(list.length, 2)
+  assert.ok(list.some((p) => p.title === '失物招领' && p.chapterCount === 1))
+  assert.ok(list.some((p) => p.title === '停在三点十七分的表' && p.chapterCount === 1))
+
+  const projOut = await readTool.run({} as never, { action: 'projects' })
+  assert.equal(projOut.exitCode, 0)
+  assert.match(projOut.content, /共有 2 部小说工程/)
+  assert.match(projOut.content, /失物招领/)
+  assert.match(projOut.content, /停在三点十七分的表/)
+
+  const ch2 = await readTool.run({} as never, { action: 'chapter_read', book: '停在三点十七分的表', chapter: 1 })
+  assert.match(ch2.content, /停表正文/)
+  assert.doesNotMatch(ch2.content, /失物招领正文/)
+})

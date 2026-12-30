@@ -12,6 +12,8 @@ export interface SyncCommandCtx {
   dataDir: string
   getRootDir: () => string
   getNovelSubDir: () => string
+  getAllNovelDirs?: () => Promise<string[]>
+  onNovelPulled?: (novelDir: string) => Promise<void> | void
   send: SendEvent
 }
 
@@ -40,6 +42,7 @@ export async function handleSyncCommand(
           ...(cmd.clearSecretKey === true ? { clearSecretKey: true } : {}),
           ...(typeof cmd.pathStyle === 'boolean' ? { pathStyle: cmd.pathStyle } : {}),
           ...(typeof cmd.autoSync === 'boolean' ? { autoSync: cmd.autoSync } : {}),
+          ...(typeof cmd.defaultNovelRoot === 'string' ? { defaultNovelRoot: cmd.defaultNovelRoot } : {}),
         })
         send({ type: 'sync-config', requestId: reqId, ok: true, config })
       } catch (e) {
@@ -147,10 +150,15 @@ export async function handleSyncCommand(
       return true
     }
     case 'sync-novel-upload': {
+      const explicitDir = typeof cmd.novelDir === 'string' && cmd.novelDir.trim() ? cmd.novelDir.trim() : ''
       try {
-        const r = await cloudSync.uploadNovelProject(getRootDir(), getNovelSubDir(), (p) => {
-          send({ type: 'sync-progress', requestId: reqId, ...p })
-        })
+        const r = explicitDir
+          ? await cloudSync.uploadNovelProject(explicitDir, '.', (p) => {
+              send({ type: 'sync-progress', requestId: reqId, ...p })
+            })
+          : await cloudSync.uploadNovelProject(getRootDir(), getNovelSubDir(), (p) => {
+              send({ type: 'sync-progress', requestId: reqId, ...p })
+            })
         const cat = await cloudSync.listCloudCatalog().catch(() => null)
         send({
           type: 'sync-novel-upload',
@@ -167,9 +175,17 @@ export async function handleSyncCommand(
     case 'sync-novel-pull': {
       const slug = String(cmd.slug ?? '').trim()
       try {
-        const r = await cloudSync.pullNovelProject(slug, getRootDir(), getNovelSubDir(), (p) => {
-          send({ type: 'sync-progress', requestId: reqId, ...p })
-        })
+        const knownDirs = ctx.getAllNovelDirs ? await ctx.getAllNovelDirs() : undefined
+        const r = await cloudSync.pullNovelProject(
+          slug,
+          getRootDir(),
+          getNovelSubDir(),
+          (p) => {
+            send({ type: 'sync-progress', requestId: reqId, ...p })
+          },
+          knownDirs,
+        )
+        if (r.novelDir) await ctx.onNovelPulled?.(r.novelDir)
         send({ type: 'sync-novel-pull', requestId: reqId, ok: true, ...r })
       } catch (e) {
         send({ type: 'sync-novel-pull', requestId: reqId, ok: false, slug, error: (e as Error).message })
@@ -178,9 +194,15 @@ export async function handleSyncCommand(
     }
     case 'sync-all': {
       try {
-        const r = await cloudSync.syncAll(getRootDir(), getNovelSubDir(), (p) => {
-          send({ type: 'sync-progress', requestId: reqId, ...p })
-        })
+        const extraDirs = ctx.getAllNovelDirs ? await ctx.getAllNovelDirs() : undefined
+        const r = await cloudSync.syncAll(
+          getRootDir(),
+          getNovelSubDir(),
+          (p) => {
+            send({ type: 'sync-progress', requestId: reqId, ...p })
+          },
+          extraDirs,
+        )
         send({ type: 'sync-all', requestId: reqId, ok: true, ...r, config: cloudSync.getConfigView() })
       } catch (e) {
         send({ type: 'sync-all', requestId: reqId, ok: false, error: (e as Error).message })

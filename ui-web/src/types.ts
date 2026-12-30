@@ -388,6 +388,17 @@ export interface NovelCharacterItem {
   }
 }
 
+export interface NovelProjectSummary {
+  novelDir: string
+  relDir: string
+  title: string
+  chapterCount: number
+  totalWords: number
+  currentVolume?: string
+  currentChapter?: number
+  updatedAt: number
+}
+
 export interface NovelStatusReport {
   exists: boolean
   novelDir: string

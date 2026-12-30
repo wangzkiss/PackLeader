@@ -14,7 +14,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { createSocket } from 'node:dgram'
-import { closeSync, createWriteStream, existsSync, openSync, statSync } from 'node:fs'
+import { closeSync, createReadStream, createWriteStream, existsSync, openSync, statSync } from 'node:fs'
 import { copyFile, mkdir, open, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
@@ -23,6 +23,7 @@ import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { createGunzip } from 'node:zlib'
 import { killProcessTree } from './proc.ts'
 import { registerSecret } from './redact.ts'
 import { DEFAULT_UPDATE_FEED_URL } from './updater.ts'
@@ -130,6 +131,61 @@ export const DEFAULT_NO_PROXY =
 
 export const MIHOMO_ASSET_FILENAME = 'mihomo_windows_amd64.zip'
 export const MIHOMO_FALLBACK_VERSION = 'v1.19.36'
+const MIN_VALID_GEOIP_BYTES = 64 * 1024
+
+/** 定位软件内置的 GeoIP 数据库资源（优先 gzip 压缩包，其次原始 metadb） */
+export function resolveBundledGeoIpSource(): { path: string; gzipped: boolean } | null {
+  try {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const candidates: Array<{ path: string; gzipped: boolean }> = [
+      { path: resolve(here, '..', 'assets', 'geoip.metadb.gz'), gzipped: true },
+      { path: resolve(here, '..', 'assets', 'geoip.metadb'), gzipped: false },
+      { path: resolve(here, '..', '..', 'assets', 'geoip.metadb.gz'), gzipped: true },
+      { path: resolve(here, '..', '..', 'assets', 'geoip.metadb'), gzipped: false },
+    ]
+    for (const c of candidates) {
+      if (existsSync(c.path)) return c
+    }
+  } catch {
+    /* ignore */
+  }
+  return null
+}
+
+/**
+ * 若 proxyDataDir 中尚无有效的 geoip.metadb（缺失或上次中断留下的残缺文件 < 64KB），
+ * 从软件内置资源自动解压/复制释放，避免无代理环境下 Mihomo 访问 github.com 拉取超时。
+ */
+export async function ensureBundledGeoIp(
+  proxyDataDir: string,
+  sourceOverride?: { path: string; gzipped: boolean } | null,
+): Promise<{ installed: boolean; source?: string }> {
+  const target = join(proxyDataDir, 'geoip.metadb')
+  try {
+    if (existsSync(target) && statSync(target).size >= MIN_VALID_GEOIP_BYTES) {
+      return { installed: false }
+    }
+  } catch {
+    /* ignore */
+  }
+  const src = sourceOverride === undefined ? resolveBundledGeoIpSource() : sourceOverride
+  if (!src || !existsSync(src.path)) return { installed: false }
+
+  await mkdir(proxyDataDir, { recursive: true })
+  const tmpPath = join(proxyDataDir, `geoip.metadb.tmp-${Date.now()}-${process.pid}`)
+  try {
+    if (src.gzipped) {
+      await pipeline(createReadStream(src.path), createGunzip(), createWriteStream(tmpPath))
+    } else {
+      await copyFile(src.path, tmpPath)
+    }
+    await rename(tmpPath, target)
+    return { installed: true, source: src.path }
+  } catch (e) {
+    await unlink(tmpPath).catch(() => {})
+    throw e
+  }
+}
 
 const DEFAULT_CONFIG: ProxyConfig = {
   mode: 'rule',
@@ -1533,7 +1589,17 @@ export class ProxyManager {
     const runtimePath = join(this.proxyDataDir, 'runtime.yaml')
     await writeFile(runtimePath, runtimeYaml, 'utf8')
 
-    // 启动前先以非提权运行 mihomo -t：校验 YAML 语法并在需要时自动下载完整 geoip.metadb
+    // 若本地尚无完整 geoip.metadb，优先从软件内置资源释放，避免首次启动无代理时访问 GitHub 超时
+    try {
+      const geoRes = await ensureBundledGeoIp(this.proxyDataDir)
+      if (geoRes.installed) {
+        this.pushLog('已从软件内置资源释放地理数据库（geoip.metadb），无需联网下载')
+      }
+    } catch (e) {
+      this.pushLog(`内置地理数据库释放失败，将回退由内核在线拉取：${(e as Error).message}`)
+    }
+
+    // 启动前先以非提权运行 mihomo -t：校验 YAML 语法并验证 geoip.metadb 可用
     await this.precheckCoreConfig(coreBin, runtimePath, onProgress)
 
     let isAdmin = false

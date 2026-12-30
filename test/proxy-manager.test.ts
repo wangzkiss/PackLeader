@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -9,8 +9,10 @@ import {
   DEFAULT_NO_PROXY,
   ProxyManager,
   buildRuntimeYaml,
+  ensureBundledGeoIp,
   maskSubscriptionUrl,
   parseSubscriptionUserinfo,
+  resolveBundledGeoIpSource,
 } from '../src/core/proxy-manager.ts'
 import { createProxyTools } from '../src/tools/proxy.ts'
 
@@ -349,6 +351,35 @@ test('proxy-manager: 开启独立托盘驻留时，主进程退出不断流，�
     srv.close()
     if (prevHttp !== undefined) process.env.HTTP_PROXY = prevHttp
     if (prevNoProxy !== undefined) process.env.NO_PROXY = prevNoProxy
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('proxy-manager: 内置 GeoIP 数据库自动解压释放、幂等跳过与残缺自愈', async () => {
+  const src = resolveBundledGeoIpSource()
+  assert.ok(src, '应能定位到软件内置的 geoip.metadb(.gz)')
+  assert.equal(existsSync(src.path), true)
+
+  const dir = await mkdtemp(join(tmpdir(), 'pl-geoip-test-'))
+  try {
+    const target = join(dir, 'geoip.metadb')
+    // 1) 空目录：自动解压释放
+    const r1 = await ensureBundledGeoIp(dir)
+    assert.equal(r1.installed, true)
+    assert.equal(existsSync(target), true)
+    const size = statSync(target).size
+    assert.ok(size > 1_000_000, `解压后的 geoip.metadb 应完整有效（当前 ${size} 字节）`)
+
+    // 2) 已有完整文件：跳过不覆盖
+    const r2 = await ensureBundledGeoIp(dir)
+    assert.equal(r2.installed, false)
+
+    // 3) 模拟上次下载中断留下的残缺坏文件：自动修复覆盖
+    await writeFile(target, 'partial-corrupt', 'utf8')
+    const r3 = await ensureBundledGeoIp(dir)
+    assert.equal(r3.installed, true)
+    assert.equal(statSync(target).size, size)
+  } finally {
     await rm(dir, { recursive: true, force: true })
   }
 })

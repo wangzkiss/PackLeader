@@ -312,13 +312,59 @@ async function s3Fetch(
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || 'S3 请求失败'))
 }
 
-const SKIP_NOVEL_ENTRIES = new Set(['.index', '.git', 'node_modules', 'exports'])
+const NOVEL_ROOT_FILES = new Set([
+  'novel.json',
+  'book.json',
+  'rules.md',
+  'world.md',
+  'outline.md',
+  'bible.md',
+  'style.md',
+])
+const NOVEL_SUBDIRS = new Set([
+  'chapters',
+  'memory',
+  'outline',
+  'outlines',
+  'characters',
+  'bible',
+  'style',
+  'world',
+  'settings',
+  'notes',
+  'drafts',
+  'reviews',
+])
+const NOVEL_TEXT_EXT_RE = /\.(?:md|markdown|json|txt|ya?ml)$/i
+const NOVEL_VOLUME_DIR_RE = /^v\d{2,3}$/i
 
+/**
+ * 仅收集小说工程规范目录与文本文件（白名单模式）：
+ * 即使 novel.json 位于包含数万源码/日志/备份文件的大项目根目录，也不会误扫 web/server/.backup 等无关目录。
+ */
 async function collectNovelProjectFiles(
   novelDir: string,
 ): Promise<Record<string, { absPath: string; sha256: string; size: number; mtimeMs: number }>> {
   const out: Record<string, { absPath: string; sha256: string; size: number; mtimeMs: number }> = {}
-  const walk = async (curDir: string) => {
+  const addFile = async (abs: string) => {
+    try {
+      const st = await stat(abs)
+      if (!st.isFile() || st.size > 5 * 1024 * 1024) return
+      const buf = await readFile(abs)
+      const rel = relative(novelDir, abs).replace(/\\/g, '/')
+      out[rel] = {
+        absPath: abs,
+        sha256: sha256Hex(buf),
+        size: st.size,
+        mtimeMs: Math.round(st.mtimeMs),
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const walkSubdir = async (curDir: string, depth: number) => {
+    if (depth > 6) return
     let items
     try {
       items = await readdir(curDir, { withFileTypes: true })
@@ -326,26 +372,34 @@ async function collectNovelProjectFiles(
       return
     }
     for (const ent of items) {
-      if (SKIP_NOVEL_ENTRIES.has(ent.name)) continue
-      if (ent.name.includes('.conflict-')) continue
+      if (ent.name.startsWith('.') || ent.name.includes('.conflict-')) continue
       const abs = join(curDir, ent.name)
       if (ent.isDirectory()) {
-        await walk(abs)
-      } else if (ent.isFile()) {
-        const st = await stat(abs)
-        if (st.size > 10 * 1024 * 1024) continue
-        const buf = await readFile(abs)
-        const rel = relative(novelDir, abs).replace(/\\/g, '/')
-        out[rel] = {
-          absPath: abs,
-          sha256: sha256Hex(buf),
-          size: st.size,
-          mtimeMs: Math.round(st.mtimeMs),
-        }
+        await walkSubdir(abs, depth + 1)
+      } else if (ent.isFile() && NOVEL_TEXT_EXT_RE.test(ent.name)) {
+        await addFile(abs)
       }
     }
   }
-  await walk(novelDir)
+
+  let topItems
+  try {
+    topItems = await readdir(novelDir, { withFileTypes: true })
+  } catch {
+    return out
+  }
+  for (const ent of topItems) {
+    const lower = ent.name.toLowerCase()
+    if (ent.name.startsWith('.') || ent.name.includes('.conflict-')) continue
+    const abs = join(novelDir, ent.name)
+    if (ent.isFile()) {
+      if (NOVEL_ROOT_FILES.has(lower)) await addFile(abs)
+    } else if (ent.isDirectory()) {
+      if (NOVEL_SUBDIRS.has(lower) || NOVEL_VOLUME_DIR_RE.test(ent.name)) {
+        await walkSubdir(abs, 1)
+      }
+    }
+  }
   return out
 }
 
@@ -711,8 +765,10 @@ export class CloudSyncManager {
     }
     const title = (novelMeta.title || '未命名工程').trim()
     const slug = slugifyNovelTitle(title)
-    onProgress?.({ phase: 'novel', current: 0, total: 1, percent: 5, label: `正在比对《${title}》本地与云端差异…` })
+    onProgress?.({ phase: 'novel', current: 0, total: 1, percent: 5, label: `正在扫描《${title}》本地小说文件…` })
     const localFiles = await collectNovelProjectFiles(novelDir)
+    const fileCount = Object.keys(localFiles).length
+    onProgress?.({ phase: 'novel', current: 0, total: Math.max(1, fileCount), percent: 15, label: `正在比对《${title}》云端清单（${fileCount} 个文件）…` })
     const remoteManifest = await this.getJson<CloudNovelManifest>(`novels/${slug}/manifest.json`).catch(() => null)
 
     let uploaded = 0

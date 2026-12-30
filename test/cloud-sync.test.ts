@@ -193,8 +193,14 @@ describe('CloudSyncManager (S3 / MinIO SigV4)', () => {
     const novelA = join(rootA, 'novel')
     const novelB = join(rootB, 'novel')
     await mkdir(join(novelA, 'chapters', 'v01'), { recursive: true })
+    await mkdir(join(novelA, 'web', 'src'), { recursive: true })
+    await mkdir(join(novelA, '.backup'), { recursive: true })
     await writeFile(join(novelA, 'novel.json'), JSON.stringify({ title: '云端测试书', currentVolume: 'v01', currentChapter: 1 }), 'utf8')
     await writeFile(join(novelA, 'chapters', 'v01', 'c0001.md'), '# 第一章\n\n云端初始正文。\n', 'utf8')
+    // 无关代码目录与备份目录应被白名单自动忽略
+    await writeFile(join(novelA, 'web', 'src', 'app.ts'), 'console.log("ignore me")', 'utf8')
+    await writeFile(join(novelA, '.backup', 'old.md'), 'ignore backup', 'utf8')
+    await writeFile(join(novelA, 'README.md'), 'ignore project readme', 'utf8')
 
     const mgr = new CloudSyncManager(dataDir)
     await mgr.updateConfig({
@@ -267,12 +273,14 @@ describe('CloudSyncManager (S3 / MinIO SigV4)', () => {
         id: 'b-test',
         title: '测试长篇',
         kind: 'txt',
+        sourcePath: 'test.txt',
+        encoding: 'utf-8',
         chapterCount: 1,
         totalChars: 2000,
         importedAt: Date.now(),
         chapters: [{ num: 1, id: 'ch-1', title: '第一章', chars: 2000 }],
       },
-      chapters: [{ num: 1, content: '正文内容。'.repeat(400) }],
+      chapters: [{ num: 1, id: 'ch-1', title: '第一章', content: '正文内容。'.repeat(400) }],
     }
     const gz = gzipSync(Buffer.from(JSON.stringify(bundle), 'utf8'))
     const progressBuf = Buffer.from(JSON.stringify({ title: '测试长篇', lastChapter: 1, lastPara: 3, updatedAt: Date.now() }), 'utf8')

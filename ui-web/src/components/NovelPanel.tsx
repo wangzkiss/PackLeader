@@ -2405,10 +2405,10 @@ export function NovelPanel({
           </span>
           <div className="usage-head-actions">
             {!immersive && !shelfViewOpen && !activeBook && report?.exists && (
-              <>
+              <div className="novel-head-group">
                 <button
                   type="button"
-                  className="usage-refresh-btn"
+                  className="novel-head-seg"
                   disabled={actionBusy}
                   onClick={onCheckAll}
                   title="对全书章节运行规则一致性检查"
@@ -2417,7 +2417,7 @@ export function NovelPanel({
                 </button>
                 <button
                   type="button"
-                  className="usage-refresh-btn"
+                  className="novel-head-seg"
                   disabled={actionBusy}
                   onClick={() => onExport('md')}
                   title="合并导出全书为 Markdown"
@@ -2426,104 +2426,112 @@ export function NovelPanel({
                 </button>
                 <button
                   type="button"
-                  className="usage-refresh-btn"
+                  className="novel-head-seg"
                   disabled={actionBusy}
                   onClick={() => onExport('txt')}
                   title="合并导出全书为 TXT"
                 >
                   导出 TXT
                 </button>
-              </>
+              </div>
             )}
             {!immersive && !shelfViewOpen && !activeBook && report?.exists && enabled && (
               <button
                 type="button"
-                className="novel-primary-btn"
+                className="novel-primary-btn novel-head-cta"
                 onClick={() => {
                   onWriteNext()
                   if (ttsState !== 'idle' && onMinimize) onMinimize()
                   else onClose()
                 }}
-                title="在当前对话中按上下文包续写下一章（沿用当前对话模型）"
+                title={`在当前对话中按上下文包续写第 ${(meta?.currentChapter ?? 0) + 1} 章（沿用当前对话模型）`}
               >
-                写下一章（第 {(meta?.currentChapter ?? 0) + 1} 章）
+                ✦ 写第 {(meta?.currentChapter ?? 0) + 1} 章
               </button>
             )}
             {!immersive && (
               <>
-                <button
-                  type="button"
-                  className="usage-refresh-btn"
-                  disabled={syncBusyId === 'all'}
-                  onClick={syncConfig.configured ? handleSyncAll : () => setSyncModalOpen(true)}
-                  title={
-                    syncConfig.configured
-                      ? `一键同步创作工程、TXT 书籍与阅读进度（${syncConfig.autoSync ? '自动同步已开启' : '手动模式'}）`
-                      : '配置 S3 / MinIO 服务器以启用云端上传与跨端同步'
-                  }
-                >
-                  {syncBusyId === 'all' ? '同步中…' : syncConfig.configured ? '☁️ 同步' : '☁️ 云同步'}
-                </button>
-                {syncConfig.configured && (
+                <span className="novel-head-sep" aria-hidden />
+                <div className="novel-head-group">
                   <button
                     type="button"
-                    className="usage-refresh-btn"
-                    onClick={() => setSyncModalOpen(true)}
-                    title="配置 S3 / MinIO 云同步参数"
+                    className="novel-head-seg"
+                    disabled={syncBusyId === 'all'}
+                    onClick={syncConfig.configured ? handleSyncAll : () => setSyncModalOpen(true)}
+                    title={
+                      syncConfig.configured
+                        ? `一键同步创作工程、TXT 书籍与阅读进度（${syncConfig.autoSync ? '自动同步已开启' : '手动模式'}）`
+                        : '配置 S3 / MinIO 服务器以启用云端上传与跨端同步'
+                    }
                   >
-                    ⚙️
+                    {syncBusyId === 'all' ? '同步中…' : syncConfig.configured ? '☁️ 同步' : '☁️ 云同步'}
                   </button>
-                )}
-                <button
-                  type="button"
-                  className="usage-refresh-btn"
-                  disabled={loading}
-                  onClick={() => {
-                    onRefresh()
-                    if (syncConfig.configured && syncConfig.enabled) refreshCloudCatalog()
-                  }}
-                >
-                  {loading ? '刷新中…' : '刷新'}
-                </button>
+                  {syncConfig.configured && (
+                    <button
+                      type="button"
+                      className="novel-head-seg icon-only"
+                      onClick={() => setSyncModalOpen(true)}
+                      title="配置 S3 / MinIO 云同步参数"
+                    >
+                      ⚙️
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="novel-head-seg"
+                    disabled={loading}
+                    onClick={() => {
+                      onRefresh()
+                      if (syncConfig.configured && syncConfig.enabled) refreshCloudCatalog()
+                    }}
+                  >
+                    {loading ? '刷新中…' : '刷新'}
+                  </button>
+                </div>
               </>
             )}
             {ttsState === 'idle' && lastPlayback && (
               <button
                 type="button"
-                className="usage-refresh-btn"
+                className="novel-head-pill accent"
                 onClick={resumeLastPlayback}
                 title={`恢复上次朗读：《${lastPlayback.bookTitle}》第 ${lastPlayback.chapterNum} 章 · 第 ${lastPlayback.paraIdx + 1}/${Math.max(1, lastPlayback.totalParas)} 段`}
               >
-                ▶ 续播《{lastPlayback.bookTitle.length > 8 ? `${lastPlayback.bookTitle.slice(0, 8)}…` : lastPlayback.bookTitle}》
+                ▶ 续播
               </button>
             )}
             {ttsState !== 'idle' && (
-              <button
-                type="button"
-                className="usage-refresh-btn"
-                onClick={jumpToTtsPosition}
-                title={
-                  ttsSource
-                    ? `一键跳回正在朗读的位置：《${ttsSource.bookTitle}》第 ${ttsSource.chapterNum} 章`
-                    : '一键跳回正在朗读的段落'
-                }
-              >
-                🎯 定位朗读
-              </button>
-            )}
-            {ttsState !== 'idle' && (onMinimize || useNativeMini) && (
-              <button
-                type="button"
-                className="usage-refresh-btn"
-                onClick={enterBackgroundPlay}
-                title={
-                  ttsSource
-                    ? `正在朗读《${ttsSource.bookTitle}》· 切换为独立进程后台播放（主程序关闭仍持续播放）`
-                    : '切换为独立进程后台播放（主程序关闭仍持续播放）'
-                }
-              >
-                {ttsSource && !isViewingTtsTarget ? `🔊 《${ttsSource.bookTitle}》 · ▾ 后台播放` : '▾ 后台播放'}
-              </button>
+              <>
+                <span className="novel-head-sep" aria-hidden />
+                <div className="novel-head-group">
+                  <button
+                    type="button"
+                    className="novel-head-seg"
+                    onClick={jumpToTtsPosition}
+                    title={
+                      ttsSource
+                        ? `一键跳回正在朗读的位置：《${ttsSource.bookTitle}》第 ${ttsSource.chapterNum} 章`
+                        : '一键跳回正在朗读的段落'
+                    }
+                  >
+                    🎯 定位朗读
+                  </button>
+                  {(onMinimize || useNativeMini) && (
+                    <button
+                      type="button"
+                      className="novel-head-seg playing"
+                      onClick={enterBackgroundPlay}
+                      title={
+                        ttsSource
+                          ? `正在朗读《${ttsSource.bookTitle}》· 切换为独立进程后台播放（主程序关闭仍持续播放）`
+                          : '切换为独立进程后台播放（主程序关闭仍持续播放）'
+                      }
+                    >
+                      {ttsSource && !isViewingTtsTarget ? '🔊 后台播放' : '▾ 后台播放'}
+                    </button>
+                  )}
+                </div>
+              </>
             )}
             {immersive && (
               <button type="button" className="usage-refresh-btn" onClick={() => setImmersive(false)}>

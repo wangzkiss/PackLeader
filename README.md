@@ -4,9 +4,9 @@
 
 - **零构建后端**：Node.js ≥ 22.18 原生运行 TypeScript，无需打包器即可直接跑 CLI 与 Host；唯一的 npm 运行时依赖 `ssh2` 已随 `server-ops` 技能内嵌（`dbx` 技能另需全局安装 `@dbx-app/mcp-server`，见下文）。
 - **双前端**：命令行（单次执行 / 交互 REPL / 审计 / 撤销 / 性能报告）+ 原生桌面窗口（C# .NET Framework 4.8 + Edge WebView2 + React，无边框黑曜石主题，冷启动约 0.5s，不监听本地端口）。
-- **工具与扩展**：35 个内置工具 + 10 个零 Python 依赖的内置技能插件 + **通用 MCP（Model Context Protocol）多服务支持**（兼容标准 `mcpServers` JSON）。
+- **工具与扩展**：40+ 个内置工具（启用技能插件 / 子代理 / 定时任务 / 代理后最多 58+）+ 10 个零 Python 依赖的内置技能插件 + **通用 MCP（Model Context Protocol）多服务支持**（兼容标准 `mcpServers` JSON），低频工具走 `tool_search` 按需激活不占上下文。
 - **多会话并发与隔离**：支持多个对话同时运行，每个对话独立记住工作目录、模型与思考等级，互不干扰。
-- **自包含分发**：`npm run dist` 产出精简自解压安装包（~2.6 MB，安装时自动检测/静默下载 Node.js）；`npm run dist:full` 内置 Node.js 运行时（~33.8 MB，离线环境免装 Node / Python 开箱即用）。
+- **自包含分发**：`npm run dist` 产出精简自解压安装包（~3.2 MB，安装时自动检测/静默下载 Node.js）；`npm run dist:full` 内置 Node.js 运行时（离线环境免装 Node / Python 开箱即用）。
 
 ---
 
@@ -25,11 +25,11 @@
 
 ```bash
 # HTTPS 克隆
-git clone -b 2.1 https://github.com/wangzkiss/PackLeader.git
+git clone -b 2.4 https://github.com/wangzkiss/PackLeader.git
 cd PackLeader
 
 # 或使用 SSH 克隆
-git clone -b 2.1 git@github.com:wangzkiss/PackLeader.git
+git clone -b 2.4 git@github.com:wangzkiss/PackLeader.git
 cd PackLeader
 ```
 
@@ -152,14 +152,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -Incl
 
 | 产物 | 典型大小 | 说明 |
 |---|---|---|
+| `PackLeader-Setup-<版本>.exe` | ~3.2 MB | 精简自解压安装包（payload 为 gzip 压缩的全部源码与资源） |
+| `PackLeader-Setup-<版本>-full.exe` | 较大 | 自包含版，内置 Node.js 运行时，目标机免装 Node / Python |
+| `PackLeader-<版本>-portable.zip` | ~2.7 MB | 便携版（解压即用，不写注册表） |
 
-
-打包脚本会自动剥离 `ssh2` 原生模块的无用编译残留（`obj/`、`*.pdb`、`*.lib`、`*.sln` 等）与临时备份文件，并单独编译轻量化 `Uninstall.exe`（~0.6 MB，不含 payload）。
+打包脚本会自动剥离 `ssh2` 原生模块的无用编译残留（`obj/`、`*.pdb`、`*.lib`、`*.sln` 等）与临时备份文件，并单独编译轻量化 `Uninstall.exe`（约 30 KB，不含 payload）。
 
 ### 3. 安装与卸载命令
 
 ```powershell
+# 安装（静默安装加 /S）
+.\PackLeader-Setup-0.1.8.exe
 
+# 卸载（安装目录下的 Uninstall.exe，也可从「设置 → 应用」进入）
+& "$env:LOCALAPPDATA\PackLeader\Uninstall.exe" --uninstall
+& "$env:LOCALAPPDATA\PackLeader\Uninstall.exe" --uninstall /S --purge   # 静默卸载并删除数据目录
 ```
 
 卸载时默认保留历史会话与 `config.json`；在卸载界面勾选「同时删除会话记录和配置」（或加 `--purge`）才会清理数据目录。
@@ -168,7 +175,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -Incl
 
 ## 四、核心功能
 
-
+### 1. 执行模型与工具输出治理
 
 - 只读工具同批并发执行，写类工具串行独占执行，结果按模型调用顺序落盘。
 - 超长工具输出按字节预算保留头尾（不切碎多字节字符），完整内容落盘至 `spill/` 并附路径。

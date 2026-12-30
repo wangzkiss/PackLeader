@@ -1466,6 +1466,7 @@ namespace PackLeader
         private double _rate = 1.0;
         private bool _showLyric = false;
         private int _hoverBtn = -1;
+        private bool _rateMenuOpen = false;
         private bool _dragging = false;
         private Point _dragStart;
         private Point _winStart;
@@ -1487,8 +1488,8 @@ namespace PackLeader
             TopMost = true;
             ShowInTaskbar = false;
             DoubleBuffered = true;
-            ClientSize = new Size(456, 52);
-            BackColor = Color.FromArgb(0x13, 0x15, 0x1A);
+            ClientSize = new Size(492, 54);
+            BackColor = Color.FromArgb(0x14, 0x19, 0x24);
             Cursor = UiCursors.Grab;
             ApplyRoundedRegion();
             LoadPos();
@@ -1496,8 +1497,8 @@ namespace PackLeader
             BuildRateMenu();
 
             _animTimer = new System.Windows.Forms.Timer();
-            _animTimer.Interval = 140;
-            _animTimer.Tick += delegate { if (_playing) { _eqTick++; Invalidate(new Rectangle(10, 10, 28, 28)); } };
+            _animTimer.Interval = 110;
+            _animTimer.Tick += delegate { if (_playing) { _eqTick++; Invalidate(new Rectangle(10, 10, 34, 34)); } };
             _animTimer.Start();
         }
 
@@ -1525,7 +1526,7 @@ namespace PackLeader
 
         private void ApplyRoundedRegion()
         {
-            using (GraphicsPath gp = RoundRect(new Rectangle(0, 0, Width, Height), 12))
+            using (GraphicsPath gp = RoundRect(new Rectangle(0, 0, Width, Height), 14))
             {
                 Region = new Region(gp);
             }
@@ -1545,19 +1546,22 @@ namespace PackLeader
 
         private void BuildRateMenu()
         {
-            _rateMenuFont = new Font("Consolas", 9.2f, FontStyle.Regular);
+            _rateMenuFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
             _rateMenu = new ContextMenuStrip();
             _rateMenu.Font = _rateMenuFont;
             _rateMenu.ShowImageMargin = false;
-            _rateMenu.BackColor = Color.FromArgb(0x16, 0x1A, 0x22);
-            _rateMenu.ForeColor = Color.FromArgb(0xE8, 0xEE, 0xF8);
+            _rateMenu.Padding = new Padding(5, 6, 5, 6);
+            _rateMenu.BackColor = Color.FromArgb(0x1A, 0x21, 0x30);
+            _rateMenu.ForeColor = Color.FromArgb(0xE2, 0xE8, 0xF0);
             _rateMenu.Renderer = new RateMenuRenderer();
             foreach (double r in Rates)
             {
                 double val = r;
                 ToolStripMenuItem item = new ToolStripMenuItem(val.ToString("0.0", CultureInfo.InvariantCulture) + "x");
                 item.Tag = val;
-                item.ForeColor = Color.FromArgb(0xE8, 0xEE, 0xF8);
+                item.AutoSize = false;
+                item.Size = new Size(104, 30);
+                item.ForeColor = Color.FromArgb(0xE2, 0xE8, 0xF0);
                 item.Click += delegate
                 {
                     _rate = val;
@@ -1568,15 +1572,23 @@ namespace PackLeader
             }
             _rateMenu.Opening += delegate
             {
+                _rateMenuOpen = true;
+                Invalidate();
                 foreach (ToolStripItem ti in _rateMenu.Items)
                 {
                     ToolStripMenuItem mi = ti as ToolStripMenuItem;
                     if (mi == null || !(mi.Tag is double)) continue;
                     double v = (double)mi.Tag;
                     bool cur = Math.Abs(v - _rate) < 0.05;
-                    mi.Text = (cur ? "✓ " : "   ") + v.ToString("0.0", CultureInfo.InvariantCulture) + "x";
-                    mi.ForeColor = cur ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0xE8, 0xEE, 0xF8);
+                    mi.Checked = cur;
+                    mi.Text = v.ToString("0.0", CultureInfo.InvariantCulture) + "x";
+                    mi.ForeColor = cur ? Color.FromArgb(0xF8, 0xFA, 0xFC) : Color.FromArgb(0xD8, 0xE2, 0xF2);
                 }
+            };
+            _rateMenu.Closed += delegate
+            {
+                _rateMenuOpen = false;
+                Invalidate();
             };
         }
 
@@ -1584,12 +1596,12 @@ namespace PackLeader
         {
             if (_rateMenu == null) BuildRateMenu();
             Rectangle btn = _btns[3];
-            Point screenBelow = PointToScreen(new Point(btn.Left, btn.Bottom + 4));
+            Point screenBelow = PointToScreen(new Point(btn.Left, btn.Bottom + 6));
             Rectangle wa = Screen.FromControl(this).WorkingArea;
-            int estH = Rates.Length * 26 + 12;
+            int estH = Rates.Length * 30 + 16;
             if (screenBelow.Y + estH > wa.Bottom)
             {
-                Point screenAbove = PointToScreen(new Point(btn.Left, btn.Top - estH - 4));
+                Point screenAbove = PointToScreen(new Point(btn.Left, btn.Top - estH - 6));
                 _rateMenu.Show(screenAbove);
             }
             else
@@ -1601,165 +1613,355 @@ namespace PackLeader
         private sealed class RateMenuRenderer : ToolStripProfessionalRenderer
         {
             public RateMenuRenderer() : base(new RateColorTable()) { }
+
+            protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle r = new Rectangle(0, 0, e.AffectedBounds.Width, e.AffectedBounds.Height);
+                using (SolidBrush bg = new SolidBrush(Color.FromArgb(0x1A, 0x21, 0x30)))
+                {
+                    g.FillRectangle(bg, r);
+                }
+            }
+
+            protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle r = new Rectangle(0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
+                using (Pen p = new Pen(Color.FromArgb(0x36, 0x42, 0x58), 1f))
+                {
+                    g.DrawRectangle(p, r);
+                }
+            }
+
+            protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+            {
+                ToolStripMenuItem mi = e.Item as ToolStripMenuItem;
+                bool active = (mi != null && mi.Checked);
+                if (!e.Item.Selected && !active) return;
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle r = new Rectangle(4, 2, e.Item.Width - 8, e.Item.Height - 4);
+                Color fill = e.Item.Selected
+                    ? Color.FromArgb(0x31, 0x3E, 0x56)
+                    : Color.FromArgb(0x28, 0x34, 0x4A);
+                using (GraphicsPath gp = RoundRect(r, 7))
+                using (SolidBrush br = new SolidBrush(fill))
+                {
+                    g.FillPath(br, gp);
+                }
+            }
+
             protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
             {
-                e.TextColor = e.Item.ForeColor;
-                base.OnRenderItemText(e);
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                ToolStripMenuItem mi = e.Item as ToolStripMenuItem;
+                bool isCur = (mi != null && mi.Checked);
+                if (isCur)
+                {
+                    int cy = e.Item.Height / 2;
+                    using (Pen cp = new Pen(Color.FromArgb(0x60, 0xA5, 0xFA), 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        g.DrawLine(cp, 14, cy, 18, cy + 4);
+                        g.DrawLine(cp, 18, cy + 4, 25, cy - 4);
+                    }
+                }
+                using (Font f = new Font("Microsoft YaHei UI", 9.5f, isCur ? FontStyle.Bold : FontStyle.Regular))
+                using (SolidBrush tb = new SolidBrush(isCur ? Color.FromArgb(0xF8, 0xFA, 0xFC) : Color.FromArgb(0xD8, 0xE2, 0xF2)))
+                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
+                {
+                    g.DrawString(e.Text, f, tb, new RectangleF(34, 0, e.Item.Width - 38, e.Item.Height), sf);
+                }
             }
         }
 
         private sealed class RateColorTable : ProfessionalColorTable
         {
-            public override Color ToolStripDropDownBackground { get { return Color.FromArgb(0x16, 0x1A, 0x22); } }
-            public override Color MenuBorder { get { return Color.FromArgb(0x2D, 0x35, 0x45); } }
-            public override Color MenuItemSelected { get { return Color.FromArgb(0x24, 0x2C, 0x3D); } }
-            public override Color MenuItemBorder { get { return Color.FromArgb(0x3B, 0x4A, 0x66); } }
+            public override Color ToolStripDropDownBackground { get { return Color.FromArgb(0x1A, 0x21, 0x30); } }
+            public override Color MenuBorder { get { return Color.FromArgb(0x36, 0x42, 0x58); } }
+            public override Color MenuItemSelected { get { return Color.FromArgb(0x31, 0x3E, 0x56); } }
+            public override Color MenuItemBorder { get { return Color.Transparent; } }
         }
 
         private void LayoutButtons()
         {
             int y = 10;
-            int h = 30;
-            int x = 166;
-            _btns[0] = new Rectangle(x, y, 26, h); x += 28;
-            _btns[1] = new Rectangle(x, y, 34, h); x += 38;
-            _btns[2] = new Rectangle(x, y, 26, h); x += 30;
-            _btns[3] = new Rectangle(x, y, 56, h); x += 62;
-            _btns[4] = new Rectangle(x, y, 30, h); x += 34;
-            _btns[5] = new Rectangle(x, y, 28, h); x += 30;
-            _btns[6] = new Rectangle(x, y, 28, h); x += 30;
-            _btns[7] = new Rectangle(x, y, 28, h);
+            int h = 32;
+            int x = 180;
+            _btns[0] = new Rectangle(x, y, 26, h); x += 30;      // < 上一章
+            _btns[1] = new Rectangle(x, y, 32, h); x += 36;      // 播放/暂停圆形发光按钮
+            _btns[2] = new Rectangle(x, y, 26, h); x += 32;      // > 下一章
+            _btns[3] = new Rectangle(x, y, 64, h); x += 72;      // 1.0x ▾ 倍速胶囊
+            _btns[4] = new Rectangle(x, y, 32, h); x += 38;      // 桌面歌词按钮
+            _btns[5] = new Rectangle(x, y, 32, h); x += 40;      // 隐藏到托盘按钮
+            _btns[6] = new Rectangle(x, y, 28, h); x += 30;      // 打开主程序
+            _btns[7] = new Rectangle(x, y, 28, h);               // 关闭
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(BackColor);
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
-            using (GraphicsPath borderPath = RoundRect(new Rectangle(0, 0, Width - 1, Height - 1), 12))
-            using (Pen border = new Pen(Color.FromArgb(0x2D, 0x35, 0x46), 1.2f))
+            // 1. 深空流光渐变底色
+            using (LinearGradientBrush bgBr = new LinearGradientBrush(
+                new Rectangle(0, 0, Width, Height),
+                Color.FromArgb(0x1B, 0x22, 0x31),
+                Color.FromArgb(0x12, 0x17, 0x22),
+                LinearGradientMode.Vertical))
+            {
+                g.FillRectangle(bgBr, 0, 0, Width, Height);
+            }
+
+            // 顶部微光流光高光带
+            using (LinearGradientBrush topGlow = new LinearGradientBrush(
+                new Rectangle(40, 0, Width - 80, 2),
+                Color.FromArgb(0, 0x38, 0xBD, 0xF8),
+                Color.FromArgb(90, 0x60, 0xA5, 0xFA),
+                LinearGradientMode.Horizontal))
+            {
+                ColorBlend cb = new ColorBlend();
+                cb.Colors = new Color[]
+                {
+                    Color.FromArgb(0, 0x38, 0xBD, 0xF8),
+                    Color.FromArgb(115, 0x60, 0xA5, 0xFA),
+                    Color.FromArgb(0, 0x38, 0xBD, 0xF8),
+                };
+                cb.Positions = new float[] { 0f, 0.5f, 1f };
+                topGlow.InterpolationColors = cb;
+                g.FillRectangle(topGlow, 40, 0, Width - 80, 2);
+            }
+
+            // 外框细腻描边
+            using (GraphicsPath borderPath = RoundRect(new Rectangle(0, 0, Width - 1, Height - 1), 14))
+            using (Pen border = new Pen(Color.FromArgb(0x30, 0x3B, 0x52), 1.1f))
             {
                 g.DrawPath(border, borderPath);
             }
 
-            // 律动条圆角徽章
-            using (GraphicsPath bp = RoundRect(new Rectangle(12, 12, 26, 26), 7))
-            using (SolidBrush badgeBg = new SolidBrush(Color.FromArgb(0x1C, 0x22, 0x30)))
+            // 2. 左侧 5 柱对称声波圆角徽章
+            Rectangle waveBox = new Rectangle(14, 12, 28, 28);
+            using (GraphicsPath bp = RoundRect(waveBox, 8))
+            using (SolidBrush badgeBg = new SolidBrush(Color.FromArgb(0x21, 0x2A, 0x3E)))
+            using (Pen badgeBd = new Pen(Color.FromArgb(0x32, 0x41, 0x5E), 1f))
             {
                 g.FillPath(badgeBg, bp);
+                g.DrawPath(badgeBd, bp);
             }
-            Color eqColor = _playing ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0x8A, 0x94, 0xA6);
-            using (SolidBrush eqBr = new SolidBrush(eqColor))
-            {
-                int[] hs = _playing
-                    ? new int[] { 5 + ((_eqTick * 3) % 10), 7 + ((_eqTick * 5 + 3) % 9), 5 + ((_eqTick * 4 + 6) % 10) }
-                    : new int[] { 6, 10, 7 };
-                for (int i = 0; i < 3; i++)
+            int[] baseH = _playing
+                ? new int[]
                 {
-                    g.FillRectangle(eqBr, 17 + i * 6, 33 - hs[i], 3, hs[i]);
+                    4 + ((_eqTick * 2) % 6),
+                    8 + ((_eqTick * 3 + 2) % 8),
+                    11 + ((_eqTick * 2 + 4) % 7),
+                    7 + ((_eqTick * 3 + 5) % 8),
+                    4 + ((_eqTick * 2 + 1) % 6),
+                }
+                : new int[] { 4, 8, 13, 8, 4 };
+            Color waveTop = _playing ? Color.FromArgb(0x38, 0xBD, 0xF8) : Color.FromArgb(0x7C, 0x8A, 0xA2);
+            Color waveBot = _playing ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0x64, 0x74, 0x8B);
+            using (LinearGradientBrush wb = new LinearGradientBrush(waveBox, waveTop, waveBot, LinearGradientMode.Vertical))
+            {
+                for (int i = 0; i < 5; i++)
+                {
+                    int bh = baseH[i];
+                    int bx = 19 + i * 4;
+                    int by = 26 - bh / 2;
+                    using (GraphicsPath pill = RoundRect(new Rectangle(bx, by, 2, bh), 1))
+                    {
+                        g.FillPath(wb, pill);
+                    }
                 }
             }
 
-            // 状态文字
-            using (Font f = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Regular))
-            using (SolidBrush txtBr = new SolidBrush(Color.FromArgb(0xE2, 0xE8, 0xF0)))
-            using (StringFormat lsf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+            // 3. 双色状态文字：「播放中」亮白 + 「· 40/1150」冷灰
+            string leftPart = _status;
+            string rightPart = "";
+            int dotIdx = _status.IndexOf('·');
+            if (dotIdx > 0)
             {
-                g.DrawString(_status, f, txtBr, new RectangleF(46, 10, 118, 30), lsf);
+                leftPart = _status.Substring(0, dotIdx).Trim();
+                rightPart = " " + _status.Substring(dotIdx).Trim();
+            }
+            using (Font fMain = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold))
+            using (Font fSub = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Regular))
+            using (SolidBrush brMain = new SolidBrush(Color.FromArgb(0xF1, 0xF5, 0xF9)))
+            using (SolidBrush brSub = new SolidBrush(Color.FromArgb(0x94, 0xA3, 0xB8)))
+            using (StringFormat lsf = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
+            {
+                SizeF szMain = g.MeasureString(leftPart, fMain, 120, lsf);
+                g.DrawString(leftPart, fMain, brMain, new RectangleF(48, 10, szMain.Width + 2, 32), lsf);
+                if (!string.IsNullOrEmpty(rightPart))
+                {
+                    float rx = 48 + szMain.Width - 2;
+                    g.DrawString(rightPart, fSub, brSub, new RectangleF(rx, 11, Math.Max(10, 166 - rx), 30), lsf);
+                }
             }
 
-            // 8 个矢量按钮（与主程序 MiniPlayerForm 保持一致的高清圆角风格）
+            // 细腻竖向分隔线
+            using (Pen divPen = new Pen(Color.FromArgb(0x2D, 0x37, 0x4A), 1f))
+            {
+                g.DrawLine(divPen, 172, 17, 172, 35);
+            }
+
+            // 4. 8 个高清矢量控制按钮
             for (int i = 0; i < _btns.Length; i++)
             {
                 Rectangle r = _btns[i];
                 bool hov = (_hoverBtn == i);
-                bool isPlayBtn = (i == 1);
-                bool isRateBtn = (i == 3);
-                bool isLyricOn = (i == 4 && _showLyric);
-                if (hov || isPlayBtn || isRateBtn || isLyricOn)
-                {
-                    Color bg = i == 7 && hov
-                        ? Color.FromArgb(0x5A, 0x22, 0x28)
-                        : (isLyricOn ? Color.FromArgb(0x3B, 0x2E, 0x16) : (hov ? Color.FromArgb(0x28, 0x31, 0x42) : Color.FromArgb(0x1D, 0x23, 0x30)));
-                    using (GraphicsPath rp = RoundRect(r, 7))
-                    using (SolidBrush br = new SolidBrush(bg))
-                    {
-                        g.FillPath(br, rp);
-                        if (isPlayBtn || isRateBtn || isLyricOn)
-                        {
-                            Color bd = isLyricOn ? Color.FromArgb(0xD9, 0x77, 0x06) : Color.FromArgb(0x37, 0x41, 0x56);
-                            using (Pen p = new Pen(bd, 1f)) g.DrawPath(p, rp);
-                        }
-                    }
-                }
                 int cx = r.X + r.Width / 2;
                 int cy = r.Y + r.Height / 2;
-                Color fg = isLyricOn ? Color.FromArgb(0xFB, 0xBF, 0x24) : (isPlayBtn ? Color.FromArgb(0xF8, 0xFA, 0xFC) : Color.FromArgb(0xB8, 0xC4, 0xD8));
-                if (i == 0)
+
+                if (i == 1)
                 {
-                    using (Pen p = new Pen(fg, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    // 圆形蓝青流光播放/暂停主按钮 + 外圈柔光
+                    Rectangle halo = new Rectangle(r.X - 3, r.Y - 3, r.Width + 6, r.Height + 6);
+                    using (SolidBrush glowBr = new SolidBrush(Color.FromArgb(hov ? 68 : 42, 0x38, 0xBD, 0xF8)))
                     {
-                        g.DrawLine(p, cx + 2, cy - 4, cx - 2, cy);
-                        g.DrawLine(p, cx - 2, cy, cx + 2, cy + 4);
+                        g.FillEllipse(glowBr, halo);
                     }
-                }
-                else if (i == 1)
-                {
-                    using (SolidBrush fb = new SolidBrush(fg))
+                    using (LinearGradientBrush playGrad = new LinearGradientBrush(
+                        r,
+                        hov ? Color.FromArgb(0x4F, 0xCE, 0xFF) : Color.FromArgb(0x38, 0xBD, 0xF8),
+                        hov ? Color.FromArgb(0x3B, 0x82, 0xF6) : Color.FromArgb(0x25, 0x63, 0xEB),
+                        LinearGradientMode.ForwardDiagonal))
+                    {
+                        g.FillEllipse(playGrad, r);
+                    }
+                    using (Pen rim = new Pen(Color.FromArgb(110, 0xBA, 0xE6, 0xFD), 1f))
+                    {
+                        g.DrawEllipse(rim, r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f);
+                    }
+                    using (SolidBrush fb = new SolidBrush(Color.White))
                     {
                         if (_playing)
                         {
-                            g.FillRectangle(fb, cx - 4, cy - 5, 3, 10);
-                            g.FillRectangle(fb, cx + 1, cy - 5, 3, 10);
+                            using (GraphicsPath b1 = RoundRect(new Rectangle(cx - 5, cy - 6, 3, 12), 1))
+                            using (GraphicsPath b2 = RoundRect(new Rectangle(cx + 2, cy - 6, 3, 12), 1))
+                            {
+                                g.FillPath(fb, b1);
+                                g.FillPath(fb, b2);
+                            }
                         }
                         else
                         {
-                            Point[] tri = new Point[] { new Point(cx - 3, cy - 5), new Point(cx - 3, cy + 5), new Point(cx + 5, cy) };
+                            Point[] tri = new Point[] { new Point(cx - 3, cy - 6), new Point(cx - 3, cy + 6), new Point(cx + 6, cy) };
                             g.FillPolygon(fb, tri);
                         }
                     }
+                    continue;
                 }
-                else if (i == 2)
+
+                if (i == 3)
                 {
-                    using (Pen p = new Pen(fg, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    // 倍速胶囊按钮：亮青蓝边框 + 磨砂底
+                    bool activeRate = hov || _rateMenuOpen;
+                    using (GraphicsPath rp = RoundRect(r, 8))
+                    using (SolidBrush bg = new SolidBrush(activeRate ? Color.FromArgb(0x22, 0x31, 0x4A) : Color.FromArgb(0x1B, 0x25, 0x38)))
+                    using (Pen bd = new Pen(activeRate ? Color.FromArgb(0x38, 0xBD, 0xF8) : Color.FromArgb(0x47, 0x7A, 0xB8), activeRate ? 1.4f : 1.15f))
                     {
-                        g.DrawLine(p, cx - 2, cy - 4, cx + 2, cy);
-                        g.DrawLine(p, cx + 2, cy, cx - 2, cy + 4);
+                        g.FillPath(bg, rp);
+                        g.DrawPath(bd, rp);
                     }
-                }
-                else if (i == 3)
-                {
-                    using (Font rf = new Font("Consolas", 8.8f, FontStyle.Regular))
-                    using (SolidBrush rb = new SolidBrush(Color.FromArgb(0xE2, 0xE8, 0xF0)))
-                    using (StringFormat rsf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                    using (Font rf = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Regular))
+                    using (SolidBrush rb = new SolidBrush(Color.FromArgb(0xF1, 0xF5, 0xF9)))
+                    using (StringFormat rsf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
                     {
-                        g.DrawString(_rate.ToString("0.0", CultureInfo.InvariantCulture) + "x ▾", rf, rb, r, rsf);
+                        g.DrawString(_rate.ToString("0.0", CultureInfo.InvariantCulture) + "x", rf, rb, new RectangleF(r.X + 9, r.Y, r.Width - 20, r.Height), rsf);
                     }
-                }
-                else if (i == 4)
-                {
-                    using (Pen p = new Pen(fg, 1.3f))
-                    using (GraphicsPath lp = RoundRect(new Rectangle(cx - 7, cy - 5, 14, 10), 2))
+                    // 实心小三角下拉箭头
+                    int ax = r.Right - 14;
+                    int ay = cy - 1;
+                    using (SolidBrush ab = new SolidBrush(Color.FromArgb(0xCB, 0xD5, 0xE1)))
                     {
-                        g.DrawPath(p, lp);
+                        g.FillPolygon(ab, new Point[] { new Point(ax - 3, ay), new Point(ax + 4, ay), new Point(ax, ay + 4) });
+                    }
+                    continue;
+                }
+
+                if (i == 4)
+                {
+                    // 独立桌面歌词按钮：开启时琥珀金发光边框 + 聊天气泡字幕图标
+                    using (GraphicsPath rp = RoundRect(r, 8))
+                    {
+                        Color bg = _showLyric
+                            ? Color.FromArgb(hov ? 0x46 : 0x36, 0x2A, 0x14)
+                            : (hov ? Color.FromArgb(0x26, 0x30, 0x42) : Color.FromArgb(0x1B, 0x22, 0x30));
+                        Color bd = _showLyric
+                            ? Color.FromArgb(0xF5, 0x9E, 0x0B)
+                            : (hov ? Color.FromArgb(0x47, 0x55, 0x69) : Color.FromArgb(0x2E, 0x38, 0x4B));
+                        using (SolidBrush br = new SolidBrush(bg)) g.FillPath(br, rp);
+                        using (Pen p = new Pen(bd, _showLyric ? 1.35f : 1f)) g.DrawPath(p, rp);
+                    }
+                    Color fg4 = _showLyric ? Color.FromArgb(0xFB, 0xBF, 0x24) : Color.FromArgb(0x94, 0xA3, 0xB8);
+                    using (Pen p = new Pen(fg4, 1.35f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    using (GraphicsPath bubble = RoundRect(new Rectangle(cx - 7, cy - 6, 14, 10), 2))
+                    {
+                        g.DrawPath(p, bubble);
                         g.DrawLine(p, cx - 4, cy - 2, cx + 4, cy - 2);
-                        g.DrawLine(p, cx - 4, cy + 2, cx + 2, cy + 2);
+                        g.DrawLine(p, cx - 4, cy + 1, cx + 1, cy + 1);
+                        // 气泡小角标
+                        g.DrawLine(p, cx - 3, cy + 4, cx - 5, cy + 7);
+                        g.DrawLine(p, cx - 5, cy + 7, cx, cy + 4);
                     }
+                    continue;
                 }
-                else if (i == 5)
+
+                if (i == 5)
                 {
-                    using (Pen p = new Pen(fg, 1.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    // 隐藏到托盘卡片按钮
+                    using (GraphicsPath rp = RoundRect(r, 8))
+                    using (SolidBrush br = new SolidBrush(hov ? Color.FromArgb(0x28, 0x33, 0x47) : Color.FromArgb(0x1C, 0x23, 0x32)))
+                    using (Pen bd = new Pen(hov ? Color.FromArgb(0x47, 0x55, 0x69) : Color.FromArgb(0x2E, 0x38, 0x4B), 1f))
+                    {
+                        g.FillPath(br, rp);
+                        g.DrawPath(bd, rp);
+                    }
+                    using (Pen p = new Pen(hov ? Color.FromArgb(0xF1, 0xF5, 0xF9) : Color.FromArgb(0x94, 0xA3, 0xB8), 1.45f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     {
                         g.DrawLine(p, cx, cy - 5, cx, cy + 2);
                         g.DrawLine(p, cx - 3, cy - 1, cx, cy + 2);
                         g.DrawLine(p, cx + 3, cy - 1, cx, cy + 2);
                         g.DrawLine(p, cx - 5, cy + 5, cx + 5, cy + 5);
                     }
+                    continue;
+                }
+
+                // 其余轻量图标按钮（0: 上一章, 2: 下一章, 6: 打开主程序, 7: 关闭）
+                if (hov)
+                {
+                    using (GraphicsPath rp = RoundRect(r, 7))
+                    using (SolidBrush br = new SolidBrush(i == 7 ? Color.FromArgb(0x5A, 0x22, 0x28) : Color.FromArgb(0x26, 0x30, 0x42)))
+                    {
+                        g.FillPath(br, rp);
+                    }
+                }
+                Color fg = hov
+                    ? (i == 7 ? Color.FromArgb(0xFC, 0xA5, 0xA5) : Color.FromArgb(0xF8, 0xFA, 0xFC))
+                    : Color.FromArgb(0x94, 0xA3, 0xB8);
+                if (i == 0)
+                {
+                    using (Pen p = new Pen(fg, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        g.DrawLine(p, cx + 2, cy - 4, cx - 2, cy);
+                        g.DrawLine(p, cx - 2, cy, cx + 2, cy + 4);
+                    }
+                }
+                else if (i == 2)
+                {
+                    using (Pen p = new Pen(fg, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        g.DrawLine(p, cx - 2, cy - 4, cx + 2, cy);
+                        g.DrawLine(p, cx + 2, cy, cx - 2, cy + 4);
+                    }
                 }
                 else if (i == 6)
                 {
-                    using (Pen p = new Pen(fg, 1.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    using (Pen p = new Pen(fg, 1.45f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     {
                         g.DrawLine(p, cx - 4, cy + 4, cx + 4, cy - 4);
                         g.DrawLine(p, cx + 1, cy - 4, cx + 4, cy - 4);
@@ -1770,7 +1972,7 @@ namespace PackLeader
                 }
                 else if (i == 7)
                 {
-                    using (Pen p = new Pen(fg, 1.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    using (Pen p = new Pen(fg, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     {
                         g.DrawLine(p, cx - 4, cy - 4, cx + 4, cy + 4);
                         g.DrawLine(p, cx + 4, cy - 4, cx - 4, cy + 4);
@@ -1778,17 +1980,33 @@ namespace PackLeader
                 }
             }
 
-            // 底部进度条
-            using (SolidBrush track = new SolidBrush(Color.FromArgb(0x22, 0x28, 0x34)))
+            // 5. 底部流光进度条 + 发光青色进度圆点
+            int trackY = Height - 4;
+            using (SolidBrush track = new SolidBrush(Color.FromArgb(0x23, 0x2C, 0x3E)))
             {
-                g.FillRectangle(track, 0, Height - 3, Width, 3);
+                g.FillRectangle(track, 10, trackY, Width - 20, 3);
             }
-            int fillW = (int)Math.Round(Width * Math.Max(0, Math.Min(100, _progress)) / 100.0);
-            if (fillW > 0)
+            int fillW = (int)Math.Round((Width - 20) * Math.Max(0, Math.Min(100, _progress)) / 100.0);
+            if (fillW > 1)
             {
-                using (SolidBrush fill = new SolidBrush(Color.FromArgb(0x3B, 0x82, 0xF6)))
+                Rectangle fillRect = new Rectangle(10, trackY, fillW, 3);
+                using (LinearGradientBrush fillGrad = new LinearGradientBrush(
+                    fillRect,
+                    Color.FromArgb(0x25, 0x63, 0xEB),
+                    Color.FromArgb(0x38, 0xBD, 0xF8),
+                    LinearGradientMode.Horizontal))
                 {
-                    g.FillRectangle(fill, 0, Height - 3, fillW, 3);
+                    g.FillRectangle(fillGrad, fillRect);
+                }
+                int dotX = Math.Min(Width - 14, 10 + fillW);
+                int dotY = trackY + 1;
+                using (SolidBrush dotGlow = new SolidBrush(Color.FromArgb(95, 0x38, 0xBD, 0xF8)))
+                {
+                    g.FillEllipse(dotGlow, dotX - 5, dotY - 5, 10, 10);
+                }
+                using (SolidBrush dotCore = new SolidBrush(Color.FromArgb(0x7D, 0xD3, 0xFC)))
+                {
+                    g.FillEllipse(dotCore, dotX - 3, dotY - 3, 6, 6);
                 }
             }
         }

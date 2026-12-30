@@ -1,12 +1,16 @@
 // verify_bilingual.mjs — 校验「逐句三层」双语精读章节
 // 用法: node verify_bilingual.mjs <源txt> <章节md> [--strict]
 //
+// 支持两种句块写法（自动识别）：
+//   A. 有编号（旧）：### §N + #### N-M 标题
+//   B. 无编号（新，推荐）：中文原句 → > 英译 → **词汇精解** 三层，句间空行，段落间用 --- 分隔
+//      正文里不出现任何 §N / N-M 序号
+//
 // 检查：
 //   1. 句块数 = 源文切分句数
 //   2. 中文逐句比对源文：0 差异（逐字一致）
-//   3. 每个 #### N-M 块有 1 条英文译文（> 开头）
+//   3. 每个句块有 1 条英文译文（> 开头）
 //   4. 每个块有 **词汇精解** 且词条 ≥ 2 条
-//   5. 编号连续、段号不越界
 // 退出码：0 = 全通过；1 = 有硬错误
 
 import { readFileSync } from 'node:fs'
@@ -87,29 +91,47 @@ if (mdLines[0] && mdLines[0].trim() === '---') {
 const blocks = []
 let cur = null
 let mode = 'idle'
+
+function newBlock(id) {
+  cur = { id: id || String(blocks.length + 1), cn: [], en: [], vocab: 0, hasVocabHead: false }
+  blocks.push(cur)
+  mode = 'cn'
+}
+
 for (let i = start; i < mdLines.length; i++) {
   const t = mdLines[i].trim()
   if (t.startsWith('## 本章精读小结') || t.startsWith('## 精读小结')) break
 
+  // ---- 旧格式：编号标题 ----
   const mId = /^####\s+(\S+)\s*$/.exec(t)
   if (mId) {
-    cur = { id: mId[1], cn: [], en: [], vocab: 0, hasVocabHead: false }
-    blocks.push(cur)
-    mode = 'cn'
+    newBlock(mId[1])
     continue
   }
-  if (!cur) continue
   if (t.startsWith('### ')) continue
   if (t === '') continue
   if (t === '---') continue
   if (t.startsWith('# ')) continue
   if (t.startsWith('**词汇精解**')) {
+    if (!cur) continue
     cur.hasVocabHead = true
     mode = 'vocab'
     continue
   }
+  // ---- 没有任何块时的正文行：新格式的第一句 ----
+  if (!cur) {
+    if (t.startsWith('>') || t.startsWith('- ') || t.startsWith('* ') || t.startsWith('|')) continue
+    newBlock()
+    cur.cn.push(t)
+    continue
+  }
+  // ---- 词条区 ----
   if (mode === 'vocab') {
-    if (t.startsWith('- ') || t.startsWith('* ')) cur.vocab++
+    if (t.startsWith('- ') || t.startsWith('* ')) { cur.vocab++; continue }
+    if (t.startsWith('>') || t.startsWith('|') || t.startsWith('***')) continue
+    // 词条区之后又出现正文行 = 下一个句块（无编号格式）
+    newBlock()
+    cur.cn.push(t)
     continue
   }
   if (t.startsWith('> ')) {

@@ -70,6 +70,7 @@ function callBookHost<T>(cmd: Record<string, unknown>, expectType: string, timeo
   })
 }
 import {
+  DEFAULT_CLOUD_TTS_VOICES,
   buildParagraphLyricModel,
   getChunkWeightSpan,
   listReaderVoices,
@@ -77,14 +78,19 @@ import {
   pickOfflineFallbackVoice,
   queryEdgeTtsStatus,
   requestBackendTts,
-  requestInstallEdgeTts,
   requestInstallSapiAdapter,
   resolveLyricProgressAtWeight,
   sanitizeTtsText,
+  saveCloudTtsConfig,
   splitParagraphForTtsWithOffsets,
+  testCloudTtsConfig,
   trackAudioElementProgress,
   trackUtteranceProgress,
+  type CloudTtsConfigView,
+  type CloudTtsProviderView,
+  type CloudTtsVoice,
   type ReaderVoice,
+  type TtsProtocol,
 } from '../tts'
 import { FloatingLyricBar } from './FloatingLyricBar'
 
@@ -333,15 +339,56 @@ export function NovelPanel({
   const [voices, setVoices] = useState<ReaderVoice[]>(() => listReaderVoices())
   const [voiceId, setVoiceId] = useState<string>(loadTtsVoiceId)
   const [ttsRate, setTtsRate] = useState<number>(loadTtsRate)
+  const ttsRateRef = useRef<number>(ttsRate)
+  ttsRateRef.current = ttsRate
   const [ttsAutoNext, setTtsAutoNext] = useState<boolean>(loadTtsAutoNext)
-  const [edgeCliReady, setEdgeCliReady] = useState<boolean>(false)
+  const [cloudTtsConfig, setCloudTtsConfig] = useState<CloudTtsConfigView>({
+    configured: false,
+    endpoint: 'https://api.deepseek.com/v1/tools/tts',
+    hasApiKey: false,
+    apiKeyMasked: '',
+    model: '',
+    voices: '',
+    protocol: 'deepseek',
+    activeProvider: 'deepseek',
+    providers: [
+      {
+        id: 'deepseek',
+        name: 'DeepSeek',
+        protocol: 'deepseek',
+        endpoint: 'https://api.deepseek.com/v1/tools/tts',
+        hasApiKey: false,
+        apiKeyMasked: '',
+        model: '',
+        voices: '',
+      },
+      {
+        id: 'doubao',
+        name: '豆包语音',
+        protocol: 'doubao',
+        endpoint: 'https://voice.cn-beijing.volces.com/api/v3/text-to-speech',
+        hasApiKey: false,
+        apiKeyMasked: '',
+        model: 'doubao-seed-tts-3.0',
+        voices: '',
+      },
+    ],
+  })
+  const [cloudTtsVoices, setCloudTtsVoices] = useState<CloudTtsVoice[]>(DEFAULT_CLOUD_TTS_VOICES)
+  const [ttsConfigModalOpen, setTtsConfigModalOpen] = useState(false)
+  const [ttsCfgDrafts, setTtsCfgDrafts] = useState<Array<CloudTtsProviderView & { newApiKey: string }>>([])
+  const [ttsCfgActiveId, setTtsCfgActiveId] = useState('deepseek')
+  const [ttsCfgSaving, setTtsCfgSaving] = useState(false)
+  const [ttsCfgTesting, setTtsCfgTesting] = useState(false)
+  const [ttsCfgTestResult, setTtsCfgTestResult] = useState<{ ok: boolean; msg: string } | null>(null)
+  const [ttsCfgError, setTtsCfgError] = useState('')
+  const testAudioRef = useRef<HTMLAudioElement | null>(null)
   const [sapiVoices, setSapiVoices] = useState<Array<{ id: string; label: string; lang: string }>>([])
   const [win11NaturalVoices, setWin11NaturalVoices] = useState<string[]>([])
   const [needsSapiBridge, setNeedsSapiBridge] = useState<boolean>(false)
   const [installingSapi, setInstallingSapi] = useState<boolean>(false)
   const autoBridgeTriedRef = useRef<boolean>(false)
-  const [installingTts, setInstallingTts] = useState<boolean>(false)
-  const [ttsMenu, setTtsMenu] = useState<'voice' | 'rate' | null>(null)
+  const [ttsMenu, setTtsMenu] = useState<'voice' | 'rate' | 'paper' | 'more' | null>(null)
   const [miniShowLyric, setMiniShowLyric] = useState<boolean>(() => {
     try {
       return localStorage.getItem('pl.novel.miniLyric') === '1'
@@ -389,9 +436,11 @@ export function NovelPanel({
     moved: boolean
   } | null>(null)
   const ttsRunIdRef = useRef(0)
+  const lastHandoffAtRef = useRef(0)
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null)
   const autoStartNextRef = useRef(false)
   const paraRefs = useRef<Map<number, HTMLElement>>(new Map())
+  const readerBarRef = useRef<HTMLDivElement>(null)
   const ttsBarRef = useRef<HTMLDivElement>(null)
   const prevMinimizedRef = useRef(minimized)
   // 后台迷你播放器驻留开关：开启后台播放后，即使点击「查看面板」展开阅读界面，后台播放器仍持续保留，直到手动点迷你播放器上的关闭按钮
@@ -1007,22 +1056,23 @@ export function NovelPanel({
     }
   }, [])
 
-  // 检测后端 edge-tts 与 Windows SAPI5 离线自然语音状态
+  // 检测后端收费在线 TTS 配置与 Windows SAPI5 离线自然语音状态
   useEffect(() => {
     let alive = true
     void queryEdgeTtsStatus().then((st) => {
       if (!alive) return
-      setEdgeCliReady(st.installed)
+      setCloudTtsConfig(st.cloudConfig)
+      setCloudTtsVoices(st.cloudVoices)
       setSapiVoices(st.sapiVoices)
       setWin11NaturalVoices(st.win11NaturalVoices)
       setNeedsSapiBridge(st.needsSapiBridge)
-      const list = listReaderVoices(st.sapiVoices)
+      const list = listReaderVoices(st.sapiVoices, st.cloudVoices)
       setVoices(list)
       setVoiceId((cur) => {
-        if (cur && (!cur.startsWith('edge:') || st.installed) && !cur.startsWith('kokoro:')) {
+        if (cur && !cur.startsWith('edge:') && !cur.startsWith('kokoro:') && list.some((v) => v.id === cur)) {
           return cur
         }
-        const picked = pickDefaultVoice(list, undefined, { edgeCliReady: st.installed })
+        const picked = pickDefaultVoice(list, undefined, { cloudConfigured: st.cloudConfig.configured })
         return picked ? picked.id : cur
       })
     })
@@ -1035,7 +1085,10 @@ export function NovelPanel({
   useEffect(() => {
     if (!ttsMenu) return
     const onDocDown = (e: MouseEvent) => {
-      if (ttsBarRef.current && !ttsBarRef.current.contains(e.target as Node)) {
+      const target = e.target as Node
+      const inTts = ttsBarRef.current?.contains(target) ?? false
+      const inReader = readerBarRef.current?.contains(target) ?? false
+      if (!inTts && !inReader) {
         setTtsMenu(null)
       }
     }
@@ -1043,13 +1096,13 @@ export function NovelPanel({
     return () => window.removeEventListener('mousedown', onDocDown)
   }, [ttsMenu])
 
-  // 监听 WebView2 异步加载微软神经语音列表
+  // 监听本机系统离线语音列表变化
   useEffect(() => {
     const refreshVoices = () => {
-      const list = listReaderVoices(sapiVoices)
+      const list = listReaderVoices(sapiVoices, cloudTtsVoices)
       setVoices(list)
       setVoiceId((cur) => {
-        const picked = pickDefaultVoice(list, cur, { edgeCliReady })
+        const picked = pickDefaultVoice(list, cur, { cloudConfigured: cloudTtsConfig.configured })
         return picked ? picked.id : cur
       })
     }
@@ -1059,7 +1112,7 @@ export function NovelPanel({
       synth.addEventListener?.('voiceschanged', refreshVoices)
       return () => synth.removeEventListener?.('voiceschanged', refreshVoices)
     }
-  }, [edgeCliReady, sapiVoices])
+  }, [cloudTtsConfig.configured, cloudTtsVoices, sapiVoices])
 
   const stopTts = useCallback(() => {
     ttsRunIdRef.current++
@@ -1312,8 +1365,8 @@ export function NovelPanel({
   }, [activeBookId, selectedChapter?.num, effectivePreview?.loading, effectivePreview?.chapter])
 
   const activeVoice = useMemo(
-    () => pickDefaultVoice(voices, voiceId, { edgeCliReady }),
-    [voices, voiceId, edgeCliReady],
+    () => pickDefaultVoice(voices, voiceId, { cloudConfigured: cloudTtsConfig.configured }),
+    [voices, voiceId, cloudTtsConfig.configured],
   )
 
   /** 用本机 speechSynthesis 朗读一段子句 */
@@ -1380,6 +1433,9 @@ export function NovelPanel({
           resolve()
           return
         }
+        if (audio.dataset.plRateMode === 'client') {
+          audio.playbackRate = ttsRateRef.current
+        }
         ttsAudioRef.current = audio
         if (lyricTrackerOffRef.current) lyricTrackerOffRef.current()
         const offTrack = onRatio ? trackAudioElementProgress(audio, onRatio) : null
@@ -1435,12 +1491,21 @@ export function NovelPanel({
             : null
       if (!targetSource || !targetSource.paragraphs.length) return
       const chosenVoice = override?.voiceId
-        ? pickDefaultVoice(voices, override.voiceId, { edgeCliReady })
+        ? pickDefaultVoice(voices, override.voiceId, { cloudConfigured: cloudTtsConfig.configured })
         : activeVoice
       const chosenRate = override?.rate ?? ttsRate
       const safeStart = Math.max(0, Math.min(startIdx, targetSource.paragraphs.length - 1))
 
-      // 桌面壳模式下统一交由唯一独立进程 PackLeaderPlayer.exe 播放（点击朗读即独立进程，全局唯一、主程序关闭不中断）
+      // 若选中收费在线语音但尚未配置 Key，直接弹出配置窗口
+      if (chosenVoice?.group === 'cloud' && !cloudTtsConfig.configured) {
+        setTtsOpen(true)
+        setTtsNotice('尚未配置在线语音 API Key，请先填写服务商地址与 Key')
+        setTtsConfigModalOpen(true)
+        return
+      }
+
+      // 桌面壳模式下，所有离线语音（SAPI / 系统离线）与在线语音（cloud:*）统一交由唯一独立进程 PackLeaderPlayer.exe 播放（主程序关闭不中断）
+      const isCloudVoice = chosenVoice?.group === 'cloud' || (override?.voiceId ?? '').startsWith('cloud:')
       if (hasWebView()) {
         stopTts()
         ttsSourceRef.current = targetSource
@@ -1450,8 +1515,8 @@ export function NovelPanel({
         setTtsNotice('')
         setTtsState('playing')
         syncMiniPlayer({ visible: false })
-        const voiceStr = chosenVoice?.id || override?.voiceId || voiceId || 'zh-CN-YunxiNeural'
-        const engine: 'edge' | 'sapi' = voiceStr.startsWith('sapi:') ? 'sapi' : (edgeCliReady ? 'edge' : 'sapi')
+        const voiceStr = chosenVoice?.id || override?.voiceId || voiceId
+        const engine: 'cloud' | 'sapi' = isCloudVoice ? 'cloud' : 'sapi'
         const rec: LastPlaybackRecord = {
           kind: targetSource.bookId ? 'book' : 'novel',
           ...(targetSource.bookId ? { bookId: targetSource.bookId } : {}),
@@ -1472,6 +1537,7 @@ export function NovelPanel({
           /* ignore */
         }
         saveLastPlaybackShell(rec)
+        lastHandoffAtRef.current = Date.now()
         handoffStandalonePlayer({
           ...rec,
           voiceEngine: engine,
@@ -1506,9 +1572,14 @@ export function NovelPanel({
             if (cand.kind === 'hr' || !isSpeakable(cand.text)) continue
             queued++
             if (prefetchMap.has(j)) continue
-            const p = requestBackendTts(sanitizeTtsText(cand.text), voiceName, chosenRate).then(({ dataUrl }) => {
+            const p = requestBackendTts(sanitizeTtsText(cand.text), voiceName, ttsRateRef.current).then(({ dataUrl }) => {
               const audio = new Audio(dataUrl)
               audio.preload = 'auto'
+              // DeepSeek / 豆包等接口返回标准语速音频，通过 playbackRate 精确实时控制播放语速
+              if (voiceName.startsWith('cloud:') && (cloudTtsConfig.protocol === 'deepseek' || cloudTtsConfig.protocol === 'doubao')) {
+                audio.dataset.plRateMode = 'client'
+                audio.playbackRate = ttsRateRef.current
+              }
               try {
                 audio.load()
               } catch {
@@ -1548,9 +1619,8 @@ export function NovelPanel({
             el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
           }
 
-          // 后端常驻 Worker 模式（支持 Windows 离线 SAPI5 自然语音 + Edge-TTS，提前预取并预解码 Audio）
-          const backendVoice =
-            curVoice?.backendVoiceId || (curVoice?.group === 'edge-cli' ? curVoice.edgeShortName : undefined)
+          // 后端合成模式（支持收费在线 TTS 与 Windows 离线 SAPI5 自然语音，提前预取并预解码 Audio）
+          const backendVoice = curVoice?.backendVoiceId
           if (backendVoice) {
             try {
               const hadPrefetch = prefetchMap.has(i)
@@ -1571,11 +1641,7 @@ export function NovelPanel({
               const fb = pickOfflineFallbackVoice(voices)
               if (!didFallback) {
                 didFallback = true
-                if (curVoice?.group === 'edge-cli' && !edgeCliReady) {
-                  setTtsNotice(`尚未安装 edge-tts，已用系统语音（${fb?.label ?? '默认'}）播放`)
-                } else {
-                  setTtsNotice(`当前神经语音暂不可用（${reason.replace(/^：/, '') || '合成异常'}），已切换系统语音（${fb?.label ?? '默认'}）`)
-                }
+                setTtsNotice(`当前在线语音暂不可用（${reason.replace(/^：/, '') || '合成异常'}），已切换系统离线语音（${fb?.label ?? '默认'}）`)
               }
               curVoice = fb
               setTtsState('playing')
@@ -1639,7 +1705,7 @@ export function NovelPanel({
       selectedChapter,
       stopTts,
       activeVoice,
-      edgeCliReady,
+      cloudTtsConfig,
       ttsRate,
       voices,
       playAudioEl,
@@ -1689,10 +1755,13 @@ export function NovelPanel({
         const running = Boolean(m.running)
         const rec = m.record as (LastPlaybackRecord & { playing?: boolean; paused?: boolean }) | null | undefined
         if (!running) {
+          // 刚移交独立进程启动的 2 秒窗口内忽略尚未拉起时的 running:false 竞态回报
+          if (Date.now() - lastHandoffAtRef.current < 2000) return
           setTtsState('idle')
           setTtsParaIdx(-1)
           return
         }
+        lastHandoffAtRef.current = 0
         if (rec && typeof rec.paraIdx === 'number' && rec.bookTitle) {
           const nextState = rec.paused ? 'paused' : rec.playing === false ? 'idle' : 'playing'
           setTtsState(nextState)
@@ -1924,6 +1993,7 @@ export function NovelPanel({
 
   const handleRateChange = (nextRate: number) => {
     setTtsRate(nextRate)
+    ttsRateRef.current = nextRate
     setTtsMenu(null)
     try {
       localStorage.setItem('pl.novel.ttsRate', String(nextRate))
@@ -1931,8 +2001,14 @@ export function NovelPanel({
       /* ignore */
     }
     if (ttsState === 'playing' || ttsState === 'paused' || ttsState === 'loading') {
+      // 桌面壳模式下统一由独立进程 PackLeaderPlayer.exe 播放，实时同步语速
       if (hasWebView()) {
         sendStandalonePlayerCmd(`rate:${nextRate}`)
+        return
+      }
+      // DeepSeek 等前端控速音频：直接实时修改 playbackRate，0 延迟立刻生效且不断句
+      if (ttsAudioRef.current && ttsAudioRef.current.dataset.plRateMode === 'client') {
+        ttsAudioRef.current.playbackRate = nextRate
         return
       }
       const idx = Math.max(0, ttsParaIdx)
@@ -1985,19 +2061,220 @@ export function NovelPanel({
     startTtsFrom(startIdx)
   }
 
-  const handleInstallTts = async () => {
-    if (installingTts) return
-    setInstallingTts(true)
+  const openTtsConfigModal = () => {
     setTtsMenu(null)
-    setTtsNotice('正在通过 pip 安装微软在线神经语音（edge-tts），请稍候…')
-    const res = await requestInstallEdgeTts((msg) => setTtsNotice(msg))
-    setInstallingTts(false)
-    if (res.ok) {
-      setEdgeCliReady(true)
-      setTtsNotice(`在线神经语音已就绪（${res.message}），可直接切换云希/晓晓等音色`)
-    } else {
-      setTtsNotice(`安装失败：${res.message}`)
+    const srcList: CloudTtsProviderView[] =
+      cloudTtsConfig.providers && cloudTtsConfig.providers.length > 0
+        ? cloudTtsConfig.providers
+        : [
+            {
+              id: cloudTtsConfig.activeProvider || 'deepseek',
+              name: cloudTtsConfig.protocol === 'doubao' ? '豆包语音' : cloudTtsConfig.protocol === 'deepseek' ? 'DeepSeek' : '自定义服务',
+              protocol: cloudTtsConfig.protocol,
+              endpoint: cloudTtsConfig.endpoint || 'https://api.deepseek.com/v1/tools/tts',
+              hasApiKey: cloudTtsConfig.hasApiKey,
+              apiKeyMasked: cloudTtsConfig.apiKeyMasked,
+              model: cloudTtsConfig.model || '',
+              voices: cloudTtsConfig.voices || '',
+            },
+          ]
+    setTtsCfgDrafts(srcList.map((p) => ({ ...p, newApiKey: '' })))
+    setTtsCfgActiveId(
+      srcList.some((p) => p.id === cloudTtsConfig.activeProvider)
+        ? cloudTtsConfig.activeProvider
+        : srcList[0]!.id,
+    )
+    setTtsCfgError('')
+    setTtsCfgTestResult(null)
+    setTtsConfigModalOpen(true)
+  }
+
+  const handleTestCloudTts = async () => {
+    const activeDraft = ttsCfgDrafts.find((p) => p.id === ttsCfgActiveId) ?? ttsCfgDrafts[0]
+    if (!activeDraft || ttsCfgTesting) return
+    if (!activeDraft.endpoint.trim()) {
+      setTtsCfgTestResult({ ok: false, msg: '请先填写服务商接口地址（Endpoint）' })
+      return
     }
+    if (!activeDraft.hasApiKey && !activeDraft.newApiKey.trim()) {
+      setTtsCfgTestResult({ ok: false, msg: '请先填写 API Key 再测试' })
+      return
+    }
+    if (testAudioRef.current) {
+      try {
+        testAudioRef.current.pause()
+      } catch {
+        /* ignore */
+      }
+      testAudioRef.current = null
+    }
+    setTtsCfgTesting(true)
+    setTtsCfgTestResult(null)
+    const res = await testCloudTtsConfig({
+      providerId: activeDraft.id,
+      endpoint: activeDraft.endpoint.trim(),
+      ...(activeDraft.newApiKey.trim() ? { apiKey: activeDraft.newApiKey.trim() } : {}),
+      protocol: activeDraft.protocol,
+      model: activeDraft.model.trim(),
+      voices: activeDraft.voices.trim(),
+    })
+    setTtsCfgTesting(false)
+    if (!res.ok || !res.dataUrl) {
+      setTtsCfgTestResult({ ok: false, msg: res.error || '试听失败' })
+      return
+    }
+    const kb = Math.max(1, Math.round((res.bytes ?? 0) / 1024))
+    setTtsCfgTestResult({ ok: true, msg: `✓ 连接成功（${kb} KB 音频），正在播放试听…` })
+    try {
+      const audio = new Audio(res.dataUrl)
+      testAudioRef.current = audio
+      audio.onended = () => {
+        if (testAudioRef.current === audio) testAudioRef.current = null
+      }
+      await audio.play()
+    } catch {
+      setTtsCfgTestResult({ ok: true, msg: `✓ 接口对接成功（已返回 ${kb} KB 音频）` })
+    }
+  }
+
+  const handleQuickSwitchCloudProvider = async (providerId: string) => {
+    if (!providerId || providerId === cloudTtsConfig.activeProvider) return
+    const list = cloudTtsConfig.providers ?? []
+    if (!list.length) return
+    const res = await saveCloudTtsConfig({
+      activeProvider: providerId,
+      providers: list.map((p) => ({
+        id: p.id,
+        name: p.name,
+        protocol: p.protocol,
+        endpoint: p.endpoint,
+        model: p.model,
+        voices: p.voices,
+      })),
+    })
+    if (!res.ok) return
+    if (res.cloudConfig) setCloudTtsConfig(res.cloudConfig)
+    if (res.cloudVoices) {
+      setCloudTtsVoices(res.cloudVoices)
+      const nextVoices = listReaderVoices(sapiVoices, res.cloudVoices)
+      setVoices(nextVoices)
+      if (res.cloudConfig?.configured && res.cloudVoices.length > 0) {
+        const nextId = res.cloudVoices[0]!.id
+        setVoiceId(nextId)
+        try {
+          localStorage.setItem('pl.novel.ttsVoice', nextId)
+        } catch {
+          /* ignore */
+        }
+        if (ttsState === 'playing' || ttsState === 'loading') {
+          startTtsFrom(Math.max(0, ttsParaIdx), { voiceId: nextId, keepSource: true })
+        }
+      }
+    }
+  }
+
+  const updateActiveTtsDraft = (patch: Partial<CloudTtsProviderView & { newApiKey: string }>) => {
+    setTtsCfgDrafts((list) => list.map((p) => (p.id === ttsCfgActiveId ? { ...p, ...patch } : p)))
+  }
+
+  const addTtsProviderDraft = (preset: TtsProtocol) => {
+    const id = `${preset}-${Date.now().toString(36).slice(-4)}`
+    const item: CloudTtsProviderView & { newApiKey: string } =
+      preset === 'doubao'
+        ? {
+            id,
+            name: '豆包语音',
+            protocol: 'doubao',
+            endpoint: 'https://voice.cn-beijing.volces.com/api/v3/text-to-speech',
+            hasApiKey: false,
+            apiKeyMasked: '',
+            model: 'doubao-seed-tts-3.0',
+            voices: '',
+            newApiKey: '',
+          }
+        : preset === 'deepseek'
+          ? {
+              id,
+              name: 'DeepSeek',
+              protocol: 'deepseek',
+              endpoint: 'https://api.deepseek.com/v1/tools/tts',
+              hasApiKey: false,
+              apiKeyMasked: '',
+              model: '',
+              voices: '',
+              newApiKey: '',
+            }
+          : {
+              id,
+              name: 'OpenAI 兼容',
+              protocol: 'openai',
+              endpoint: 'https://api.openai.com/v1/audio/speech',
+              hasApiKey: false,
+              apiKeyMasked: '',
+              model: 'tts-1',
+              voices: '',
+              newApiKey: '',
+            }
+    setTtsCfgDrafts((list) => [...list, item])
+    setTtsCfgActiveId(id)
+    setTtsCfgError('')
+  }
+
+  const removeActiveTtsDraft = () => {
+    if (ttsCfgDrafts.length <= 1) return
+    const next = ttsCfgDrafts.filter((p) => p.id !== ttsCfgActiveId)
+    setTtsCfgDrafts(next)
+    setTtsCfgActiveId(next[0]!.id)
+    setTtsCfgError('')
+  }
+
+  const handleSaveCloudTtsConfig = async () => {
+    if (ttsCfgSaving) return
+    const valid = ttsCfgDrafts.filter((p) => p.endpoint.trim())
+    if (!valid.length) {
+      setTtsCfgError('请至少填写一个有效的服务商接口地址')
+      return
+    }
+    const activeId = valid.some((p) => p.id === ttsCfgActiveId) ? ttsCfgActiveId : valid[0]!.id
+    setTtsCfgSaving(true)
+    setTtsCfgError('')
+    const res = await saveCloudTtsConfig({
+      activeProvider: activeId,
+      providers: valid.map((p) => ({
+        id: p.id,
+        name: p.name.trim() || p.id,
+        protocol: p.protocol,
+        endpoint: p.endpoint.trim(),
+        ...(p.newApiKey.trim() ? { apiKey: p.newApiKey.trim() } : {}),
+        model: p.model.trim(),
+        voices: p.voices.trim(),
+      })),
+    })
+    setTtsCfgSaving(false)
+    if (!res.ok) {
+      setTtsCfgError(res.error || '保存失败')
+      return
+    }
+    if (res.cloudConfig) setCloudTtsConfig(res.cloudConfig)
+    if (res.cloudVoices) {
+      setCloudTtsVoices(res.cloudVoices)
+      const list = listReaderVoices(sapiVoices, res.cloudVoices)
+      setVoices(list)
+      if (res.cloudConfig?.configured && res.cloudVoices.length > 0) {
+        const nextId = res.cloudVoices[0]!.id
+        setVoiceId(nextId)
+        try {
+          localStorage.setItem('pl.novel.ttsVoice', nextId)
+        } catch {
+          /* ignore */
+        }
+        if (ttsState === 'playing' || ttsState === 'loading') {
+          startTtsFrom(Math.max(0, ttsParaIdx), { voiceId: nextId, keepSource: true })
+        }
+      }
+    }
+    setTtsConfigModalOpen(false)
+    setTtsNotice('在线语音服务配置已保存')
   }
 
   const toggleAutoNext = () => {
@@ -2012,7 +2289,8 @@ export function NovelPanel({
     })
   }
 
-  const neuralVoices = useMemo(() => voices.filter((v) => v.group === 'neural' || v.group === 'edge-cli'), [voices])
+  const cloudVoicesList = useMemo(() => voices.filter((v) => v.group === 'cloud'), [voices])
+  const neuralVoices = useMemo(() => voices.filter((v) => v.group === 'neural'), [voices])
   const offlineVoices = useMemo(() => voices.filter((v) => v.group === 'offline'), [voices])
   const otherVoices = useMemo(() => voices.filter((v) => v.group === 'other'), [voices])
 
@@ -2087,6 +2365,7 @@ export function NovelPanel({
     window.addEventListener('pointerup', onUp)
   }
 
+  // 桌面壳模式下所有离线与在线语音统一由独立进程 PackLeaderPlayer.exe 提供悬浮控制条与系统托盘
   const useNativeMini = hasWebView()
   const miniStatusText = `${
     ttsState === 'loading' ? '缓冲中' : ttsState === 'paused' ? '已暂停' : '播放中'
@@ -2124,8 +2403,8 @@ export function NovelPanel({
       const src = ttsSourceRef.current
       if (!src || !src.paragraphs.length) return
       const curIdx = Math.max(0, ttsParaIdx)
-      const voice = activeVoice?.id || voiceId || 'zh-CN-YunxiNeural'
-      const engine: 'edge' | 'sapi' = voice.startsWith('sapi:') ? 'sapi' : (edgeCliReady ? 'edge' : 'sapi')
+      const voice = activeVoice?.id || voiceId || ''
+      const engine: 'cloud' | 'sapi' = voice.startsWith('cloud:') ? 'cloud' : 'sapi'
       const rec: LastPlaybackRecord = {
         kind: src.bookId ? 'book' : 'novel',
         ...(src.bookId ? { bookId: src.bookId } : {}),
@@ -2155,7 +2434,7 @@ export function NovelPanel({
         onClose()
       }
     },
-    [ttsParaIdx, activeVoice?.id, voiceId, edgeCliReady, ttsRate, miniShowLyric, persistLastPlayback, saveBookProgress, stopTts, onClose],
+    [ttsParaIdx, activeVoice?.id, voiceId, ttsRate, miniShowLyric, persistLastPlayback, saveBookProgress, stopTts, onClose],
   )
 
   /** 进入后台播放：桌面壳下播放本身就在唯一独立进程 PackLeaderPlayer.exe 中运行，直接关闭看板即可（零卡顿零重载）；网页端沿用内置迷你条 */
@@ -2254,7 +2533,9 @@ export function NovelPanel({
                   ? '缓冲中'
                   : ttsState === 'paused'
                     ? '已暂停'
-                    : '播放中'}
+                    : ttsState === 'idle'
+                      ? '已停止'
+                      : '播放中'}
                 {totalParas > 0 && ttsParaIdx >= 0 ? ` · ${ttsParaIdx + 1}/${totalParas}` : ''}
               </div>
             </div>
@@ -3009,7 +3290,7 @@ export function NovelPanel({
 
                   <div className={`novel-reader-pane paper-${readerPaper}`}>
                     {/* 阅读器工具栏 */}
-                    <div className="novel-reader-bar">
+                    <div ref={readerBarRef} className="novel-reader-bar">
                       <div className="novel-reader-nav">
                         <button
                           type="button"
@@ -3057,17 +3338,41 @@ export function NovelPanel({
                           </button>
                         </div>
 
-                        <div className="novel-reader-seg" title="阅读纸色">
-                          {(['dark', 'sepia', 'light'] as const).map((p) => (
-                            <button
-                              key={p}
-                              type="button"
-                              className={`novel-reader-btn${readerPaper === p ? ' active' : ''}`}
-                              onClick={() => changePaper(p)}
-                            >
-                              {PAPER_LABELS[p]}
-                            </button>
-                          ))}
+                        <div className="novel-tts-dropdown">
+                          <button
+                            type="button"
+                            className={`novel-reader-btn novel-paper-trigger${ttsMenu === 'paper' ? ' active' : ''}`}
+                            onClick={() => setTtsMenu((m) => (m === 'paper' ? null : 'paper'))}
+                            title="切换阅读背景纸色"
+                          >
+                            <span className={`novel-paper-dot ${readerPaper}`} aria-hidden />
+                            <span>{PAPER_LABELS[readerPaper]}</span>
+                            <span className="novel-tts-caret">▾</span>
+                          </button>
+                          {ttsMenu === 'paper' && (
+                            <div className="novel-tts-popover paper-pop">
+                              {(['dark', 'sepia', 'light'] as const).map((p) => {
+                                const on = readerPaper === p
+                                return (
+                                  <button
+                                    key={p}
+                                    type="button"
+                                    className={`novel-tts-opt${on ? ' active' : ''}`}
+                                    onClick={() => {
+                                      changePaper(p)
+                                      setTtsMenu(null)
+                                    }}
+                                  >
+                                    <span className="novel-paper-opt-lbl">
+                                      <span className={`novel-paper-dot ${p}`} aria-hidden />
+                                      <span>{PAPER_LABELS[p]}</span>
+                                    </span>
+                                    {on && <span className="novel-tts-check">✓</span>}
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          )}
                         </div>
 
                         {activeBook && selectedChapter && (
@@ -3137,7 +3442,7 @@ export function NovelPanel({
                           onClick={() => setImmersive((v) => !v)}
                           title={immersive ? '退出沉浸阅读 (Esc)' : '沉浸全屏阅读（支持 ← / → 翻章）'}
                         >
-                          {immersive ? '退出沉浸' : '沉浸阅读'}
+                          {immersive ? '退出沉浸' : '沉浸'}
                         </button>
                       </div>
                     </div>
@@ -3154,28 +3459,20 @@ export function NovelPanel({
                                   ? '▶ 继续'
                                   : ttsState === 'loading'
                                     ? '⏳ 合成中'
-                                    : '▶ 开始朗读'}
+                                    : '▶ 朗读'}
                             </button>
-                            {ttsState === 'idle' && lastPlayback && (
-              <button
-                type="button"
-                className="usage-refresh-btn"
-                onClick={resumeLastPlayback}
-                title={`恢复上次朗读：《${lastPlayback.bookTitle}》第 ${lastPlayback.chapterNum} 章 · 第 ${lastPlayback.paraIdx + 1}/${Math.max(1, lastPlayback.totalParas)} 段`}
-              >
-                ▶ 续播《{lastPlayback.bookTitle.length > 8 ? `${lastPlayback.bookTitle.slice(0, 8)}…` : lastPlayback.bookTitle}》
-              </button>
-            )}
-            {ttsState !== 'idle' && (
+                            {ttsState !== 'idle' && (
                               <button
                                 type="button"
-                                className="novel-reader-btn"
+                                className="novel-reader-btn novel-tts-stop"
+                                title="停止朗读"
+                                aria-label="停止朗读"
                                 onClick={() => {
                                   stopStandalonePlayer()
                                   stopTts()
                                 }}
                               >
-                                ■ 停止
+                                ■
                               </button>
                             )}
                           </div>
@@ -3184,25 +3481,71 @@ export function NovelPanel({
                           <div className="novel-tts-dropdown">
                             <button
                               type="button"
-                              className={`novel-tts-trigger${ttsMenu === 'voice' ? ' open' : ''}`}
+                              className={`novel-tts-trigger voice-trig${ttsMenu === 'voice' ? ' open' : ''}`}
                               onClick={() => setTtsMenu((m) => (m === 'voice' ? null : 'voice'))}
-                              title="切换朗读音色"
+                              title={`切换朗读音色：${activeVoice?.label ?? '系统默认语音'}`}
                             >
-                              <span className="novel-tts-trigger-lbl">音色</span>
                               <span className="novel-tts-trigger-val">{activeVoice?.label ?? '系统默认语音'}</span>
                               <span className="novel-tts-caret">▾</span>
                             </button>
                             {ttsMenu === 'voice' && (
                               <div className="novel-tts-popover voice-pop">
+                                {cloudVoicesList.length > 0 && (() => {
+                                  const activeProv = cloudTtsConfig.providers?.find(
+                                    (p) => p.id === cloudTtsConfig.activeProvider,
+                                  )
+                                  const provTitle =
+                                    activeProv?.name ||
+                                    (cloudTtsConfig.protocol === 'doubao'
+                                      ? '豆包语音'
+                                      : cloudTtsConfig.protocol === 'deepseek'
+                                        ? 'DeepSeek'
+                                        : '在线语音')
+                                  const multiProviders = (cloudTtsConfig.providers ?? []).filter((p) => p.hasApiKey || p.id === cloudTtsConfig.activeProvider)
+                                  return (
+                                    <div className="novel-tts-group">
+                                      <div className="novel-tts-group-head">
+                                        <span className="novel-tts-group-title">在线语音 · {provTitle}</span>
+                                        <span className={`novel-tts-badge${cloudTtsConfig.configured ? ' ok' : ''}`}>
+                                          {cloudTtsConfig.configured ? '已配置' : '需配置'}
+                                        </span>
+                                      </div>
+                                      {multiProviders.length > 1 && (
+                                        <div className="novel-tts-prov-switch">
+                                          {multiProviders.map((p) => (
+                                            <button
+                                              key={p.id}
+                                              type="button"
+                                              className={`novel-tts-prov-chip${p.id === cloudTtsConfig.activeProvider ? ' active' : ''}`}
+                                              onClick={() => void handleQuickSwitchCloudProvider(p.id)}
+                                              title={`切换在线语音供应商：${p.name}`}
+                                            >
+                                              {p.name}
+                                            </button>
+                                          ))}
+                                        </div>
+                                      )}
+                                      {cloudVoicesList.map((v) => {
+                                        const on = activeVoice?.id === v.id
+                                        return (
+                                          <button
+                                            key={v.id}
+                                            type="button"
+                                            className={`novel-tts-opt${on ? ' active' : ''}`}
+                                            onClick={() => handleVoiceChange(v.id)}
+                                          >
+                                            <span className="novel-tts-opt-text">{v.label}</span>
+                                            {on && <span className="novel-tts-check">✓</span>}
+                                          </button>
+                                        )
+                                      })}
+                                    </div>
+                                  )
+                                })()}
                                 {neuralVoices.length > 0 && (
                                   <div className="novel-tts-group">
                                     <div className="novel-tts-group-head">
-                                      <span>微软自然 / 神经语音（推荐）</span>
-                                      {neuralVoices[0]?.group === 'edge-cli' && (
-                                        <span className={`novel-tts-badge${edgeCliReady ? ' ok' : ''}`}>
-                                          {edgeCliReady ? '已就绪' : '需安装'}
-                                        </span>
-                                      )}
+                                      <span>本机自然语音（离线）</span>
                                     </div>
                                     {neuralVoices.map((v) => {
                                       const on = activeVoice?.id === v.id
@@ -3274,7 +3617,6 @@ export function NovelPanel({
                               onClick={() => setTtsMenu((m) => (m === 'rate' ? null : 'rate'))}
                               title="调节朗读语速"
                             >
-                              <span className="novel-tts-trigger-lbl">语速</span>
                               <span className="novel-tts-trigger-val mono">{ttsRate.toFixed(1)}x</span>
                               <span className="novel-tts-caret">▾</span>
                             </button>
@@ -3298,89 +3640,121 @@ export function NovelPanel({
                             )}
                           </div>
 
-                          <button
-                            type="button"
-                            className={`novel-reader-btn${ttsAutoNext ? ' active' : ''}`}
-                            onClick={toggleAutoNext}
-                            title="本章读完后自动翻到下一章继续朗读"
-                          >
-                            自动连播
-                          </button>
+                          <div className="novel-tts-tail">
+                            {ttsState !== 'idle' && (
+                              <button
+                                type="button"
+                                className="novel-reader-btn"
+                                onClick={jumpToTtsPosition}
+                                title="一键跳回当前正在朗读的段落（支持边听边自由翻阅后快速回位）"
+                              >
+                                🎯 定位
+                              </button>
+                            )}
 
-                          <select
-                            className="novel-reader-btn"
-                            value={sleepMode}
-                            title="定时停止朗读"
-                            aria-label="定时停止朗读"
-                            onChange={(e) => changeSleepMode(e.target.value as SleepMode)}
-                          >
-                            <option value="off">⏱ 定时关</option>
-                            <option value="chapter">⏱ 读完本章</option>
-                            <option value="15">⏱ 15 分钟</option>
-                            <option value="30">⏱ 30 分钟</option>
-                            <option value="60">⏱ 60 分钟</option>
-                          </select>
-                          {sleepEndAt && sleepLeftSec > 0 && (
-                            <span className="novel-reader-pos mono">
-                              {Math.floor(sleepLeftSec / 60)}:{String(sleepLeftSec % 60).padStart(2, '0')}
-                            </span>
-                          )}
+                            {ttsState !== 'idle' && (onMinimize || useNativeMini) && (
+                              <button
+                                type="button"
+                                className="novel-reader-btn"
+                                onClick={enterBackgroundPlay}
+                                title="切换为独立进程后台播放（主程序关闭仍持续播放，点击控制条 ↓ 可隐藏到托盘）"
+                              >
+                                ▾ 后台
+                              </button>
+                            )}
 
-                          {ttsState === 'idle' && lastPlayback && (
-              <button
-                type="button"
-                className="usage-refresh-btn"
-                onClick={resumeLastPlayback}
-                title={`恢复上次朗读：《${lastPlayback.bookTitle}》第 ${lastPlayback.chapterNum} 章 · 第 ${lastPlayback.paraIdx + 1}/${Math.max(1, lastPlayback.totalParas)} 段`}
-              >
-                ▶ 续播《{lastPlayback.bookTitle.length > 8 ? `${lastPlayback.bookTitle.slice(0, 8)}…` : lastPlayback.bookTitle}》
-              </button>
-            )}
-            {ttsState !== 'idle' && (
-                            <button
-                              type="button"
-                              className="novel-reader-btn"
-                              onClick={jumpToTtsPosition}
-                              title="一键跳回当前正在朗读的段落（支持边听边自由翻阅后快速回位）"
-                            >
-                              🎯 定位当前段
-                            </button>
-                          )}
+                            {/* 朗读更多设置下拉：自动连播、定时关闭、语音服务配置 */}
+                            <div className="novel-tts-dropdown">
+                              <button
+                                type="button"
+                                className={`novel-tts-trigger compact${ttsMenu === 'more' || sleepMode !== 'off' ? ' open' : ''}`}
+                                onClick={() => setTtsMenu((m) => (m === 'more' ? null : 'more'))}
+                                title="自动连播、定时关闭与在线语音服务设置"
+                              >
+                                <span className="novel-tts-trigger-val mono">
+                                  {sleepEndAt && sleepLeftSec > 0
+                                    ? `⏱ ${Math.floor(sleepLeftSec / 60)}:${String(sleepLeftSec % 60).padStart(2, '0')}`
+                                    : sleepMode === 'chapter'
+                                      ? '⏱ 本章'
+                                      : '⚙ 设置'}
+                                </span>
+                                <span className="novel-tts-caret">▾</span>
+                              </button>
+                              {ttsMenu === 'more' && (
+                                <div className="novel-tts-popover more-pop">
+                                  <div className="novel-tts-group">
+                                    <button
+                                      type="button"
+                                      className={`novel-tts-opt${ttsAutoNext ? ' active' : ''}`}
+                                      onClick={toggleAutoNext}
+                                      title="本章读完后自动翻到下一章继续朗读"
+                                    >
+                                      <span className="novel-tts-opt-text">自动连播下一章</span>
+                                      <span className={`novel-tts-badge${ttsAutoNext ? ' ok' : ''}`}>
+                                        {ttsAutoNext ? '已开启' : '已关闭'}
+                                      </span>
+                                    </button>
+                                  </div>
 
-                          {ttsState !== 'idle' && (onMinimize || useNativeMini) && (
-                            <button
-                              type="button"
-                              className="novel-reader-btn"
-                              onClick={enterBackgroundPlay}
-                              title="切换为独立进程后台播放（主程序关闭仍持续播放，点击控制条 ↓ 可隐藏到托盘）"
-                            >
-                              ▾ 后台播放
-                            </button>
-                          )}
+                                  <div className="novel-tts-group">
+                                    <div className="novel-tts-group-head">
+                                      <span>⏱ 定时关闭</span>
+                                    </div>
+                                    <div className="novel-tts-sleep-grid">
+                                      {(
+                                        [
+                                          ['off', '关闭'],
+                                          ['chapter', '读完本章'],
+                                          ['15', '15分'],
+                                          ['30', '30分'],
+                                          ['60', '60分'],
+                                        ] as const
+                                      ).map(([val, lbl]) => (
+                                        <button
+                                          key={val}
+                                          type="button"
+                                          className={`novel-tts-sleep-chip${sleepMode === val ? ' active' : ''}`}
+                                          onClick={() => changeSleepMode(val)}
+                                        >
+                                          {lbl}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
 
-                          {needsSapiBridge && (
-                            <button
-                              type="button"
-                              className="novel-tts-install-btn"
-                              disabled={installingSapi}
-                              onClick={() => void handleInstallSapiAdapter()}
-                              title={`检测到本机已下载 Win11 自然语音（${win11NaturalVoices.join(' / ')}），点击一键桥接启用，完全离线免网络`}
-                            >
-                              {installingSapi ? '启用中…' : `✨ 启用本机自然音色 (${win11NaturalVoices.length})`}
-                            </button>
-                          )}
-
-                          {!needsSapiBridge && sapiVoices.length === 0 && neuralVoices[0]?.group === 'edge-cli' && !edgeCliReady && (
-                            <button
-                              type="button"
-                              className="novel-tts-install-btn"
-                              disabled={installingTts}
-                              onClick={() => void handleInstallTts()}
-                              title="自动安装 edge-tts 以解锁微软云希/晓晓等在线自然神经语音"
-                            >
-                              {installingTts ? '安装中…' : '✨ 安装在线音色'}
-                            </button>
-                          )}
+                                  <div className="novel-tts-group">
+                                    {needsSapiBridge && (
+                                      <button
+                                        type="button"
+                                        className="novel-tts-opt"
+                                        disabled={installingSapi}
+                                        onClick={() => {
+                                          setTtsMenu(null)
+                                          void handleInstallSapiAdapter()
+                                        }}
+                                        title={`检测到本机已下载 Win11 自然语音（${win11NaturalVoices.join(' / ')}），点击一键桥接启用`}
+                                      >
+                                        <span className="novel-tts-opt-text">
+                                          {installingSapi ? '启用中…' : `✨ 启用本机自然音色 (${win11NaturalVoices.length})`}
+                                        </span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="novel-tts-opt"
+                                      onClick={openTtsConfigModal}
+                                      title="配置收费在线 TTS 服务商接口地址与 API Key"
+                                    >
+                                      <span className="novel-tts-opt-text">⚙ 在线语音服务</span>
+                                      <span className={`novel-tts-badge${cloudTtsConfig.configured ? ' ok' : ''}`}>
+                                        {cloudTtsConfig.configured ? '已配置' : '未配置'}
+                                      </span>
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </div>
                         </div>
 
                         {ttsNotice && <div className="novel-tts-notice">{ttsNotice}</div>}
@@ -3572,6 +3946,213 @@ export function NovelPanel({
           onClose={() => setSyncModalOpen(false)}
         />
       )}
+
+      {ttsConfigModalOpen && (() => {
+        const activeDraft = ttsCfgDrafts.find((p) => p.id === ttsCfgActiveId) ?? ttsCfgDrafts[0]
+        const endpointPlaceholder =
+          activeDraft?.protocol === 'doubao'
+            ? 'https://voice.cn-beijing.volces.com/api/v3/text-to-speech'
+            : activeDraft?.protocol === 'deepseek'
+              ? 'https://api.deepseek.com/v1/tools/tts'
+              : 'https://api.openai.com/v1/audio/speech'
+        const modelPlaceholder =
+          activeDraft?.protocol === 'doubao'
+            ? 'doubao-seed-tts-3.0'
+            : activeDraft?.protocol === 'deepseek'
+              ? 'DeepSeek 留空即可'
+              : 'tts-1'
+        const voicesPlaceholder =
+          activeDraft?.protocol === 'doubao'
+            ? '留空默认 multi_female_tuanzi_v3_uranus_bigtts'
+            : activeDraft?.protocol === 'deepseek'
+              ? '留空默认 stella, tide'
+              : '留空默认 nova, alloy, echo, shimmer, onyx'
+        return (
+          <div className="cs-modal-mask" onClick={() => setTtsConfigModalOpen(false)}>
+            <div className="cs-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="cs-modal-head">
+                <div>
+                  <div className="cs-modal-title">🎙️ 在线语音服务配置（TTS）</div>
+                  <div className="cs-modal-sub">
+                    支持配置多个语音供应商并一键切换：DeepSeek、豆包（火山引擎）、OpenAI 兼容服务商。
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="settings-close"
+                  onClick={() => setTtsConfigModalOpen(false)}
+                  title="关闭"
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="cs-modal-body">
+                <div className="tts-provider-bar">
+                  {ttsCfgDrafts.map((p) => {
+                    const selected = p.id === activeDraft?.id
+                    const ready = Boolean(p.endpoint.trim() && (p.hasApiKey || p.newApiKey.trim()))
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`tts-provider-pill${selected ? ' active' : ''}`}
+                        onClick={() => {
+                          setTtsCfgActiveId(p.id)
+                          setTtsCfgError('')
+                          setTtsCfgTestResult(null)
+                        }}
+                      >
+                        <span className={`tts-provider-dot${ready ? ' ok' : ''}`} aria-hidden />
+                        <span>{p.name || p.id}</span>
+                      </button>
+                    )
+                  })}
+                  <div className="tts-provider-add-group">
+                    <button
+                      type="button"
+                      className="tts-provider-add"
+                      onClick={() => addTtsProviderDraft('doubao')}
+                      title="新增豆包（火山引擎）语音配置"
+                    >
+                      + 豆包
+                    </button>
+                    <button
+                      type="button"
+                      className="tts-provider-add"
+                      onClick={() => addTtsProviderDraft('openai')}
+                      title="新增 OpenAI 兼容语音服务"
+                    >
+                      + OpenAI
+                    </button>
+                  </div>
+                </div>
+
+                {activeDraft && (
+                  <div className="cs-grid">
+                    <label className="cs-field">
+                      <span>供应商名称</span>
+                      <input
+                        type="text"
+                        value={activeDraft.name}
+                        placeholder="如 DeepSeek / 豆包语音"
+                        onChange={(e) => updateActiveTtsDraft({ name: e.target.value })}
+                      />
+                    </label>
+                    <label className="cs-field">
+                      <span>接口协议</span>
+                      <select
+                        value={activeDraft.protocol}
+                        onChange={(e) => {
+                          const nextProto = e.target.value as TtsProtocol
+                          const patch: Partial<CloudTtsProviderView> = { protocol: nextProto }
+                          if (nextProto === 'doubao' && !activeDraft.endpoint.includes('volces.com')) {
+                            patch.endpoint = 'https://voice.cn-beijing.volces.com/api/v3/text-to-speech'
+                            if (!activeDraft.model) patch.model = 'doubao-seed-tts-3.0'
+                          } else if (nextProto === 'deepseek' && !activeDraft.endpoint.includes('deepseek')) {
+                            patch.endpoint = 'https://api.deepseek.com/v1/tools/tts'
+                          } else if (nextProto === 'openai' && (activeDraft.endpoint.includes('deepseek') || activeDraft.endpoint.includes('volces.com'))) {
+                            patch.endpoint = 'https://api.openai.com/v1/audio/speech'
+                            if (!activeDraft.model) patch.model = 'tts-1'
+                          }
+                          updateActiveTtsDraft(patch)
+                        }}
+                      >
+                        <option value="deepseek">DeepSeek (/v1/tools/tts)</option>
+                        <option value="doubao">豆包语音 (Volcengine Streaming)</option>
+                        <option value="openai">OpenAI 兼容 (/v1/audio/speech)</option>
+                      </select>
+                    </label>
+                    <label className="cs-field" style={{ gridColumn: '1 / -1' }}>
+                      <span>服务商接口地址（Endpoint）</span>
+                      <input
+                        type="text"
+                        value={activeDraft.endpoint}
+                        placeholder={endpointPlaceholder}
+                        onChange={(e) => updateActiveTtsDraft({ endpoint: e.target.value })}
+                      />
+                    </label>
+                    <label className="cs-field" style={{ gridColumn: '1 / -1' }}>
+                      <span>
+                        API Key{activeDraft.hasApiKey ? `（已保存：${activeDraft.apiKeyMasked}）` : ''}
+                      </span>
+                      <input
+                        type="password"
+                        value={activeDraft.newApiKey}
+                        placeholder={
+                          activeDraft.hasApiKey
+                            ? '留空保持已保存的 API Key'
+                            : activeDraft.protocol === 'doubao'
+                              ? '输入火山引擎 X-Api-Key'
+                              : '输入服务商 API Key（如 sk-...）'
+                        }
+                        onChange={(e) => updateActiveTtsDraft({ newApiKey: e.target.value })}
+                      />
+                    </label>
+                    <label className="cs-field">
+                      <span>模型名（可选）</span>
+                      <input
+                        type="text"
+                        value={activeDraft.model}
+                        placeholder={modelPlaceholder}
+                        onChange={(e) => updateActiveTtsDraft({ model: e.target.value })}
+                      />
+                    </label>
+                    <label className="cs-field">
+                      <span>自定义音色列表（可选，逗号分隔）</span>
+                      <input
+                        type="text"
+                        value={activeDraft.voices}
+                        placeholder={voicesPlaceholder}
+                        onChange={(e) => updateActiveTtsDraft({ voices: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                )}
+                {ttsCfgError && <div className="cs-alert err">{ttsCfgError}</div>}
+                {ttsCfgTestResult && (
+                  <div className={`cs-alert ${ttsCfgTestResult.ok ? 'ok' : 'err'}`}>
+                    {ttsCfgTestResult.msg}
+                  </div>
+                )}
+              </div>
+
+              <div className="cs-modal-foot">
+                {ttsCfgDrafts.length > 1 && (
+                  <button
+                    type="button"
+                    className="ghost tts-provider-del"
+                    onClick={removeActiveTtsDraft}
+                  >
+                    删除此供应商
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={ttsCfgTesting || ttsCfgSaving}
+                  onClick={() => void handleTestCloudTts()}
+                  title="用当前填写的供应商配置合成一小段测试语音并立即试听"
+                >
+                  {ttsCfgTesting ? '试听合成中…' : '🔊 测试试听'}
+                </button>
+                <span className="grow" />
+                <button type="button" className="ghost" onClick={() => setTtsConfigModalOpen(false)}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="novel-primary-btn"
+                  disabled={ttsCfgSaving}
+                  onClick={() => void handleSaveCloudTtsConfig()}
+                >
+                  {ttsCfgSaving ? '保存中…' : '保存并启用'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
     </div>
     {webMiniPlayerEl}
     </>

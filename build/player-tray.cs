@@ -10,6 +10,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Speech.Synthesis;
@@ -123,6 +124,7 @@ namespace PackLeader
         private readonly List<System.Windows.Media.MediaPlayer> _retiringPlayers = new List<System.Windows.Media.MediaPlayer>();
         private bool _mediaActive = false;
         private bool _currentIsPaddedWav = false;
+        private bool _currentClientRateMode = false;
         private double _mediaLengthMs = 0;
         private string _currentParaText = "";
         private double _paraProgress = 0.0;
@@ -428,21 +430,28 @@ namespace PackLeader
             _paraProgress = 0.0;
             SaveProgressAsync();
 
-            bool useEdge = string.Equals(_session.VoiceEngine, "edge", StringComparison.OrdinalIgnoreCase)
-                && !_session.VoiceId.StartsWith("sapi:", StringComparison.OrdinalIgnoreCase);
+            bool useCloud = string.Equals(_session.VoiceEngine, "cloud", StringComparison.OrdinalIgnoreCase)
+                || _session.VoiceId.StartsWith("cloud:", StringComparison.OrdinalIgnoreCase);
+            bool useEdge = !useCloud
+                && string.Equals(_session.VoiceEngine, "edge", StringComparison.OrdinalIgnoreCase)
+                && !_session.VoiceId.StartsWith("sapi:", StringComparison.OrdinalIgnoreCase)
+                && !_session.VoiceId.StartsWith("native:", StringComparison.OrdinalIgnoreCase);
 
-            string voice = string.IsNullOrWhiteSpace(_session.VoiceId) ? "zh-CN-YunxiNeural" : _session.VoiceId;
+            string voice = string.IsNullOrWhiteSpace(_session.VoiceId) ? "sapi:" : _session.VoiceId;
             double rate = _session.Rate;
             string cacheDir = ResolveTtsCacheDir();
+            CloudTtsConfig cloudCfg = useCloud ? LoadCloudTtsConfig() : null;
+            bool clientRateMode = useCloud && cloudCfg != null && (cloudCfg.IsDeepSeek || cloudCfg.IsDoubao);
+            double playSpeed = clientRateMode ? rate : 1.0;
 
-            // 统一离线合成音频文件（Edge→MP3，SAPI/Win11自然语音→WAV，与主进程完全一致，不吞最后一个词尾音）+ 双句并行预取
-            string cachedHit = FindCachedAudio(text, voice, rate, cacheDir, useEdge);
+            // 统一离线/在线合成音频文件（Cloud→WAV/MP3，Edge→MP3，SAPI/Win11自然语音→WAV）+ 双句并行预取
+            string cachedHit = FindCachedAudio(text, voice, rate, cacheDir, useCloud, useEdge, cloudCfg);
             if (!string.IsNullOrEmpty(cachedHit))
             {
                 _loading = false;
-                if (PlayAudioFile(expectedRun, cachedHit))
+                if (PlayAudioFile(expectedRun, cachedHit, playSpeed, clientRateMode))
                 {
-                    SchedulePrefetch(idx, voice, rate, cacheDir, useEdge);
+                    SchedulePrefetch(idx, voice, rate, cacheDir, useCloud, useEdge, cloudCfg);
                     return;
                 }
             }
@@ -451,12 +460,28 @@ namespace PackLeader
             UpdateVisualState();
             Task.Run(delegate
             {
-                string audioPath = useEdge
-                    ? SynthesizeEdgeMp3(text, voice, rate, cacheDir)
-                    : SynthesizeSapiWav(text, voice, rate, cacheDir);
-                if (string.IsNullOrEmpty(audioPath) && useEdge)
+                bool usedClientRate = clientRateMode;
+                string audioPath = null;
+                if (useCloud)
                 {
-                    // Edge 不可用或断网时自动降级到本机 SAPI 离线 WAV 合成
+                    audioPath = SynthesizeCloudAudio(text, voice, rate, cacheDir, cloudCfg);
+                    if (string.IsNullOrEmpty(audioPath))
+                    {
+                        // 在线语音暂不可用或断网时自动降级到本机 SAPI 离线 WAV 合成
+                        usedClientRate = false;
+                        audioPath = SynthesizeSapiWav(text, voice, rate, cacheDir);
+                    }
+                }
+                else if (useEdge)
+                {
+                    audioPath = SynthesizeEdgeMp3(text, voice, rate, cacheDir);
+                    if (string.IsNullOrEmpty(audioPath))
+                    {
+                        audioPath = SynthesizeSapiWav(text, voice, rate, cacheDir);
+                    }
+                }
+                else
+                {
                     audioPath = SynthesizeSapiWav(text, voice, rate, cacheDir);
                 }
                 InvokeOnUi(delegate
@@ -465,9 +490,10 @@ namespace PackLeader
                     _loading = false;
                     if (!string.IsNullOrEmpty(audioPath) && File.Exists(audioPath))
                     {
-                        if (PlayAudioFile(expectedRun, audioPath))
+                        double sp = usedClientRate ? _session.Rate : 1.0;
+                        if (PlayAudioFile(expectedRun, audioPath, sp, usedClientRate))
                         {
-                            SchedulePrefetch(idx, voice, rate, cacheDir, useEdge);
+                            SchedulePrefetch(idx, voice, _session.Rate, cacheDir, useCloud, useEdge, cloudCfg);
                             return;
                         }
                     }
@@ -476,16 +502,16 @@ namespace PackLeader
             });
         }
 
-        private void SchedulePrefetch(int curIdx, string voice, double rate, string cacheDir, bool useEdge)
+        private void SchedulePrefetch(int curIdx, string voice, double rate, string cacheDir, bool useCloud, bool useEdge, CloudTtsConfig cloudCfg)
         {
             Task.Run(delegate
             {
-                PrefetchOne(curIdx + 1, voice, rate, cacheDir, useEdge);
-                PrefetchOne(curIdx + 2, voice, rate, cacheDir, useEdge);
+                PrefetchOne(curIdx + 1, voice, rate, cacheDir, useCloud, useEdge, cloudCfg);
+                PrefetchOne(curIdx + 2, voice, rate, cacheDir, useCloud, useEdge, cloudCfg);
             });
         }
 
-        private void PrefetchOne(int nextIdx, string voice, double rate, string cacheDir, bool useEdge)
+        private void PrefetchOne(int nextIdx, string voice, double rate, string cacheDir, bool useCloud, bool useEdge, CloudTtsConfig cloudCfg)
         {
             try
             {
@@ -493,18 +519,24 @@ namespace PackLeader
                 while (nextIdx < _session.Paragraphs.Count && !IsSpeakable(_session.Paragraphs[nextIdx])) nextIdx++;
                 if (nextIdx >= _session.Paragraphs.Count) return;
                 string nextText = SanitizeText(_session.Paragraphs[nextIdx]);
-                if (!string.IsNullOrEmpty(FindCachedAudio(nextText, voice, rate, cacheDir, useEdge))) return;
-                if (useEdge) SynthesizeEdgeMp3(nextText, voice, rate, cacheDir);
+                if (!string.IsNullOrEmpty(FindCachedAudio(nextText, voice, rate, cacheDir, useCloud, useEdge, cloudCfg))) return;
+                if (useCloud) SynthesizeCloudAudio(nextText, voice, rate, cacheDir, cloudCfg);
+                else if (useEdge) SynthesizeEdgeMp3(nextText, voice, rate, cacheDir);
                 else SynthesizeSapiWav(nextText, voice, rate, cacheDir);
             }
             catch { }
         }
 
-        private static string FindCachedAudio(string text, string voice, double rate, string cacheDir, bool useEdge)
+        private static string FindCachedAudio(string text, string voice, double rate, string cacheDir, bool useCloud, bool useEdge, CloudTtsConfig cloudCfg)
         {
             try
             {
-                if (useEdge)
+                if (useCloud && cloudCfg != null)
+                {
+                    string p = BuildCloudCachePath(text, voice, rate, cacheDir, cloudCfg);
+                    if (!string.IsNullOrEmpty(p) && File.Exists(p) && new FileInfo(p).Length > 128) return p;
+                }
+                else if (useEdge)
                 {
                     int pct = (int)Math.Round((rate - 1.0) * 100.0);
                     string rateStr = (pct >= 0 ? "+" : "") + pct.ToString(CultureInfo.InvariantCulture) + "%";
@@ -522,6 +554,267 @@ namespace PackLeader
             }
             catch { }
             return null;
+        }
+
+        private sealed class CloudTtsConfig
+        {
+            public string Endpoint = "https://api.deepseek.com/v1/tools/tts";
+            public string ApiKey = "";
+            public string Model = "";
+            public string Protocol = "deepseek";
+            public bool IsDeepSeek { get { return string.Equals(Protocol, "deepseek", StringComparison.OrdinalIgnoreCase); } }
+            public bool IsDoubao { get { return string.Equals(Protocol, "doubao", StringComparison.OrdinalIgnoreCase); } }
+        }
+
+        private CloudTtsConfig LoadCloudTtsConfig()
+        {
+            CloudTtsConfig cfg = new CloudTtsConfig();
+            try
+            {
+                string dataDir = !string.IsNullOrWhiteSpace(_session != null ? _session.DataDir : null)
+                    ? _session.DataDir
+                    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".packleader");
+                string cfgFile = Path.Combine(dataDir, "config.json");
+                string explicitProto = "";
+                if (File.Exists(cfgFile))
+                {
+                    string raw = File.ReadAllText(cfgFile, Encoding.UTF8);
+                    string ttsObj = ReadNestedJsonObject(raw, "tts");
+                    if (!string.IsNullOrEmpty(ttsObj))
+                    {
+                        string ep = ReadTopLevelJsonStr(ttsObj, "endpoint", "").Trim();
+                        string ak = ReadTopLevelJsonStr(ttsObj, "apiKey", "").Trim();
+                        string md = ReadTopLevelJsonStr(ttsObj, "model", "").Trim();
+                        explicitProto = ReadTopLevelJsonStr(ttsObj, "protocol", "").Trim().ToLowerInvariant();
+                        if (!string.IsNullOrEmpty(ep)) cfg.Endpoint = ep;
+                        if (!string.IsNullOrEmpty(ak)) cfg.ApiKey = ak;
+                        if (!string.IsNullOrEmpty(md)) cfg.Model = md;
+                    }
+                }
+                if (string.IsNullOrEmpty(cfg.Endpoint))
+                {
+                    string envEp = (Environment.GetEnvironmentVariable("PL_TTS_ENDPOINT") ?? "").Trim();
+                    cfg.Endpoint = string.IsNullOrEmpty(envEp) ? "https://api.deepseek.com/v1/tools/tts" : envEp;
+                }
+                if (string.IsNullOrEmpty(cfg.ApiKey))
+                {
+                    cfg.ApiKey = (Environment.GetEnvironmentVariable("PL_TTS_API_KEY") ?? "").Trim();
+                }
+                if (explicitProto == "deepseek" || explicitProto == "doubao" || explicitProto == "openai")
+                {
+                    cfg.Protocol = explicitProto;
+                }
+                else if (cfg.Endpoint.IndexOf("volces.com", StringComparison.OrdinalIgnoreCase) >= 0
+                    || cfg.Endpoint.IndexOf("/text-to-speech", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    cfg.Protocol = "doubao";
+                }
+                else if (cfg.Endpoint.IndexOf("/tools/tts", StringComparison.OrdinalIgnoreCase) >= 0
+                    || cfg.Endpoint.IndexOf("api.deepseek.com", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    cfg.Protocol = "deepseek";
+                }
+                else
+                {
+                    cfg.Protocol = "openai";
+                }
+            }
+            catch { }
+            return cfg;
+        }
+
+        private static string ResolveDoubaoTtsUrl(string endpoint, string voiceId)
+        {
+            string ep = (endpoint ?? "").Trim();
+            string encVoice = Uri.EscapeDataString(voiceId ?? "");
+            if (ep.IndexOf("{voice}", StringComparison.Ordinal) >= 0)
+            {
+                return ep.Replace("{voice}", encVoice);
+            }
+            if (Regex.IsMatch(ep, @"/text-to-speech/[^/]+/streaming/?$", RegexOptions.IgnoreCase))
+            {
+                return Regex.Replace(ep, @"(/text-to-speech/)[^/]+(/streaming/?)$", "$1" + encVoice + "$2", RegexOptions.IgnoreCase);
+            }
+            if (Regex.IsMatch(ep, @"/streaming/?$", RegexOptions.IgnoreCase))
+            {
+                return ep;
+            }
+            return ep.TrimEnd('/') + "/" + encVoice + "/streaming";
+        }
+
+        private static string CleanCloudText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            StringBuilder sb = new StringBuilder(text.Length);
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') continue;
+                sb.Append(c);
+            }
+            string s = sb.ToString().Trim();
+            if (s.Length > 2000) s = s.Substring(0, 2000);
+            return s;
+        }
+
+        private static string BuildCloudCachePath(string text, string voiceId, double rate, string cacheDir, CloudTtsConfig cfg)
+        {
+            string cleanText = CleanCloudText(text);
+            if (string.IsNullOrEmpty(cleanText) || cfg == null) return null;
+            string rawVoice = (voiceId ?? "").Trim();
+            if (rawVoice.StartsWith("cloud:", StringComparison.OrdinalIgnoreCase)) rawVoice = rawVoice.Substring(6).Trim();
+            if (string.IsNullOrEmpty(rawVoice))
+            {
+                rawVoice = cfg.IsDeepSeek ? "stella" : (cfg.IsDoubao ? "multi_female_tuanzi_v3_uranus_bigtts" : "nova");
+            }
+            double clampedRate = Math.Max(0.5, Math.Min(2.0, rate));
+            string ext = cfg.IsDeepSeek ? "wav" : "mp3";
+            string rateKey = (cfg.IsDeepSeek || cfg.IsDoubao) ? "1" : clampedRate.ToString("0.00", CultureInfo.InvariantCulture);
+            string key = Sha256Hex("cloud|" + cfg.Protocol + "|" + cfg.Endpoint + "|" + cfg.Model + "|" + rawVoice + "|" + rateKey + "|" + cleanText).Substring(0, 24);
+            return Path.Combine(cacheDir, "cloud-" + key + "." + ext);
+        }
+
+        private static string SynthesizeCloudAudio(string text, string voiceId, double rate, string cacheDir, CloudTtsConfig cfg)
+        {
+            try
+            {
+                if (cfg == null || string.IsNullOrWhiteSpace(cfg.Endpoint) || string.IsNullOrWhiteSpace(cfg.ApiKey)) return null;
+                string cleanText = CleanCloudText(text);
+                if (string.IsNullOrEmpty(cleanText)) return null;
+                string outFile = BuildCloudCachePath(cleanText, voiceId, rate, cacheDir, cfg);
+                if (!string.IsNullOrEmpty(outFile) && File.Exists(outFile) && new FileInfo(outFile).Length > 128) return outFile;
+
+                string rawVoice = (voiceId ?? "").Trim();
+                if (rawVoice.StartsWith("cloud:", StringComparison.OrdinalIgnoreCase)) rawVoice = rawVoice.Substring(6).Trim();
+                if (string.IsNullOrEmpty(rawVoice))
+                {
+                    rawVoice = cfg.IsDeepSeek ? "stella" : (cfg.IsDoubao ? "multi_female_tuanzi_v3_uranus_bigtts" : "nova");
+                }
+                double clampedRate = Math.Max(0.5, Math.Min(2.0, rate));
+
+                string reqUrl = cfg.IsDoubao ? ResolveDoubaoTtsUrl(cfg.Endpoint, rawVoice) : cfg.Endpoint;
+                string reqBody;
+                if (cfg.IsDeepSeek)
+                {
+                    reqBody = "{\"text\":" + QuoteJson(cleanText)
+                        + ",\"voice_id\":" + QuoteJson(rawVoice)
+                        + ",\"format\":\"wav\",\"filter_markdown\":true}";
+                }
+                else if (cfg.IsDoubao)
+                {
+                    string modelId = string.IsNullOrWhiteSpace(cfg.Model) ? "doubao-seed-tts-3.0" : cfg.Model;
+                    reqBody = "{\"text\":" + QuoteJson(cleanText)
+                        + ",\"model_id\":" + QuoteJson(modelId)
+                        + ",\"enable_subtitle\":false}";
+                }
+                else
+                {
+                    string model = string.IsNullOrWhiteSpace(cfg.Model) ? "tts-1" : cfg.Model;
+                    reqBody = "{\"model\":" + QuoteJson(model)
+                        + ",\"input\":" + QuoteJson(cleanText)
+                        + ",\"voice\":" + QuoteJson(rawVoice)
+                        + ",\"speed\":" + clampedRate.ToString("0.##", CultureInfo.InvariantCulture)
+                        + ",\"response_format\":\"mp3\"}";
+                }
+
+                try
+                {
+                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
+                }
+                catch { }
+
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(reqUrl);
+                req.Method = "POST";
+                req.Timeout = 25000;
+                req.ReadWriteTimeout = 25000;
+                req.ContentType = "application/json";
+                if (cfg.IsDoubao)
+                {
+                    req.Headers["X-Api-Key"] = cfg.ApiKey;
+                }
+                else
+                {
+                    req.Headers["Authorization"] = "Bearer " + cfg.ApiKey;
+                }
+                byte[] payload = Encoding.UTF8.GetBytes(reqBody);
+                req.ContentLength = payload.Length;
+                using (Stream rs = req.GetRequestStream())
+                {
+                    rs.Write(payload, 0, payload.Length);
+                }
+
+                byte[] audioBytes;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                {
+                    if ((int)resp.StatusCode < 200 || (int)resp.StatusCode >= 300) return null;
+                    string ct = (resp.ContentType ?? "").ToLowerInvariant();
+                    using (Stream s = resp.GetResponseStream())
+                    {
+                        if (s == null) return null;
+                        if (cfg.IsDoubao && !ct.StartsWith("audio/"))
+                        {
+                            using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
+                            using (MemoryStream mp3Ms = new MemoryStream())
+                            {
+                                string line;
+                                while ((line = sr.ReadLine()) != null)
+                                {
+                                    string t = line.Trim();
+                                    if (t.Length == 0) continue;
+                                    if (t.StartsWith("data:", StringComparison.Ordinal)) t = t.Substring(5).Trim();
+                                    if (t.Length == 0 || t == "[DONE]") continue;
+                                    string ev = ReadJsonStr(t, "event", "");
+                                    if (string.Equals(ev, "audio", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        string b64 = ReadJsonStr(t, "audio", "");
+                                        if (!string.IsNullOrEmpty(b64))
+                                        {
+                                            try
+                                            {
+                                                byte[] chunk = Convert.FromBase64String(b64);
+                                                if (chunk.Length > 0) mp3Ms.Write(chunk, 0, chunk.Length);
+                                            }
+                                            catch { }
+                                        }
+                                    }
+                                }
+                                audioBytes = mp3Ms.ToArray();
+                            }
+                        }
+                        else
+                        {
+                            using (MemoryStream ms = new MemoryStream())
+                            {
+                                s.CopyTo(ms);
+                                audioBytes = ms.ToArray();
+                            }
+                        }
+                    }
+                }
+                if (audioBytes == null || audioBytes.Length < 128) return null;
+
+                string ext = cfg.IsDeepSeek ? "wav" : "mp3";
+                string tmpFile = Path.Combine(cacheDir, "tmp-cloud-" + Guid.NewGuid().ToString("N").Substring(0, 8) + "." + ext);
+                File.WriteAllBytes(tmpFile, audioBytes);
+                if (cfg.IsDeepSeek)
+                {
+                    AppendWavTrailingSilence(tmpFile, 160);
+                }
+                try
+                {
+                    if (File.Exists(outFile)) File.Delete(outFile);
+                    File.Move(tmpFile, outFile);
+                    return outFile;
+                }
+                catch
+                {
+                    return tmpFile;
+                }
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         /** 在标准 PCM WAV 的 data 块末尾追加 silenceMs 毫秒静音采样，彻底消除任何声卡/混音器吞尾音现象 */
@@ -686,14 +979,16 @@ namespace PackLeader
          *   - 彻底告别旧版 WinMM mciwave.dll 提前 200ms 报 stopped 并 waveOutReset 掐断尾音的缺陷；
          *   - 自然播完切换下一句时，旧实例延迟 300ms 再 Close()，绝不在驱动混音缓冲未排空时强拆音频流。
          */
-        private bool PlayAudioFile(int expectedRun, string audioPath)
+        private bool PlayAudioFile(int expectedRun, string audioPath, double speedRatio = 1.0, bool clientRateMode = false)
         {
             try
             {
                 RetireCurrentMediaPlayer(false);
                 System.Windows.Media.MediaPlayer mp = new System.Windows.Media.MediaPlayer();
                 mp.Volume = 1.0;
+                double clampedSpeed = Math.Max(0.5, Math.Min(3.0, speedRatio));
                 _currentIsPaddedWav = audioPath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase);
+                _currentClientRateMode = clientRateMode;
                 _mediaLengthMs = 0;
                 _mediaPlayer = mp;
                 _mediaActive = true;
@@ -704,6 +999,10 @@ namespace PackLeader
                     if (mp.NaturalDuration.HasTimeSpan)
                     {
                         _mediaLengthMs = mp.NaturalDuration.TimeSpan.TotalMilliseconds;
+                    }
+                    if (Math.Abs(clampedSpeed - 1.0) > 0.001)
+                    {
+                        try { mp.SpeedRatio = clampedSpeed; } catch { }
                     }
                 };
                 mp.MediaEnded += delegate
@@ -777,7 +1076,16 @@ namespace PackLeader
             {
                 string clean = (wantId ?? "").Trim();
                 if (clean.StartsWith("sapi:", StringComparison.OrdinalIgnoreCase)) clean = clean.Substring(5).Trim();
+                else if (clean.StartsWith("native:", StringComparison.OrdinalIgnoreCase)) clean = clean.Substring(7).Trim();
+
+                // 提取核心语音名（兼容 WebView2 speechSynthesis 的 "Microsoft Huihui - Chinese (Simplified, PRC)" 匹配 SAPI5 的 "Microsoft Huihui Desktop"）
+                string core = Regex.Replace(clean, @"\s*-\s*Chinese.*$", "", RegexOptions.IgnoreCase);
+                core = Regex.Replace(core, @"^Microsoft\s+", "", RegexOptions.IgnoreCase);
+                core = Regex.Replace(core, @"\b(Desktop|Online|Natural|Neural|Mobile)\b", "", RegexOptions.IgnoreCase);
+                core = Regex.Replace(core, @"[()（）]", " ").Trim();
+
                 string bestZh = null;
+                string coreHit = null;
                 foreach (InstalledVoice iv in synth.GetInstalledVoices())
                 {
                     if (!iv.Enabled) continue;
@@ -788,12 +1096,18 @@ namespace PackLeader
                         synth.SelectVoice(name);
                         return;
                     }
+                    if (coreHit == null && !string.IsNullOrEmpty(core) && core.Length >= 2 &&
+                        name.IndexOf(core, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        coreHit = name;
+                    }
                     if (bestZh == null && iv.VoiceInfo.Culture != null &&
                         iv.VoiceInfo.Culture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
                     {
                         bestZh = name;
                     }
                 }
+                if (coreHit != null) { synth.SelectVoice(coreHit); return; }
                 if (bestZh != null) synth.SelectVoice(bestZh);
             }
             catch { }
@@ -981,7 +1295,18 @@ namespace PackLeader
             {
                 _session.Rate = Math.Max(0.5, Math.Min(3.0, rate.Value));
                 SaveProgressNow();
-                if (_playing && !_paused) StartFrom(_paraIdx);
+                if (_playing && !_paused)
+                {
+                    if (_currentClientRateMode && _mediaActive && _mediaPlayer != null)
+                    {
+                        try { _mediaPlayer.SpeedRatio = _session.Rate; } catch { }
+                        UpdateVisualState();
+                    }
+                    else
+                    {
+                        StartFrom(_paraIdx);
+                    }
+                }
                 else UpdateVisualState();
             }
             else if (action == "lyric")
@@ -1288,6 +1613,120 @@ namespace PackLeader
             {
                 return null;
             }
+        }
+
+        private static string ReadNestedJsonObject(string json, string key)
+        {
+            if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(key)) return "";
+            string pat = "\"" + key + "\"";
+            int search = 0;
+            while (search < json.Length)
+            {
+                int idx = json.IndexOf(pat, search, StringComparison.Ordinal);
+                if (idx < 0) return "";
+                int col = json.IndexOf(':', idx + pat.Length);
+                if (col < 0) return "";
+                int i = col + 1;
+                while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+                if (i < json.Length && json[i] == '{')
+                {
+                    int start = i;
+                    int depth = 0;
+                    bool inStr = false;
+                    bool esc = false;
+                    for (; i < json.Length; i++)
+                    {
+                        char c = json[i];
+                        if (inStr)
+                        {
+                            if (esc) esc = false;
+                            else if (c == '\\') esc = true;
+                            else if (c == '"') inStr = false;
+                        }
+                        else
+                        {
+                            if (c == '"') inStr = true;
+                            else if (c == '{') depth++;
+                            else if (c == '}')
+                            {
+                                depth--;
+                                if (depth == 0) return json.Substring(start, i - start + 1);
+                            }
+                        }
+                    }
+                    return "";
+                }
+                search = idx + pat.Length;
+            }
+            return "";
+        }
+
+        /** 仅在 JSON 对象最顶层读取字符串字段（跳过嵌套的数组/子对象，防止误读 providers[0] 中的同名字段） */
+        private static string ReadTopLevelJsonStr(string jsonObj, string key, string defVal)
+        {
+            if (string.IsNullOrEmpty(jsonObj) || string.IsNullOrEmpty(key)) return defVal;
+            int i = 0;
+            while (i < jsonObj.Length && jsonObj[i] != '{') i++;
+            if (i >= jsonObj.Length) return defVal;
+            i++; // 跳过最外层 '{'
+            int depth = 0;
+            while (i < jsonObj.Length)
+            {
+                while (i < jsonObj.Length && (char.IsWhiteSpace(jsonObj[i]) || jsonObj[i] == ',')) i++;
+                if (i >= jsonObj.Length || jsonObj[i] == '}') break;
+                if (jsonObj[i] == '"' && depth == 0)
+                {
+                    string k = ParseJsonStringAt(jsonObj, ref i);
+                    while (i < jsonObj.Length && char.IsWhiteSpace(jsonObj[i])) i++;
+                    if (i >= jsonObj.Length || jsonObj[i] != ':') break;
+                    i++;
+                    while (i < jsonObj.Length && char.IsWhiteSpace(jsonObj[i])) i++;
+                    if (string.Equals(k, key, StringComparison.Ordinal) && i < jsonObj.Length && jsonObj[i] == '"')
+                    {
+                        return ParseJsonStringAt(jsonObj, ref i);
+                    }
+                    // 跳过当前值（字符串 / 嵌套对象 / 数组 / 字面量）
+                    if (i < jsonObj.Length && jsonObj[i] == '"')
+                    {
+                        ParseJsonStringAt(jsonObj, ref i);
+                    }
+                    else if (i < jsonObj.Length && (jsonObj[i] == '{' || jsonObj[i] == '['))
+                    {
+                        int d = 0;
+                        bool inS = false;
+                        bool esc = false;
+                        for (; i < jsonObj.Length; i++)
+                        {
+                            char c = jsonObj[i];
+                            if (inS)
+                            {
+                                if (esc) esc = false;
+                                else if (c == '\\') esc = true;
+                                else if (c == '"') inS = false;
+                            }
+                            else
+                            {
+                                if (c == '"') inS = true;
+                                else if (c == '{' || c == '[') d++;
+                                else if (c == '}' || c == ']')
+                                {
+                                    d--;
+                                    if (d == 0) { i++; break; }
+                                }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        while (i < jsonObj.Length && jsonObj[i] != ',' && jsonObj[i] != '}') i++;
+                    }
+                }
+                else
+                {
+                    i++;
+                }
+            }
+            return defVal;
         }
 
         private static string ReadJsonStr(string json, string key, string defVal)

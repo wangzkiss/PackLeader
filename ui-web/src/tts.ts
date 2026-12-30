@@ -1,23 +1,53 @@
 /**
  * 小说阅读器语音朗读双引擎工具：
- *   1. 优先使用 WebView2 内置微软 Edge Online (Natural) 神经语音（免费、免装、无 403、10+ 中文自然音色）；
- *   2. 同步支持后端 `tts-speak`（本机已装 edge-tts CLI 时合成并缓存 MP3）；
- *   3. 断网或在线语音异常时，自动无缝降级到本机 Windows 离线系统语音（speechSynthesis localService）。
+ *   1. 收费在线语音服务（默认 DeepSeek `/v1/tools/tts`，兼容 OpenAI `/v1/audio/speech` 等自定义服务商）；
+ *   2. 本机 Windows 离线自然语音（SAPI5）与系统离线语音（speechSynthesis localService）断网兜底。
  */
 
 import { hasBridge, onHostLine, sendCmd } from './bridge'
 
-export type VoiceGroup = 'neural' | 'offline' | 'edge-cli' | 'other'
+export type VoiceGroup = 'cloud' | 'neural' | 'offline' | 'other'
+
+export interface CloudTtsVoice {
+  id: string
+  voiceId: string
+  label: string
+  lang: string
+}
+
+export type TtsProtocol = 'deepseek' | 'doubao' | 'openai'
+
+export interface CloudTtsProviderView {
+  id: string
+  name: string
+  protocol: TtsProtocol
+  endpoint: string
+  hasApiKey: boolean
+  apiKeyMasked: string
+  model: string
+  voices: string
+}
+
+export interface CloudTtsConfigView {
+  configured: boolean
+  endpoint: string
+  hasApiKey: boolean
+  apiKeyMasked: string
+  model: string
+  voices: string
+  protocol: TtsProtocol
+  activeProvider: string
+  providers: CloudTtsProviderView[]
+}
 
 export interface ReaderVoice {
-  /** 唯一标识：sapi:<voiceName> / native:<voiceURI> / edge:<shortName> */
+  /** 唯一标识：cloud:<voiceId> / sapi:<voiceName> / native:<voiceURI> */
   id: string
   label: string
   group: VoiceGroup
   lang: string
   isLocal: boolean
   nativeVoice?: SpeechSynthesisVoice
-  edgeShortName?: string
   backendVoiceId?: string
 }
 
@@ -37,13 +67,9 @@ const FRIENDLY_VOICE_MAP: Array<{ match: RegExp; label: string; priority: number
   { match: /\bYaoyao\b/i, label: '瑶瑶 · 中文女声', priority: 22 },
 ]
 
-const BACKEND_EDGE_VOICES: Array<{ shortName: string; label: string; lang: string }> = [
-  { shortName: 'zh-CN-YunxiNeural', label: '云希 · 沉稳叙事男声', lang: 'zh-CN' },
-  { shortName: 'zh-CN-YunjianNeural', label: '云健 · 热血武侠男声', lang: 'zh-CN' },
-  { shortName: 'zh-CN-XiaoxiaoNeural', label: '晓晓 · 温暖自然女声', lang: 'zh-CN' },
-  { shortName: 'zh-CN-XiaoyiNeural', label: '晓伊 · 灵动活泼女声', lang: 'zh-CN' },
-  { shortName: 'zh-CN-YunyangNeural', label: '云扬 · 播音男声', lang: 'zh-CN' },
-  { shortName: 'zh-CN-liaoning-XiaobeiNeural', label: '晓北 · 东北方言女声', lang: 'zh-CN' },
+export const DEFAULT_CLOUD_TTS_VOICES: CloudTtsVoice[] = [
+  { id: 'cloud:stella', voiceId: 'stella', label: '☁️ Stella · 自然女声', lang: 'zh-CN' },
+  { id: 'cloud:tide', voiceId: 'tide', label: '☁️ Tide · 沉稳男声', lang: 'zh-CN' },
 ]
 
 const NATURAL_NAME_RE = /\b(Yunxi|Yunjian|Xiaoxiao|Xiaoyi|Yunyang|Yunxia|Xiaobei|Xiaoni|HsiaoChen|HiuMaan)\b/i
@@ -72,15 +98,34 @@ export interface SapiNaturalVoice {
   lang: string
 }
 
-/** 获取整理分组后的可用音色列表（Windows 本机离线自然语音最优先，其次 SAPI/Edge 神经语音，再次旧版离线语音） */
-export function listReaderVoices(sapiVoices: SapiNaturalVoice[] = []): ReaderVoice[] {
+/** 获取整理分组后的可用音色列表（收费在线语音 + 本机离线自然语音 + 系统离线语音；不含免费在线 Edge 语音） */
+export function listReaderVoices(
+  sapiVoices: SapiNaturalVoice[] = [],
+  cloudVoices: CloudTtsVoice[] = DEFAULT_CLOUD_TTS_VOICES,
+): ReaderVoice[] {
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
   const raw = synth ? synth.getVoices() : []
+  const cloud: ReaderVoice[] = []
   const neural: Array<ReaderVoice & { _p: number }> = []
   const offline: Array<ReaderVoice & { _p: number }> = []
   const other: Array<ReaderVoice & { _p: number }> = []
 
-  // 最优先：后端从 64 位 SAPI5 发现的 Windows 11 本机离线自然语音（如 晓晓 · 温暖自然女声（离线））
+  // 1. 收费在线语音服务（DeepSeek / 自定义兼容服务商）
+  if (hasBridge()) {
+    const srcCloud = cloudVoices.length ? cloudVoices : DEFAULT_CLOUD_TTS_VOICES
+    for (const cv of srcCloud) {
+      cloud.push({
+        id: cv.id,
+        label: `${cv.label}（在线）`,
+        group: 'cloud',
+        lang: cv.lang || 'zh-CN',
+        isLocal: false,
+        backendVoiceId: cv.id,
+      })
+    }
+  }
+
+  // 2. 后端从 64 位 SAPI5 发现的 Windows 11 本机离线自然语音
   for (let idx = 0; idx < sapiVoices.length; idx++) {
     const sv = sapiVoices[idx]!
     neural.push({
@@ -94,23 +139,23 @@ export function listReaderVoices(sapiVoices: SapiNaturalVoice[] = []): ReaderVoi
     })
   }
 
+  // 3. 系统离线语音（过滤掉 WebView2 内置免费微软在线语音）
   for (const v of raw) {
+    const { label, priority, isOnline } = friendlyLabel(v)
+    if (isOnline) continue
     const isZh = /^zh\b/i.test(v.lang)
     const isLegacyDesktop = /\bDesktop\b/i.test(v.name)
     const isNatural =
       !isLegacyDesktop &&
       (/Natural|Neural|\bHD\b/i.test(v.name) || /Natural|Neural|HD/i.test(v.voiceURI) || NATURAL_NAME_RE.test(v.name))
-    const { label, priority, isOnline } = friendlyLabel(v)
-    const isOfflineNatural = isNatural && !isOnline
     const item: ReaderVoice & { _p: number } = {
       id: `native:${v.voiceURI}`,
       label: isNatural ? `✨ ${label}` : label,
       group: isZh && isNatural ? 'neural' : isZh && v.localService ? 'offline' : 'other',
       lang: v.lang,
-      isLocal: !isOnline,
+      isLocal: true,
       nativeVoice: v,
-      // 离线自然语音（如 Microsoft Xiaoxiao）排最前，其次在线自然语音（Microsoft Yunxi Online 等）
-      _p: isOfflineNatural ? priority - 100 : priority,
+      _p: isNatural ? priority - 100 : priority,
     }
     if (item.group === 'neural') neural.push(item)
     else if (item.group === 'offline') offline.push(item)
@@ -121,42 +166,26 @@ export function listReaderVoices(sapiVoices: SapiNaturalVoice[] = []): ReaderVoi
   offline.sort((a, b) => a._p - b._p || a.label.localeCompare(b.label))
   other.sort((a, b) => a._p - b._p || a.label.localeCompare(b.label))
 
-  const out: ReaderVoice[] = [...neural, ...offline, ...other]
-
-  const edgeCliItems: ReaderVoice[] = []
-  if (hasBridge()) {
-    for (const ev of BACKEND_EDGE_VOICES) {
-      edgeCliItems.push({
-        id: `edge:${ev.shortName}`,
-        label: `✨ ${ev.label}（在线）`,
-        group: 'edge-cli',
-        lang: ev.lang,
-        isLocal: false,
-        edgeShortName: ev.shortName,
-        backendVoiceId: ev.shortName,
-      })
-    }
-  }
-  return [...out, ...edgeCliItems]
+  return [...cloud, ...neural, ...offline, ...other]
 }
 
-/** 挑选最合适的默认音色：优先本机离线自然语音 / 在线神经音色，否则系统离线中文语音 */
+/** 挑选最合适的默认音色：优先已配置的收费在线语音，其次本机离线自然语音，再次系统离线语音 */
 export function pickDefaultVoice(
   voices: ReaderVoice[],
   savedId?: string,
-  opts: { edgeCliReady?: boolean } = {},
+  opts: { cloudConfigured?: boolean; edgeCliReady?: boolean } = {},
 ): ReaderVoice | null {
   if (!voices.length) return null
   if (savedId) {
     const hit = voices.find((v) => v.id === savedId)
     if (hit) return hit
   }
+  const cloudReady = opts.cloudConfigured ?? opts.edgeCliReady ?? false
   return (
-    // 1. 最优先：Windows 本机离线自然语音（晓晓/云希 Natural，零延迟、零网络）
+    (cloudReady ? voices.find((v) => v.group === 'cloud') : undefined) ??
     voices.find((v) => v.group === 'neural' && v.isLocal) ??
-    voices.find((v) => v.group === 'neural') ??
-    (opts.edgeCliReady ? voices.find((v) => v.group === 'edge-cli') : undefined) ??
     voices.find((v) => v.group === 'offline') ??
+    voices.find((v) => v.group === 'cloud') ??
     voices[0] ??
     null
   )
@@ -572,24 +601,68 @@ export function trackUtteranceProgress(
 
 let ttsReqSeq = 1
 
-/** 向 host 查询本机 Edge-TTS 与 Windows SAPI5 离线自然语音就绪状态 */
+const DEFAULT_CLOUD_CONFIG: CloudTtsConfigView = {
+  configured: false,
+  endpoint: 'https://api.deepseek.com/v1/tools/tts',
+  hasApiKey: false,
+  apiKeyMasked: '',
+  model: '',
+  voices: '',
+  protocol: 'deepseek',
+  activeProvider: 'deepseek',
+  providers: [
+    {
+      id: 'deepseek',
+      name: 'DeepSeek',
+      protocol: 'deepseek',
+      endpoint: 'https://api.deepseek.com/v1/tools/tts',
+      hasApiKey: false,
+      apiKeyMasked: '',
+      model: '',
+      voices: '',
+    },
+    {
+      id: 'doubao',
+      name: '豆包语音',
+      protocol: 'doubao',
+      endpoint: 'https://voice.cn-beijing.volces.com/api/v3/text-to-speech',
+      hasApiKey: false,
+      apiKeyMasked: '',
+      model: 'doubao-seed-tts-3.0',
+      voices: '',
+    },
+  ],
+}
+
+/** 向 host 查询收费在线 TTS 服务配置与 Windows SAPI5 离线自然语音就绪状态 */
 export function queryEdgeTtsStatus(
   timeoutMs = 6000,
 ): Promise<{
   installed: boolean
   detail: string
+  cloudConfig: CloudTtsConfigView
+  cloudVoices: CloudTtsVoice[]
   sapiVoices: SapiNaturalVoice[]
   win11NaturalVoices: string[]
   needsSapiBridge: boolean
 }> {
+  const empty = {
+    installed: false,
+    detail: '',
+    cloudConfig: DEFAULT_CLOUD_CONFIG,
+    cloudVoices: DEFAULT_CLOUD_TTS_VOICES,
+    sapiVoices: [],
+    win11NaturalVoices: [],
+    needsSapiBridge: false,
+  }
   if (!hasBridge()) {
-    return Promise.resolve({ installed: false, detail: '', sapiVoices: [], win11NaturalVoices: [], needsSapiBridge: false })
+    return Promise.resolve(empty)
   }
   return new Promise((resolve) => {
     const reqId = `tts-st-${Date.now()}-${ttsReqSeq++}`
     const timer = window.setTimeout(() => {
       off()
-      resolve({ installed: false, detail: '', sapiVoices: [], win11NaturalVoices: [], needsSapiBridge: false })
+      resolve(empty)
     }, timeoutMs)
     const off = onHostLine((line) => {
       try {
@@ -598,6 +671,8 @@ export function queryEdgeTtsStatus(
           requestId?: string
           installed?: boolean
           detail?: string
+          cloudConfig?: CloudTtsConfigView
+          cloudVoices?: CloudTtsVoice[]
           sapiVoices?: SapiNaturalVoice[]
           win11NaturalVoices?: string[]
           needsSapiBridge?: boolean
@@ -608,6 +683,8 @@ export function queryEdgeTtsStatus(
         resolve({
           installed: Boolean(ev.installed),
           detail: ev.detail ?? '',
+          cloudConfig: ev.cloudConfig ?? DEFAULT_CLOUD_CONFIG,
+          cloudVoices: Array.isArray(ev.cloudVoices) && ev.cloudVoices.length ? ev.cloudVoices : DEFAULT_CLOUD_TTS_VOICES,
           sapiVoices: Array.isArray(ev.sapiVoices) ? ev.sapiVoices : [],
           win11NaturalVoices: Array.isArray(ev.win11NaturalVoices) ? ev.win11NaturalVoices : [],
           needsSapiBridge: Boolean(ev.needsSapiBridge),
@@ -617,6 +694,116 @@ export function queryEdgeTtsStatus(
       }
     })
     void sendCmd({ cmd: 'tts-status', requestId: reqId })
+  })
+}
+
+/** 保存收费在线 TTS 服务商配置（支持多供应商列表或单供应商增量更新） */
+export function saveCloudTtsConfig(
+  patch: {
+    endpoint?: string
+    apiKey?: string
+    clearApiKey?: boolean
+    model?: string
+    voices?: string
+    protocol?: TtsProtocol
+    activeProvider?: string
+    providers?: Array<{
+      id: string
+      name: string
+      protocol?: TtsProtocol
+      endpoint: string
+      apiKey?: string
+      clearApiKey?: boolean
+      model?: string
+      voices?: string
+    }>
+  },
+  timeoutMs = 8000,
+): Promise<{ ok: boolean; error?: string; cloudConfig?: CloudTtsConfigView; cloudVoices?: CloudTtsVoice[] }> {
+  if (!hasBridge()) return Promise.resolve({ ok: false, error: '当前环境无后端连接' })
+  return new Promise((resolve) => {
+    const reqId = `tts-cfg-${Date.now()}-${ttsReqSeq++}`
+    const timer = window.setTimeout(() => {
+      off()
+      resolve({ ok: false, error: '保存超时' })
+    }, timeoutMs)
+    const off = onHostLine((line) => {
+      try {
+        const ev = JSON.parse(line) as {
+          type?: string
+          requestId?: string
+          ok?: boolean
+          error?: string
+          cloudConfig?: CloudTtsConfigView
+          cloudVoices?: CloudTtsVoice[]
+        }
+        if (ev.type !== 'tts-config' || ev.requestId !== reqId) return
+        window.clearTimeout(timer)
+        off()
+        resolve({
+          ok: Boolean(ev.ok),
+          error: ev.error,
+          cloudConfig: ev.cloudConfig,
+          cloudVoices: ev.cloudVoices,
+        })
+      } catch {
+        /* ignore */
+      }
+    })
+    void sendCmd({ cmd: 'tts-config', requestId: reqId, ...patch })
+  })
+}
+
+/** 测试在线 TTS 供应商连通性并返回试听音频（不落盘修改配置） */
+export function testCloudTtsConfig(
+  params: {
+    providerId?: string
+    endpoint: string
+    apiKey?: string
+    protocol?: TtsProtocol
+    model?: string
+    voices?: string
+    text?: string
+  },
+  timeoutMs = 30_000,
+): Promise<{ ok: boolean; error?: string; dataUrl?: string; bytes?: number; voice?: string }> {
+  if (!hasBridge()) return Promise.resolve({ ok: false, error: '当前环境无后端连接' })
+  return new Promise((resolve) => {
+    const reqId = `tts-test-${Date.now()}-${ttsReqSeq++}`
+    const timer = window.setTimeout(() => {
+      off()
+      resolve({ ok: false, error: '试听请求超时（30s）' })
+    }, timeoutMs)
+    const off = onHostLine((line) => {
+      try {
+        const ev = JSON.parse(line) as {
+          type?: string
+          requestId?: string
+          ok?: boolean
+          error?: string
+          mime?: string
+          audioBase64?: string
+          bytes?: number
+          voice?: string
+        }
+        if (ev.type !== 'tts-test' || ev.requestId !== reqId) return
+        window.clearTimeout(timer)
+        off()
+        if (!ev.ok || !ev.audioBase64) {
+          resolve({ ok: false, error: ev.error || '未返回音频数据' })
+        } else {
+          resolve({
+            ok: true,
+            dataUrl: `data:${ev.mime || 'audio/mpeg'};base64,${ev.audioBase64}`,
+            bytes: ev.bytes ?? 0,
+            voice: ev.voice ?? '',
+          })
+        }
+      } catch {
+        /* ignore */
+      }
+    })
+    void sendCmd({ cmd: 'tts-test', requestId: reqId, ...params })
   })
 }
 

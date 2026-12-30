@@ -351,7 +351,7 @@ export interface LastPlaybackRecord {
 }
 
 export interface StandalonePlayerHandoff extends LastPlaybackRecord {
-  voiceEngine: 'edge' | 'sapi'
+  voiceEngine: 'cloud' | 'edge' | 'sapi'
   paragraphs: string[]
   startInTray?: boolean
   showLyric?: boolean

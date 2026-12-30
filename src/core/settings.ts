@@ -47,6 +47,42 @@ export interface WebSearchSettings {
   searchApiKey?: string
 }
 
+export type TtsProtocol = 'deepseek' | 'doubao' | 'openai'
+
+export interface TtsProviderConfig {
+  /** 稳定标识（如 deepseek / doubao / custom-xxx） */
+  id: string
+  /** 显示名（如 DeepSeek / 豆包语音 / OpenAI） */
+  name: string
+  /** 协议类型：deepseek | doubao | openai */
+  protocol?: TtsProtocol
+  /** 服务商接口地址 */
+  endpoint: string
+  /** API Key */
+  apiKey?: string
+  /** 可选模型名（豆包默认 doubao-seed-tts-3.0；OpenAI 默认 tts-1；DeepSeek 留空） */
+  model?: string
+  /** 可选自定义音色列表（逗号分隔） */
+  voices?: string
+}
+
+export interface TtsSettings {
+  /** 当前生效的收费在线 TTS 服务商接口地址（同步自当前激活供应商，兼容旧配置与独立播放器） */
+  endpoint?: string
+  /** 当前生效的 TTS 服务商 API Key */
+  apiKey?: string
+  /** 当前生效的模型名 */
+  model?: string
+  /** 当前生效的自定义音色列表（逗号分隔） */
+  voices?: string
+  /** 当前生效的协议类型 */
+  protocol?: TtsProtocol
+  /** 多供应商配置列表 */
+  providers?: TtsProviderConfig[]
+  /** 当前激活的供应商 id */
+  activeProvider?: string
+}
+
 export const UPDATE_MODES = ['auto', 'notify', 'manual'] as const
 export interface UpdateSettings {
   /** 更新源清单地址（指向 latest.json） */
@@ -172,6 +208,8 @@ export interface Settings {
   routes?: ModelRoutesSettings
   /** 联网搜索（web_search）API Key 与自定义端点配置（优先级低于同名环境变量） */
   webSearch?: WebSearchSettings
+  /** 收费在线语音朗读（TTS）服务商配置（地址、Key、可选模型与音色） */
+  tts?: TtsSettings
 }
 
 /** 超时类字段的取值范围（秒）：手改坏了也不会把客户端设成 0 秒或者 100 小时 */
@@ -340,6 +378,40 @@ function coerce(raw: unknown): Settings {
     if (typeof w.searchUrl === 'string' && w.searchUrl.trim()) ws.searchUrl = w.searchUrl.trim()
     if (typeof w.searchApiKey === 'string' && w.searchApiKey.trim()) ws.searchApiKey = w.searchApiKey.trim()
     if (Object.keys(ws).length) out.webSearch = ws
+  }
+  if (obj.tts && typeof obj.tts === 'object' && !Array.isArray(obj.tts)) {
+    const t = obj.tts as Record<string, unknown>
+    const tts: TtsSettings = {}
+    if (typeof t.endpoint === 'string' && t.endpoint.trim()) tts.endpoint = t.endpoint.trim()
+    if (typeof t.apiKey === 'string' && t.apiKey.trim()) tts.apiKey = t.apiKey.trim()
+    if (typeof t.model === 'string' && t.model.trim()) tts.model = t.model.trim()
+    if (typeof t.voices === 'string' && t.voices.trim()) tts.voices = t.voices.trim()
+    if (t.protocol === 'deepseek' || t.protocol === 'doubao' || t.protocol === 'openai') tts.protocol = t.protocol
+    if (typeof t.activeProvider === 'string' && t.activeProvider.trim()) tts.activeProvider = t.activeProvider.trim()
+    if (Array.isArray(t.providers)) {
+      const list: TtsProviderConfig[] = []
+      const seen = new Set<string>()
+      for (const raw of t.providers) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+        const p = raw as Record<string, unknown>
+        const id = typeof p.id === 'string' ? p.id.trim() : ''
+        const endpoint = typeof p.endpoint === 'string' ? p.endpoint.trim() : ''
+        if (!id || !endpoint || seen.has(id)) continue
+        seen.add(id)
+        const item: TtsProviderConfig = {
+          id,
+          name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : id,
+          endpoint,
+        }
+        if (p.protocol === 'deepseek' || p.protocol === 'doubao' || p.protocol === 'openai') item.protocol = p.protocol
+        if (typeof p.apiKey === 'string' && p.apiKey.trim()) item.apiKey = p.apiKey.trim()
+        if (typeof p.model === 'string' && p.model.trim()) item.model = p.model.trim()
+        if (typeof p.voices === 'string' && p.voices.trim()) item.voices = p.voices.trim()
+        list.push(item)
+      }
+      if (list.length) tts.providers = list
+    }
+    if (Object.keys(tts).length) out.tts = tts
   }
   return out
 }
@@ -687,6 +759,77 @@ export async function saveSettings(
     }
     if (Object.keys(nextWs).length) merged.webSearch = nextWs
     else delete merged.webSearch
+  }
+  // 收费在线 TTS 语音服务配置（支持多供应商列表 + 兼容旧扁平字段同步）
+  if (patch.tts !== undefined) {
+    const nextTts: TtsSettings = { ...(merged.tts ?? {}) }
+    if (Array.isArray(patch.tts.providers)) {
+      const prevMap = new Map((merged.tts?.providers ?? []).map((p) => [p.id, p]))
+      const cleaned: TtsProviderConfig[] = []
+      const seen = new Set<string>()
+      for (const raw of patch.tts.providers) {
+        const id = (raw.id || '').trim()
+        const endpoint = (raw.endpoint || '').trim()
+        if (!id || !endpoint || seen.has(id)) continue
+        seen.add(id)
+        const prev = prevMap.get(id)
+        const item: TtsProviderConfig = {
+          id,
+          name: (raw.name || '').trim() || id,
+          endpoint,
+        }
+        if (raw.protocol === 'deepseek' || raw.protocol === 'doubao' || raw.protocol === 'openai') {
+          item.protocol = raw.protocol
+        }
+        // apiKey: undefined 沿用已保存值；空串清除；非空串覆盖
+        if (raw.apiKey === undefined) {
+          if (prev?.apiKey) item.apiKey = prev.apiKey
+        } else if (raw.apiKey.trim()) {
+          item.apiKey = raw.apiKey.trim()
+        }
+        if (raw.model?.trim()) item.model = raw.model.trim()
+        if (raw.voices?.trim()) item.voices = raw.voices.trim()
+        cleaned.push(item)
+      }
+      if (cleaned.length) {
+        nextTts.providers = cleaned
+        const wantActive = (patch.tts.activeProvider ?? nextTts.activeProvider ?? '').trim()
+        const active = cleaned.find((p) => p.id === wantActive) ?? cleaned[0]!
+        nextTts.activeProvider = active.id
+        // 同步激活供应商到顶层字段，确保旧逻辑与独立播放器 PackLeaderPlayer.exe 直接生效
+        nextTts.endpoint = active.endpoint
+        if (active.apiKey) nextTts.apiKey = active.apiKey
+        else delete nextTts.apiKey
+        if (active.model) nextTts.model = active.model
+        else delete nextTts.model
+        if (active.voices) nextTts.voices = active.voices
+        else delete nextTts.voices
+        if (active.protocol) nextTts.protocol = active.protocol
+        else delete nextTts.protocol
+      } else {
+        delete nextTts.providers
+        delete nextTts.activeProvider
+      }
+    } else {
+      for (const k of ['endpoint', 'apiKey', 'model', 'voices'] as const) {
+        const v = patch.tts[k]
+        if (v === undefined) continue
+        const trimmed = v.trim()
+        if (trimmed) nextTts[k] = trimmed
+        else delete nextTts[k]
+      }
+      if (patch.tts.protocol !== undefined) {
+        if (patch.tts.protocol) nextTts.protocol = patch.tts.protocol
+        else delete nextTts.protocol
+      }
+      if (patch.tts.activeProvider !== undefined) {
+        const ap = patch.tts.activeProvider.trim()
+        if (ap) nextTts.activeProvider = ap
+        else delete nextTts.activeProvider
+      }
+    }
+    if (Object.keys(nextTts).length) merged.tts = nextTts
+    else delete merged.tts
   }
   // 当前供应商：只接列表里存在的 id（界面传错了不至于让下次启动没供应商可用）
   if (patch.activeProvider !== undefined) {

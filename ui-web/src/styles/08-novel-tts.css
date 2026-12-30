@@ -554,10 +554,44 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 7px 12px;
+  gap: 6px 10px;
+  padding: 6px 12px;
   background: var(--reader-bar-bg);
   border-bottom: 1px solid var(--reader-border);
+}
+
+.novel-paper-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.novel-paper-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  flex: none;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}
+
+.novel-paper-dot.dark {
+  background: #1a202c;
+}
+
+.novel-paper-dot.sepia {
+  background: #ebd8b7;
+  border-color: rgba(120, 88, 42, 0.4);
+}
+
+.novel-paper-dot.light {
+  background: #f8fafc;
+  border-color: rgba(100, 116, 139, 0.45);
+}
+
+.novel-paper-opt-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
 }
 
 .novel-reader-nav,
@@ -721,8 +755,8 @@
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 12px;
+  gap: 5px;
+  padding: 6px 12px;
   background: var(--reader-bar-bg);
   border-bottom: 1px solid var(--reader-border);
   font-size: 0.8462rem;
@@ -732,13 +766,25 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .novel-tts-actions {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
+}
+
+.novel-tts-stop {
+  padding: 3px 7px;
+  line-height: 1.25;
+}
+
+.novel-tts-tail {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
+  margin-left: auto;
 }
 
 .novel-tts-play {
@@ -764,10 +810,10 @@
 .novel-tts-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  max-width: 230px;
-  padding: 4px 10px;
-  border-radius: 7px;
+  gap: 5px;
+  max-width: 176px;
+  padding: 3px 9px;
+  border-radius: 6px;
   border: 1px solid var(--reader-border);
   background: var(--reader-btn-bg);
   color: var(--reader-fg);
@@ -775,8 +821,12 @@
   transition: background 0.12s, border-color 0.12s;
 }
 
+.novel-tts-trigger.voice-trig {
+  max-width: 168px;
+}
+
 .novel-tts-trigger.compact {
-  max-width: 112px;
+  max-width: 108px;
 }
 
 .novel-tts-trigger:hover,
@@ -822,7 +872,122 @@
 }
 
 .novel-tts-popover.rate-pop {
-  min-width: 110px;
+  min-width: 96px;
+}
+
+.novel-tts-popover.paper-pop {
+  left: auto;
+  right: 0;
+  min-width: 122px;
+}
+
+.novel-tts-popover.more-pop {
+  left: auto;
+  right: 0;
+  min-width: 224px;
+}
+
+.novel-tts-sleep-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 2px 4px 4px;
+}
+
+.novel-tts-sleep-chip {
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  color: var(--text-2);
+  background: var(--surface-2, rgba(255, 255, 255, 0.05));
+  border: 1px solid var(--border-1, rgba(255, 255, 255, 0.08));
+  text-align: center;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.novel-tts-sleep-chip:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+}
+
+.novel-tts-sleep-chip.active {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  color: var(--accent-soft);
+}
+
+.tts-provider-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.tts-provider-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  color: var(--text-2);
+  background: var(--surface-2, rgba(255, 255, 255, 0.05));
+  border: 1px solid var(--border-1, rgba(255, 255, 255, 0.1));
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.tts-provider-pill:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.09));
+  color: var(--text-1);
+}
+
+.tts-provider-pill.active {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent-soft);
+  font-weight: 500;
+}
+
+.tts-provider-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--faint);
+  opacity: 0.5;
+}
+
+.tts-provider-dot.ok {
+  background: var(--green, #4ade80);
+  opacity: 1;
+}
+
+.tts-provider-add-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.tts-provider-add {
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px dashed var(--border-2, rgba(255, 255, 255, 0.18));
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.tts-provider-add:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  color: var(--text-1);
+}
+
+.tts-provider-del {
+  color: var(--red, #f87171) !important;
 }
 
 .novel-tts-group {
@@ -840,14 +1005,24 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 3px 8px 4px;
   font-size: 0.7692rem;
   color: var(--faint);
   font-weight: 500;
 }
 
+.novel-tts-group-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .novel-tts-badge {
-  padding: 1px 6px;
+  flex: none;
+  white-space: nowrap;
+  padding: 1px 7px;
   border-radius: 999px;
   font-size: 0.72rem;
   color: var(--amber);
@@ -857,6 +1032,35 @@
 .novel-tts-badge.ok {
   color: var(--green);
   background: rgba(74, 222, 128, 0.14);
+}
+
+.novel-tts-prov-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 6px 4px;
+}
+
+.novel-tts-prov-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.73rem;
+  color: var(--text-2);
+  background: var(--surface-2, rgba(255, 255, 255, 0.05));
+  border: 1px solid var(--border-1, rgba(255, 255, 255, 0.1));
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.novel-tts-prov-chip:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text-1);
+}
+
+.novel-tts-prov-chip.active {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+  color: var(--accent-soft);
+  font-weight: 500;
 }
 
 .novel-tts-opt {

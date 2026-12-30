@@ -11,10 +11,251 @@ import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_proces
 import { promisify } from 'node:util'
 import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream, existsSync, readdirSync } from 'node:fs'
-import { mkdir, readdir, readFile, rename, stat, unlink } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { registerSecret } from './redact.ts'
+import type { TtsProtocol, TtsProviderConfig, TtsSettings } from './settings.ts'
 import { DEFAULT_UPDATE_FEED_URL } from './updater.ts'
+
+export const DEFAULT_CLOUD_TTS_ENDPOINT = 'https://api.deepseek.com/v1/tools/tts'
+export const DEFAULT_DOUBAO_TTS_ENDPOINT = 'https://voice.cn-beijing.volces.com/api/v3/text-to-speech'
+export const DEFAULT_DOUBAO_TTS_MODEL = 'doubao-seed-tts-3.0'
+
+export interface CloudTtsVoiceOption {
+  id: string
+  voiceId: string
+  label: string
+  lang: string
+}
+
+export interface CloudTtsProviderView {
+  id: string
+  name: string
+  protocol: TtsProtocol
+  endpoint: string
+  hasApiKey: boolean
+  apiKeyMasked: string
+  model: string
+  voices: string
+}
+
+export interface CloudTtsConfigView {
+  configured: boolean
+  endpoint: string
+  hasApiKey: boolean
+  apiKeyMasked: string
+  model: string
+  voices: string
+  protocol: TtsProtocol
+  activeProvider: string
+  providers: CloudTtsProviderView[]
+}
+
+export const DEEPSEEK_TTS_VOICES: readonly CloudTtsVoiceOption[] = [
+  { id: 'cloud:stella', voiceId: 'stella', label: '☁️ Stella · 自然女声', lang: 'zh-CN' },
+  { id: 'cloud:tide', voiceId: 'tide', label: '☁️ Tide · 沉稳男声', lang: 'zh-CN' },
+] as const
+
+export const DOUBAO_TTS_VOICES: readonly CloudTtsVoiceOption[] = [
+  {
+    id: 'cloud:multi_female_tuanzi_v3_uranus_bigtts',
+    voiceId: 'multi_female_tuanzi_v3_uranus_bigtts',
+    label: '☁️ 团子 · 豆包自然女声',
+    lang: 'zh-CN',
+  },
+] as const
+
+export const OPENAI_TTS_VOICES: readonly CloudTtsVoiceOption[] = [
+  { id: 'cloud:nova', voiceId: 'nova', label: '☁️ Nova · 自然女声', lang: 'zh-CN' },
+  { id: 'cloud:alloy', voiceId: 'alloy', label: '☁️ Alloy · 平衡中性', lang: 'zh-CN' },
+  { id: 'cloud:echo', voiceId: 'echo', label: '☁️ Echo · 沉稳男声', lang: 'zh-CN' },
+  { id: 'cloud:shimmer', voiceId: 'shimmer', label: '☁️ Shimmer · 清亮女声', lang: 'zh-CN' },
+  { id: 'cloud:onyx', voiceId: 'onyx', label: '☁️ Onyx · 低沉男声', lang: 'zh-CN' },
+] as const
+
+function maskApiKey(k: string): string {
+  const s = k.trim()
+  if (!s) return ''
+  if (s.length <= 8) return '••••••'
+  return `${s.slice(0, 4)}••••${s.slice(-4)}`
+}
+
+export function isDeepSeekTtsEndpoint(endpoint: string): boolean {
+  return /\/tools\/tts\b/i.test(endpoint) || /api\.deepseek\.com/i.test(endpoint)
+}
+
+export function isDoubaoTtsEndpoint(endpoint: string): boolean {
+  return /volces\.com/i.test(endpoint) || /\/text-to-speech\b/i.test(endpoint)
+}
+
+export function detectTtsProtocol(endpoint: string, explicit?: TtsProtocol): TtsProtocol {
+  if (explicit === 'deepseek' || explicit === 'doubao' || explicit === 'openai') return explicit
+  if (isDoubaoTtsEndpoint(endpoint)) return 'doubao'
+  if (isDeepSeekTtsEndpoint(endpoint)) return 'deepseek'
+  return 'openai'
+}
+
+/** 构造豆包（火山引擎）流式 TTS 接口 URL，兼容用户粘贴基址或完整含音色 URL */
+export function resolveDoubaoTtsUrl(endpoint: string, voiceId: string): string {
+  const ep = endpoint.trim()
+  const encVoice = encodeURIComponent(voiceId)
+  if (ep.includes('{voice}')) return ep.replace(/\{voice\}/g, encVoice)
+  if (/\/text-to-speech\/[^/]+\/streaming\/?$/i.test(ep)) {
+    return ep.replace(/(\/text-to-speech\/)[^/]+(\/streaming\/?)$/i, `$1${encVoice}$2`)
+  }
+  if (/\/streaming\/?$/i.test(ep)) return ep
+  return `${ep.replace(/\/+$/, '')}/${encVoice}/streaming`
+}
+
+function buildEffectiveTtsProviders(tts?: TtsSettings): { list: TtsProviderConfig[]; active: TtsProviderConfig } {
+  if (tts?.providers && tts.providers.length > 0) {
+    const active = tts.providers.find((p) => p.id === tts.activeProvider) ?? tts.providers[0]!
+    return { list: tts.providers, active }
+  }
+  const legacyEndpoint = (tts?.endpoint || process.env.PL_TTS_ENDPOINT || DEFAULT_CLOUD_TTS_ENDPOINT).trim()
+  const legacyApiKey = (tts?.apiKey || process.env.PL_TTS_API_KEY || '').trim()
+  const legacyModel = (tts?.model || '').trim()
+  const legacyVoices = (tts?.voices || '').trim()
+  const legacyProto = detectTtsProtocol(legacyEndpoint, tts?.protocol)
+
+  const list: TtsProviderConfig[] = []
+  if (legacyProto === 'deepseek') {
+    list.push({
+      id: 'deepseek',
+      name: 'DeepSeek',
+      protocol: 'deepseek',
+      endpoint: legacyEndpoint,
+      ...(legacyApiKey ? { apiKey: legacyApiKey } : {}),
+      ...(legacyModel ? { model: legacyModel } : {}),
+      ...(legacyVoices ? { voices: legacyVoices } : {}),
+    })
+    list.push({
+      id: 'doubao',
+      name: '豆包语音',
+      protocol: 'doubao',
+      endpoint: DEFAULT_DOUBAO_TTS_ENDPOINT,
+      model: DEFAULT_DOUBAO_TTS_MODEL,
+    })
+  } else if (legacyProto === 'doubao') {
+    list.push({
+      id: 'doubao',
+      name: '豆包语音',
+      protocol: 'doubao',
+      endpoint: legacyEndpoint,
+      ...(legacyApiKey ? { apiKey: legacyApiKey } : {}),
+      model: legacyModel || DEFAULT_DOUBAO_TTS_MODEL,
+      ...(legacyVoices ? { voices: legacyVoices } : {}),
+    })
+    list.push({
+      id: 'deepseek',
+      name: 'DeepSeek',
+      protocol: 'deepseek',
+      endpoint: DEFAULT_CLOUD_TTS_ENDPOINT,
+    })
+  } else {
+    list.push({
+      id: 'custom',
+      name: '自定义服务',
+      protocol: legacyProto,
+      endpoint: legacyEndpoint,
+      ...(legacyApiKey ? { apiKey: legacyApiKey } : {}),
+      ...(legacyModel ? { model: legacyModel } : {}),
+      ...(legacyVoices ? { voices: legacyVoices } : {}),
+    })
+    list.push({
+      id: 'deepseek',
+      name: 'DeepSeek',
+      protocol: 'deepseek',
+      endpoint: DEFAULT_CLOUD_TTS_ENDPOINT,
+    })
+    list.push({
+      id: 'doubao',
+      name: '豆包语音',
+      protocol: 'doubao',
+      endpoint: DEFAULT_DOUBAO_TTS_ENDPOINT,
+      model: DEFAULT_DOUBAO_TTS_MODEL,
+    })
+  }
+  return { list, active: list[0]! }
+}
+
+export function resolveCloudTtsConfig(tts?: TtsSettings): {
+  endpoint: string
+  apiKey: string
+  model: string
+  voices: string
+  protocol: TtsProtocol
+  activeProvider: string
+  view: CloudTtsConfigView
+} {
+  const { list, active } = buildEffectiveTtsProviders(tts)
+  for (const p of list) {
+    if (p.apiKey) registerSecret(p.apiKey)
+  }
+  const endpoint = (active.endpoint || DEFAULT_CLOUD_TTS_ENDPOINT).trim()
+  const apiKey = (active.apiKey || (!tts?.providers?.length ? process.env.PL_TTS_API_KEY || '' : '')).trim()
+  const model = (active.model || '').trim()
+  const voices = (active.voices || '').trim()
+  if (apiKey) registerSecret(apiKey)
+  const protocol = detectTtsProtocol(endpoint, active.protocol)
+
+  const providersView: CloudTtsProviderView[] = list.map((p) => {
+    const ep = p.endpoint.trim()
+    const key = (p.apiKey || '').trim()
+    return {
+      id: p.id,
+      name: p.name,
+      protocol: detectTtsProtocol(ep, p.protocol),
+      endpoint: ep,
+      hasApiKey: Boolean(key),
+      apiKeyMasked: maskApiKey(key),
+      model: (p.model || '').trim(),
+      voices: (p.voices || '').trim(),
+    }
+  })
+
+  return {
+    endpoint,
+    apiKey,
+    model,
+    voices,
+    protocol,
+    activeProvider: active.id,
+    view: {
+      configured: Boolean(endpoint && apiKey),
+      endpoint,
+      hasApiKey: Boolean(apiKey),
+      apiKeyMasked: maskApiKey(apiKey),
+      model,
+      voices,
+      protocol,
+      activeProvider: active.id,
+      providers: providersView,
+    },
+  }
+}
+
+export function listCloudTtsVoices(tts?: TtsSettings): CloudTtsVoiceOption[] {
+  const cfg = resolveCloudTtsConfig(tts)
+  if (cfg.voices) {
+    const custom = cfg.voices
+      .split(/[,，\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (custom.length) {
+      return custom.map((v) => ({
+        id: `cloud:${v}`,
+        voiceId: v,
+        label: `☁️ ${v}`,
+        lang: 'zh-CN',
+      }))
+    }
+  }
+  if (cfg.protocol === 'deepseek') return [...DEEPSEEK_TTS_VOICES]
+  if (cfg.protocol === 'doubao') return [...DOUBAO_TTS_VOICES]
+  return [...OPENAI_TTS_VOICES]
+}
 
 export interface TtsVoiceOption {
   id: string
@@ -1009,4 +1250,161 @@ function runEdgeTtsCli(opts: {
       else done(new Error(stderr.trim() || `edge-tts 退出码 ${code}`))
     })
   })
+}
+
+export interface CloudSynthesizeOptions {
+  text: string
+  voice?: string
+  rate?: number
+  dataDir: string
+  tts?: TtsSettings
+  timeoutMs?: number
+}
+
+/**
+ * 调用收费在线 TTS 服务商合成音频（支持 DeepSeek `/v1/tools/tts` 与标准 OpenAI `/v1/audio/speech`）：
+ *   - 相同文本 + 音色 + 端点命中本地磁盘缓存（<dataDir>/tts-cache/），重复听秒开不二次计费；
+ *   - DeepSeek 协议发送 `{ text, voice_id, format: 'wav', filter_markdown: true }`；
+ *   - OpenAI 兼容协议发送 `{ model, input, voice, speed, response_format: 'mp3' }`。
+ */
+export async function synthesizeCloudTts(
+  opts: CloudSynthesizeOptions,
+): Promise<{ audio: Buffer; mime: string; cached: boolean }> {
+  const cleanText = opts.text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '').trim().slice(0, 2000)
+  if (!cleanText) throw new Error('朗读文本为空')
+
+  const cfg = resolveCloudTtsConfig(opts.tts)
+  if (!cfg.endpoint) {
+    throw new Error('未配置在线语音服务商地址，请先在「⚙ 语音服务」中填写')
+  }
+  if (!cfg.apiKey) {
+    throw new Error('未配置在线语音 API Key，请先在「⚙ 语音服务」中填写')
+  }
+
+  const rawVoice = (opts.voice || '').trim().replace(/^cloud:/i, '')
+  const fallbackVoice =
+    cfg.protocol === 'deepseek'
+      ? 'stella'
+      : cfg.protocol === 'doubao'
+        ? 'multi_female_tuanzi_v3_uranus_bigtts'
+        : 'nova'
+  const voiceId = rawVoice || fallbackVoice
+  const clampedRate = Math.max(0.5, Math.min(2.0, Number.isFinite(opts.rate) ? Number(opts.rate) : 1))
+  const timeoutMs = Math.max(5_000, Math.min(45_000, opts.timeoutMs ?? 25_000))
+
+  const ext = cfg.protocol === 'deepseek' ? 'wav' : 'mp3'
+  const defaultMime = cfg.protocol === 'deepseek' ? 'audio/wav' : 'audio/mpeg'
+  const rateCacheKey = cfg.protocol === 'openai' ? clampedRate.toFixed(2) : '1'
+  const cacheDir = join(opts.dataDir, 'tts-cache')
+  await mkdir(cacheDir, { recursive: true })
+  const key = createHash('sha256')
+    .update(`cloud|${cfg.protocol}|${cfg.endpoint}|${cfg.model}|${voiceId}|${rateCacheKey}|${cleanText}`)
+    .digest('hex')
+    .slice(0, 24)
+  const cachePath = join(cacheDir, `cloud-${key}.${ext}`)
+
+  try {
+    const hit = await readFile(cachePath)
+    if (hit.length > 0) return { audio: hit, mime: defaultMime, cached: true }
+  } catch {
+    /* 未命中缓存 */
+  }
+
+  const reqUrl = cfg.protocol === 'doubao' ? resolveDoubaoTtsUrl(cfg.endpoint, voiceId) : cfg.endpoint
+  const headers: Record<string, string> =
+    cfg.protocol === 'doubao'
+      ? {
+          'x-api-key': cfg.apiKey,
+          'content-type': 'application/json',
+        }
+      : {
+          authorization: `Bearer ${cfg.apiKey}`,
+          'content-type': 'application/json',
+        }
+  const body =
+    cfg.protocol === 'deepseek'
+      ? {
+          text: cleanText,
+          voice_id: voiceId,
+          format: 'wav',
+          filter_markdown: true,
+        }
+      : cfg.protocol === 'doubao'
+        ? {
+            text: cleanText,
+            model_id: cfg.model || DEFAULT_DOUBAO_TTS_MODEL,
+            enable_subtitle: false,
+          }
+        : {
+            model: cfg.model || 'tts-1',
+            input: cleanText,
+            voice: voiceId,
+            speed: clampedRate,
+            response_format: 'mp3',
+          }
+
+  const resp = await fetch(reqUrl, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '')
+    const brief = errText.replace(/\s+/g, ' ').trim().slice(0, 160)
+    if (resp.status === 401 || resp.status === 403) {
+      throw new Error(`在线语音鉴权失败（HTTP ${resp.status}），请检查 API Key${brief ? `：${brief}` : ''}`)
+    }
+    if (resp.status === 402) {
+      throw new Error(`在线语音账户余额不足（HTTP 402）${brief ? `：${brief}` : ''}`)
+    }
+    throw new Error(`在线语音合成失败（HTTP ${resp.status}）${brief ? `：${brief}` : ''}`)
+  }
+
+  const respCt = (resp.headers.get('content-type') || '').split(';')[0]!.trim().toLowerCase()
+  let audio: Buffer
+  let mime = respCt.startsWith('audio/') ? respCt : defaultMime
+
+  if (cfg.protocol === 'doubao' && !respCt.startsWith('audio/')) {
+    const rawStream = await resp.text()
+    const chunks: Buffer[] = []
+    let streamErr = ''
+    for (const line of rawStream.split(/\r?\n/)) {
+      const s = line.trim()
+      if (!s) continue
+      const jsonStr = s.startsWith('data:') ? s.slice(5).trim() : s
+      if (!jsonStr || jsonStr === '[DONE]') continue
+      try {
+        const obj = JSON.parse(jsonStr) as { event?: string; audio?: string; message?: string; error?: string }
+        if (obj.event === 'audio' && typeof obj.audio === 'string' && obj.audio.length > 0) {
+          chunks.push(Buffer.from(obj.audio, 'base64'))
+        } else if (obj.event === 'error' || obj.error) {
+          streamErr = obj.message || obj.error || '豆包语音合成失败'
+        }
+      } catch {
+        /* 忽略非 JSON 行 */
+      }
+    }
+    if (!chunks.length) {
+      throw new Error(streamErr || '豆包语音服务未返回音频流')
+    }
+    audio = Buffer.concat(chunks)
+    mime = 'audio/mpeg'
+  } else {
+    audio = Buffer.from(await resp.arrayBuffer())
+  }
+  if (!audio.length) throw new Error('在线语音服务未返回音频数据')
+
+  const tmpPath = join(cacheDir, `tmp-cloud-${randomUUID().slice(0, 8)}.${ext}`)
+  try {
+    await writeFile(tmpPath, audio)
+    await unlink(cachePath).catch(() => {})
+    await rename(tmpPath, cachePath).catch(() => {})
+    void pruneCache(cacheDir)
+  } catch {
+    await unlink(tmpPath).catch(() => {})
+  }
+
+  return { audio, mime, cached: false }
 }

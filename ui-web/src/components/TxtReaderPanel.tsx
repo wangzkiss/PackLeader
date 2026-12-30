@@ -409,8 +409,8 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
         )
       }
 
-      if (voice.backendVoiceId || voice.edgeShortName) {
-        const backendId = voice.backendVoiceId ?? voice.edgeShortName!
+      if (voice.backendVoiceId) {
+        const backendId = voice.backendVoiceId
         for (const chunkObj of chunks) {
           if (ttsRunIdRef.current !== runId) return false
           const speakText = sanitizeTtsText(chunkObj.text)
@@ -422,6 +422,9 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
             if (ttsRunIdRef.current !== runId) return false
             await new Promise<void>((resolve, reject) => {
               const audio = new Audio(dataUrl)
+              if (backendId.startsWith('cloud:')) {
+                audio.playbackRate = ttsRateRef.current
+              }
               audioRef.current = audio
               setTtsState('playing')
               if (lyricTrackerOffRef.current) lyricTrackerOffRef.current()

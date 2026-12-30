@@ -7,6 +7,7 @@
  *   - 凭据独立持久化在 <dataDir>/cloud-sync.json，经 registerSecret 脱敏保护，绝不落入对话日志
  */
 
+import { execFileSync } from 'node:child_process'
 import { createHash, createHmac } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
@@ -45,13 +46,71 @@ export interface CloudSyncEnvValues {
   secretKey?: string
 }
 
-/** 与 scripts/publish-release.ts 软件更新发布共用同一套 PL_RELEASE_* 环境变量 */
-export function readCloudSyncEnv(env: NodeJS.ProcessEnv = process.env): CloudSyncEnvValues {
-  const endpoint = (env.PL_RELEASE_ENDPOINT ?? '').trim().replace(/\/+$/, '')
-  const bucket = (env.PL_RELEASE_BUCKET ?? '').trim()
-  const region = (env.PL_RELEASE_REGION ?? '').trim()
-  const accessKey = (env.PL_RELEASE_ACCESS_KEY ?? '').trim()
-  const secretKey = (env.PL_RELEASE_SECRET_KEY ?? '').trim()
+/** 解析 Windows `reg.exe query` 输出中的 PL_RELEASE_* 键值对 */
+export function parseRegQueryReleaseEnv(output: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const rawLine of output.split(/\r?\n/)) {
+    const m = /^\s*(PL_RELEASE_[A-Z0-9_]+)\s+REG_(?:SZ|EXPAND_SZ)\s+(.*)$/i.exec(rawLine)
+    if (!m) continue
+    const key = m[1]!.toUpperCase()
+    const val = m[2]!.trim()
+    if (val) out[key] = val
+  }
+  return out
+}
+
+let winRegCache: { at: number; map: Record<string, string> } | null = null
+const WIN_REG_TTL_MS = 15_000
+
+/**
+ * Windows 兜底：直接读取 HKLM / HKCU 注册表环境变量（带 15s 缓存）。
+ * 解决用户在 PackLeader / Explorer 启动后才新增系统/用户环境变量，导致 process.env 读不到的问题。
+ */
+function readWindowsRegistryReleaseEnv(): Record<string, string> {
+  if (process.platform !== 'win32' || process.env.NODE_TEST_CONTEXT) return {}
+  const now = Date.now()
+  if (winRegCache && now - winRegCache.at < WIN_REG_TTL_MS) return winRegCache.map
+  const merged: Record<string, string> = {}
+  const hives = [
+    'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment',
+    'HKCU\\Environment',
+  ]
+  for (const hive of hives) {
+    try {
+      const stdout = execFileSync('reg.exe', ['query', hive], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 2_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+      Object.assign(merged, parseRegQueryReleaseEnv(stdout))
+    } catch {
+      /* 忽略无权限或注册表项不存在 */
+    }
+  }
+  winRegCache = { at: now, map: merged }
+  return merged
+}
+
+/** 与 scripts/publish-release.ts 软件更新发布共用同一套 PL_RELEASE_* 环境变量（Windows 自动兜底查注册表） */
+export function readCloudSyncEnv(env?: NodeJS.ProcessEnv): CloudSyncEnvValues {
+  const src = env ?? process.env
+  const pick = (k: string): string => (src[k] ?? '').trim()
+  let endpoint = pick('PL_RELEASE_ENDPOINT').replace(/\/+$/, '')
+  let bucket = pick('PL_RELEASE_BUCKET')
+  let region = pick('PL_RELEASE_REGION')
+  let accessKey = pick('PL_RELEASE_ACCESS_KEY')
+  let secretKey = pick('PL_RELEASE_SECRET_KEY')
+
+  if (env === undefined && (!endpoint || !bucket || !region || !accessKey || !secretKey)) {
+    const reg = readWindowsRegistryReleaseEnv()
+    if (!endpoint && reg.PL_RELEASE_ENDPOINT) endpoint = reg.PL_RELEASE_ENDPOINT.replace(/\/+$/, '')
+    if (!bucket && reg.PL_RELEASE_BUCKET) bucket = reg.PL_RELEASE_BUCKET
+    if (!region && reg.PL_RELEASE_REGION) region = reg.PL_RELEASE_REGION
+    if (!accessKey && reg.PL_RELEASE_ACCESS_KEY) accessKey = reg.PL_RELEASE_ACCESS_KEY
+    if (!secretKey && reg.PL_RELEASE_SECRET_KEY) secretKey = reg.PL_RELEASE_SECRET_KEY
+  }
+
   return {
     ...(endpoint ? { endpoint } : {}),
     ...(bucket ? { bucket } : {}),

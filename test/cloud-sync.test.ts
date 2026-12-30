@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { gzipSync } from 'node:zlib'
-import { CloudSyncManager, type SyncProgressInfo } from '../src/core/cloud-sync.ts'
+import { CloudSyncManager, parseRegQueryReleaseEnv, type SyncProgressInfo } from '../src/core/cloud-sync.ts'
 import { importTxtBook, listImportedBooks, updateBookMeta, type BookSyncBundle } from '../src/core/novel-books.ts'
 
 interface StoredObj {
@@ -440,6 +440,18 @@ describe('CloudSyncManager (S3 / MinIO SigV4)', () => {
       assert.equal(v2.accessKey, 'CUSTOM_AK')
       assert.equal(v2.fromEnv?.accessKey, undefined)
       assert.equal(v2.fromEnv?.secretKey, undefined)
+
+      // 验证 reg.exe query 输出解析
+      const parsed = parseRegQueryReleaseEnv([
+        'HKEY_CURRENT_USER\\Environment',
+        '    Path    REG_EXPAND_SZ    C:\\Windows',
+        '    PL_RELEASE_ACCESS_KEY    REG_SZ    my-ak-001',
+        '    PL_RELEASE_SECRET_KEY    REG_EXPAND_SZ    my-sk-002',
+      ].join('\r\n'))
+      assert.deepEqual(parsed, {
+        PL_RELEASE_ACCESS_KEY: 'my-ak-001',
+        PL_RELEASE_SECRET_KEY: 'my-sk-002',
+      })
     } finally {
       for (const k of keys) {
         if (prev[k] === undefined) delete process.env[k]

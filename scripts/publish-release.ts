@@ -17,9 +17,10 @@
 
 import { execFileSync } from 'node:child_process'
 import { createHash, createHmac } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { basename, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 
@@ -162,6 +163,120 @@ async function uploadFile(cfg: PublishConfig, key: string, filePath: string, con
   }
 }
 
+const ALREADY_COMPRESSED_RE = /\.(gz|zip|7z|png|jpg|jpeg|webp|ico|woff2|mp3|ogg|flac)$/i
+
+interface DeltaFileEntry {
+  sha256: string
+  size: number
+  gz: boolean
+  gzSize: number
+}
+
+function walkStageFiles(stageDir: string): string[] {
+  const out: string[] = []
+  const walk = (dir: string): void => {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const abs = join(dir, ent.name)
+      if (ent.isDirectory()) walk(abs)
+      else if (ent.isFile()) out.push(abs)
+    }
+  }
+  walk(stageDir)
+  out.sort()
+  return out
+}
+
+/** 扫描 dist/stage/ 生成按内容哈希去重的增量清单并上传新增 blob */
+async function publishDeltaArtifacts(
+  cfg: PublishConfig,
+  stageDir: string,
+  version: string,
+  buildHash: string,
+  dryRun: boolean,
+): Promise<{ deltaManifestUrl: string; totalFiles: number; uploadedBlobs: number; reusedBlobs: number; uploadedBytes: number }> {
+  const absFiles = walkStageFiles(stageDir)
+  const files: Record<string, DeltaFileEntry> = {}
+  const uniqueBlobs = new Map<string, { buf: Buffer; gz: boolean }>()
+
+  for (const abs of absFiles) {
+    const rel = relative(stageDir, abs).replace(/\\/g, '/')
+    const raw = readFileSync(abs)
+    const hash = sha256Hex(raw)
+    let gz = false
+    let payload: Buffer = raw
+    if (!ALREADY_COMPRESSED_RE.test(rel) && raw.length >= 256) {
+      const compressed = gzipSync(raw, { level: 9 })
+      if (compressed.length < raw.length * 0.95) {
+        gz = true
+        payload = compressed
+      }
+    }
+    files[rel] = { sha256: hash, size: raw.length, gz, gzSize: payload.length }
+    const blobKey = gz ? `${hash}.gz` : hash
+    if (!uniqueBlobs.has(blobKey)) {
+      uniqueBlobs.set(blobKey, { buf: payload, gz })
+    }
+  }
+
+  let uploadedBlobs = 0
+  let reusedBlobs = 0
+  let uploadedBytes = 0
+
+  if (!dryRun) {
+    const entries = [...uniqueBlobs.entries()]
+    let idx = 0
+    const concurrency = 4
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, entries.length) }, async () => {
+        while (idx < entries.length) {
+          const cur = entries[idx++]!
+          const [blobName, info] = cur
+          const key = `blobs/${blobName}`
+          const head = await s3Request(cfg, 'HEAD', `/${cfg.bucket}/${key}`)
+          if (head.status >= 200 && head.status < 300) {
+            reusedBlobs++
+            continue
+          }
+          const put = await s3Request(cfg, 'PUT', `/${cfg.bucket}/${key}`, info.buf, {
+            'content-type': info.gz ? 'application/gzip' : 'application/octet-stream',
+            'cache-control': 'public, max-age=31536000, immutable',
+          })
+          if (put.status >= 300) {
+            throw new Error(`上传增量对象 ${key} 失败（HTTP ${put.status}）：${put.text}`)
+          }
+          uploadedBlobs++
+          uploadedBytes += info.buf.length
+        }
+      }),
+    )
+  }
+
+  const deltaManifest = {
+    version,
+    buildHash,
+    blobBaseUrl: `${cfg.publicBaseUrl}/${cfg.bucket}/blobs/`,
+    files,
+  }
+  const deltaKey = `releases/${version}/files-manifest.json`
+  const deltaBuf = Buffer.from(JSON.stringify(deltaManifest, null, 2) + '\n', 'utf8')
+  if (!dryRun) {
+    const putDelta = await s3Request(cfg, 'PUT', `/${cfg.bucket}/${deltaKey}`, deltaBuf, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-cache, max-age=0',
+    })
+    if (putDelta.status >= 300) {
+      throw new Error(`上传增量清单 ${deltaKey} 失败（HTTP ${putDelta.status}）：${putDelta.text}`)
+    }
+  }
+  return {
+    deltaManifestUrl: `${cfg.publicBaseUrl}/${cfg.bucket}/${deltaKey}`,
+    totalFiles: absFiles.length,
+    uploadedBlobs,
+    reusedBlobs,
+    uploadedBytes,
+  }
+}
+
 /** 读取远端已有 latest.json 的 commit，便于自动生成「自上次发版以来的改动清单」 */
 async function fetchPreviousCommit(feedUrl: string): Promise<string> {
   try {
@@ -277,9 +392,20 @@ async function main(): Promise<void> {
     primaryInfo = await uploadFile(cfg, primaryKey, primarySetup, 'application/vnd.microsoft.portable-executable')
   }
 
+  const effectiveBuildHash = buildHash || primaryInfo.sha256
+  const stageDir = join(distDir, 'stage')
+  let deltaManifestUrl = ''
+  if (existsSync(stageDir)) {
+    const deltaRes = await publishDeltaArtifacts(cfg, stageDir, version, effectiveBuildHash, dryRun)
+    deltaManifestUrl = deltaRes.deltaManifestUrl
+    console.log(
+      `  增量清单：共 ${deltaRes.totalFiles} 文件（新上传 ${deltaRes.uploadedBlobs} 个对象 / ${(deltaRes.uploadedBytes / 1024).toFixed(1)} KB，复用 ${deltaRes.reusedBlobs} 个对象）`,
+    )
+  }
+
   const manifest: Record<string, unknown> = {
     version,
-    ...(buildHash ? { buildHash } : { buildHash: primaryInfo.sha256 }),
+    buildHash: effectiveBuildHash,
     ...(commit ? { commit } : {}),
     publishedAt: new Date().toISOString(),
     notes,
@@ -287,6 +413,7 @@ async function main(): Promise<void> {
     fileName: primaryName,
     size: primaryInfo.size,
     sha256: primaryInfo.sha256,
+    ...(deltaManifestUrl ? { deltaManifestUrl } : {}),
   }
 
   const manifestBuf = Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8')

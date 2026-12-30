@@ -113,17 +113,28 @@ export function createUpdateController(opts: {
       state.downloadedPath = dl.path
       state.status = 'ready'
       state.progress = { downloaded: dl.size, total: dl.size, percent: 100 }
+      const deltaHint =
+        dl.kind === 'delta'
+          ? `增量更新（${dl.changedCount ?? 0} 个文件，${(dl.size / 1024).toFixed(1)} KB）`
+          : ''
       if (autoInstall) {
         // 用户点了「下载并安装更新」：下载完成后直接静默安装并重启，不再二次确认
         // 不推 ready 状态，避免界面闪一下「立即安装并重启」按钮
-        send({ type: 'notice', text: `PackLeader v${state.latest.version} 已下载完成，正在自动安装并重启…` })
+        send({
+          type: 'notice',
+          text: deltaHint
+            ? `PackLeader v${state.latest.version} ${deltaHint}已就绪，正在自动应用并重启…`
+            : `PackLeader v${state.latest.version} 已下载完成，正在自动安装并重启…`,
+        })
         install(true)
         return
       }
       pushState()
       send({
         type: 'notice',
-        text: `PackLeader v${state.latest.version} 已下载就绪，可在「设置 → 更新与关于」中立即安装`,
+        text: deltaHint
+          ? `PackLeader v${state.latest.version} ${deltaHint}已就绪，可在「设置 → 更新与关于」中立即安装`
+          : `PackLeader v${state.latest.version} 已下载就绪，可在「设置 → 更新与关于」中立即安装`,
       })
     } catch (e) {
       state.status = 'error'

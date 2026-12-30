@@ -434,19 +434,23 @@ export function ProxyModal({
 
                     <button
                       type="button"
-                      className={`px-power-btn${status?.running ? ' on' : ' off'}${busy || coreInstalling ? ' busy' : ''}`}
+                      className={`px-power-btn${status?.running ? ' off' : ' on'}${busy || coreInstalling ? ' busy' : ''}`}
                       disabled={busy || coreInstalling}
                       onClick={toggleStartStop}
                       title={
                         busy || coreInstalling
                           ? '正在处理代理状态…'
                           : status?.running
-                            ? '代理运行中 · 点击停止代理'
-                            : '代理已停止 · 点击启动代理'
+                            ? '点击停止代理'
+                            : '点击启动代理'
                       }
                       aria-label={status?.running ? '停止网络代理' : '启动网络代理'}
                     >
                       {status?.running ? (
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden>
+                          <rect x="6.5" y="6.5" width="11" height="11" rx="2.6" fill="currentColor" />
+                        </svg>
+                      ) : (
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden>
                           <path
                             d="M12 4v7.5M7.2 6.8a7.2 7.2 0 1 0 9.6 0"
@@ -454,10 +458,6 @@ export function ProxyModal({
                             strokeWidth="2.35"
                             strokeLinecap="round"
                           />
-                        </svg>
-                      ) : (
-                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden>
-                          <rect x="6.5" y="6.5" width="11" height="11" rx="2.6" fill="currentColor" />
                         </svg>
                       )}
                     </button>

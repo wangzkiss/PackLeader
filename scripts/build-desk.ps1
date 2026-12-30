@@ -100,12 +100,17 @@ if (Test-Path $proxyTraySrc) {
 $playerTraySrc = Join-Path $root 'build\player-tray.cs'
 $playerTrayExe = Join-Path $out 'PackLeaderPlayer.exe'
 if (Test-Path $playerTraySrc) {
-  $speechDll = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\WPF\System.Speech.dll'
+  $wpfDir = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\WPF'
+  $speechDll = Join-Path $wpfDir 'System.Speech.dll'
+  $presCoreDll = Join-Path $wpfDir 'PresentationCore.dll'
+  $winBaseDll = Join-Path $wpfDir 'WindowsBase.dll'
   $playerArgs = @(
     '/nologo', '/target:winexe', '/codepage:65001', '/platform:x64', '/optimize+',
     "/out:$playerTrayExe",
     '/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll',
     "/r:`"$speechDll`"",
+    "/r:`"$presCoreDll`"",
+    "/r:`"$winBaseDll`"",
     $playerTraySrc
   )
   if (Test-Path $lyricSrc) { $playerArgs += $lyricSrc }

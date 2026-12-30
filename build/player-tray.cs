@@ -119,9 +119,11 @@ namespace PackLeader
         private bool _loading = false;
         private bool _showLyric = false;
         private bool _inTray = true;
-        private bool _mciActive = false;
-        private string _mciAlias = "pl_standalone_tts";
-        private long _mciLengthMs = 0;
+        private System.Windows.Media.MediaPlayer _mediaPlayer;
+        private readonly List<System.Windows.Media.MediaPlayer> _retiringPlayers = new List<System.Windows.Media.MediaPlayer>();
+        private bool _mediaActive = false;
+        private bool _currentIsPaddedWav = false;
+        private double _mediaLengthMs = 0;
         private string _currentParaText = "";
         private double _paraProgress = 0.0;
 
@@ -285,26 +287,23 @@ namespace PackLeader
 
         private void OnUiTick(object sender, EventArgs e)
         {
-            if (_mciActive && _playing && !_paused)
+            if (_mediaActive && _mediaPlayer != null && _playing && !_paused)
             {
-                string mode = MciQuery("status " + _mciAlias + " mode");
-                if (string.Equals(mode, "stopped", StringComparison.OrdinalIgnoreCase))
+                try
                 {
-                    _mciActive = false;
-                    _paraProgress = 1.0;
-                    MciExec("close " + _mciAlias);
-                    AdvanceNextParagraph(_runId);
-                }
-                else
-                {
-                    long pos = ParseLong(MciQuery("status " + _mciAlias + " position"));
-                    long len = _mciLengthMs > 0 ? _mciLengthMs : ParseLong(MciQuery("status " + _mciAlias + " length"));
-                    if (len > 0)
+                    if (_mediaPlayer.NaturalDuration.HasTimeSpan)
                     {
-                        _mciLengthMs = len;
-                        _paraProgress = Math.Max(0.0, Math.Min(1.0, (double)pos / (double)len));
+                        _mediaLengthMs = _mediaPlayer.NaturalDuration.TimeSpan.TotalMilliseconds;
+                    }
+                    if (_mediaLengthMs > 0)
+                    {
+                        double posMs = _mediaPlayer.Position.TotalMilliseconds;
+                        // SAPI WAV 尾部补了 220ms 静音，计算字幕进度时扣除静音段，让字幕与人声精确对齐
+                        double effectiveLen = _currentIsPaddedWav ? Math.Max(80.0, _mediaLengthMs - 220.0) : _mediaLengthMs;
+                        _paraProgress = Math.Max(0.0, Math.Min(1.0, posMs / effectiveLen));
                     }
                 }
+                catch { }
             }
 
             UpdateVisualState();
@@ -441,7 +440,7 @@ namespace PackLeader
             if (!string.IsNullOrEmpty(cachedHit))
             {
                 _loading = false;
-                if (PlayAudioFileViaMci(cachedHit))
+                if (PlayAudioFile(expectedRun, cachedHit))
                 {
                     SchedulePrefetch(idx, voice, rate, cacheDir, useEdge);
                     return;
@@ -466,7 +465,7 @@ namespace PackLeader
                     _loading = false;
                     if (!string.IsNullOrEmpty(audioPath) && File.Exists(audioPath))
                     {
-                        if (PlayAudioFileViaMci(audioPath))
+                        if (PlayAudioFile(expectedRun, audioPath))
                         {
                             SchedulePrefetch(idx, voice, rate, cacheDir, useEdge);
                             return;
@@ -516,8 +515,8 @@ namespace PackLeader
                 else
                 {
                     int sapiRate = Math.Max(-5, Math.Min(8, (int)Math.Round((rate - 1.0) * 7.0)));
-                    string hash = Sha256Hex("sapi|" + voice + "|" + sapiRate.ToString(CultureInfo.InvariantCulture) + "|" + text).Substring(0, 24);
-                    string p = Path.Combine(cacheDir, "standalone-sapi-" + hash + ".wav");
+                    string hash = Sha256Hex("sapi-v2|" + voice + "|" + sapiRate.ToString(CultureInfo.InvariantCulture) + "|" + text).Substring(0, 24);
+                    string p = Path.Combine(cacheDir, "standalone-sapi-v2-" + hash + ".wav");
                     if (File.Exists(p) && new FileInfo(p).Length > 128) return p;
                 }
             }
@@ -525,13 +524,69 @@ namespace PackLeader
             return null;
         }
 
+        /** 在标准 PCM WAV 的 data 块末尾追加 silenceMs 毫秒静音采样，彻底消除任何声卡/混音器吞尾音现象 */
+        private static void AppendWavTrailingSilence(string wavFile, int silenceMs)
+        {
+            try
+            {
+                byte[] raw = File.ReadAllBytes(wavFile);
+                if (raw.Length < 44) return;
+                if (raw[0] != 'R' || raw[1] != 'I' || raw[2] != 'F' || raw[3] != 'F') return;
+                int byteRate = 0;
+                int blockAlign = 2;
+                int dataChunkPos = -1;
+                int dataChunkSize = 0;
+                int pos = 12;
+                while (pos + 8 <= raw.Length)
+                {
+                    string cid = Encoding.ASCII.GetString(raw, pos, 4);
+                    int csz = BitConverter.ToInt32(raw, pos + 4);
+                    if (csz < 0 || pos + 8 > raw.Length) break;
+                    if (cid == "fmt " && csz >= 16 && pos + 8 + 14 <= raw.Length)
+                    {
+                        byteRate = BitConverter.ToInt32(raw, pos + 8 + 8);
+                        blockAlign = Math.Max(1, (int)BitConverter.ToInt16(raw, pos + 8 + 12));
+                    }
+                    else if (cid == "data")
+                    {
+                        dataChunkPos = pos;
+                        dataChunkSize = Math.Min(csz, raw.Length - (pos + 8));
+                        break;
+                    }
+                    pos += 8 + csz + (csz % 2);
+                }
+                if (byteRate <= 0 || dataChunkPos < 0) return;
+                int padBytes = (int)((long)byteRate * silenceMs / 1000L);
+                if (padBytes % blockAlign != 0) padBytes += blockAlign - (padBytes % blockAlign);
+                if (padBytes <= 0) return;
+
+                int dataEnd = dataChunkPos + 8 + dataChunkSize;
+                int tailAfterData = Math.Max(0, raw.Length - dataEnd);
+                byte[] outBuf = new byte[raw.Length + padBytes];
+                // 复制 header + 原有 PCM 数据
+                Buffer.BlockCopy(raw, 0, outBuf, 0, dataEnd);
+                // 中间 padBytes 默认全为 0x00（标准 16-bit signed PCM 静音）；若有尾随块则顺延复制
+                if (tailAfterData > 0)
+                {
+                    Buffer.BlockCopy(raw, dataEnd, outBuf, dataEnd + padBytes, tailAfterData);
+                }
+                // 更新 RIFF 总大小与 data 块大小
+                byte[] riffSz = BitConverter.GetBytes(outBuf.Length - 8);
+                Buffer.BlockCopy(riffSz, 0, outBuf, 4, 4);
+                byte[] newDataSz = BitConverter.GetBytes(dataChunkSize + padBytes);
+                Buffer.BlockCopy(newDataSz, 0, outBuf, dataChunkPos + 4, 4);
+                File.WriteAllBytes(wavFile, outBuf);
+            }
+            catch { }
+        }
+
         private string SynthesizeSapiWav(string text, string voiceId, double rate, string cacheDir)
         {
             try
             {
                 int sapiRate = Math.Max(-5, Math.Min(8, (int)Math.Round((rate - 1.0) * 7.0)));
-                string hash = Sha256Hex("sapi|" + voiceId + "|" + sapiRate.ToString(CultureInfo.InvariantCulture) + "|" + text).Substring(0, 24);
-                string outFile = Path.Combine(cacheDir, "standalone-sapi-" + hash + ".wav");
+                string hash = Sha256Hex("sapi-v2|" + voiceId + "|" + sapiRate.ToString(CultureInfo.InvariantCulture) + "|" + text).Substring(0, 24);
+                string outFile = Path.Combine(cacheDir, "standalone-sapi-v2-" + hash + ".wav");
                 if (File.Exists(outFile) && new FileInfo(outFile).Length > 128) return outFile;
 
                 string tmpFile = outFile + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp.wav";
@@ -550,6 +605,8 @@ namespace PackLeader
                 }
                 if (File.Exists(tmpFile) && new FileInfo(tmpFile).Length > 128)
                 {
+                    // 追加 220ms 标准 PCM 静音采样，确保最后一个音节完整播完再切句
+                    AppendWavTrailingSilence(tmpFile, 220);
                     try
                     {
                         if (File.Exists(outFile)) File.Delete(outFile);
@@ -624,34 +681,94 @@ namespace PackLeader
             return null;
         }
 
-        private bool PlayAudioFileViaMci(string audioPath)
+        /**
+         * 使用现代 Windows Media Foundation / WASAPI 引擎（System.Windows.Media.MediaPlayer）播放 WAV / MP3：
+         *   - 彻底告别旧版 WinMM mciwave.dll 提前 200ms 报 stopped 并 waveOutReset 掐断尾音的缺陷；
+         *   - 自然播完切换下一句时，旧实例延迟 300ms 再 Close()，绝不在驱动混音缓冲未排空时强拆音频流。
+         */
+        private bool PlayAudioFile(int expectedRun, string audioPath)
         {
             try
             {
-                MciExec("close " + _mciAlias);
-                string devType = audioPath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) ? "waveaudio" : "mpegvideo";
-                int err = MciExec("open \"" + audioPath + "\" type " + devType + " alias " + _mciAlias);
-                if (err != 0)
+                RetireCurrentMediaPlayer(false);
+                System.Windows.Media.MediaPlayer mp = new System.Windows.Media.MediaPlayer();
+                mp.Volume = 1.0;
+                _currentIsPaddedWav = audioPath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase);
+                _mediaLengthMs = 0;
+                _mediaPlayer = mp;
+                _mediaActive = true;
+
+                mp.MediaOpened += delegate
                 {
-                    err = MciExec("open \"" + audioPath + "\" alias " + _mciAlias);
-                    if (err != 0) return false;
-                }
-                MciExec("set " + _mciAlias + " time format milliseconds");
-                _mciLengthMs = ParseLong(MciQuery("status " + _mciAlias + " length"));
-                int playErr = MciExec("play " + _mciAlias);
-                if (playErr != 0)
+                    if (_mediaPlayer != mp) return;
+                    if (mp.NaturalDuration.HasTimeSpan)
+                    {
+                        _mediaLengthMs = mp.NaturalDuration.TimeSpan.TotalMilliseconds;
+                    }
+                };
+                mp.MediaEnded += delegate
                 {
-                    MciExec("close " + _mciAlias);
-                    return false;
-                }
-                _mciActive = true;
+                    InvokeOnUi(delegate
+                    {
+                        if (_mediaPlayer != mp || expectedRun != _runId) return;
+                        _mediaActive = false;
+                        _paraProgress = 1.0;
+                        // 自然结束时延迟关闭旧 MediaPlayer，让 WASAPI 硬件尾音彻底排空
+                        RetireCurrentMediaPlayer(true);
+                        if (_playing && !_paused)
+                        {
+                            AdvanceNextParagraph(expectedRun);
+                        }
+                    });
+                };
+                mp.MediaFailed += delegate
+                {
+                    InvokeOnUi(delegate
+                    {
+                        if (_mediaPlayer != mp || expectedRun != _runId) return;
+                        _mediaActive = false;
+                        RetireCurrentMediaPlayer(false);
+                        if (_playing && !_paused)
+                        {
+                            AdvanceNextParagraph(expectedRun);
+                        }
+                    });
+                };
+
+                mp.Open(new Uri(Path.GetFullPath(audioPath)));
+                mp.Play();
                 return true;
             }
             catch
             {
-                _mciActive = false;
+                _mediaActive = false;
                 return false;
             }
+        }
+
+        private void RetireCurrentMediaPlayer(bool gracefulDelay)
+        {
+            System.Windows.Media.MediaPlayer old = _mediaPlayer;
+            _mediaPlayer = null;
+            _mediaActive = false;
+            if (old == null) return;
+            if (!gracefulDelay)
+            {
+                try { old.Stop(); } catch { }
+                try { old.Close(); } catch { }
+                return;
+            }
+            _retiringPlayers.Add(old);
+            System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
+            t.Interval = 300;
+            t.Tick += delegate
+            {
+                t.Stop();
+                t.Dispose();
+                _retiringPlayers.Remove(old);
+                try { old.Close(); } catch { }
+            };
+            t.Start();
         }
 
         private static void SelectSapiVoice(SpeechSynthesizer synth, string wantId)
@@ -692,13 +809,13 @@ namespace PackLeader
             if (!_paused)
             {
                 _paused = true;
-                if (_mciActive) MciExec("pause " + _mciAlias);
+                if (_mediaActive && _mediaPlayer != null) { try { _mediaPlayer.Pause(); } catch { } }
                 SaveProgressNow();
             }
             else
             {
                 _paused = false;
-                if (_mciActive) MciExec("resume " + _mciAlias);
+                if (_mediaActive && _mediaPlayer != null) { try { _mediaPlayer.Play(); } catch { } }
                 else StartFrom(_paraIdx);
                 SaveProgressNow();
             }
@@ -711,11 +828,12 @@ namespace PackLeader
             _playing = false;
             _paused = false;
             _loading = false;
-            if (_mciActive)
+            RetireCurrentMediaPlayer(false);
+            foreach (System.Windows.Media.MediaPlayer rp in _retiringPlayers.ToArray())
             {
-                _mciActive = false;
-                MciExec("close " + _mciAlias);
+                try { rp.Close(); } catch { }
             }
+            _retiringPlayers.Clear();
         }
 
         private bool TryLoadAdjacentChapter(int delta)

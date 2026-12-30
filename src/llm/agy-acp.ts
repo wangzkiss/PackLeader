@@ -493,6 +493,11 @@ export function classifyAgyFatalReply(
     return `Antigravity 未能绑定模型「${cleanModel}」（${setErr}），请在模型选择器中切换有效模型后重试`
   }
 
+  if (/unknown model|model not found/i.test(detail) || /unknown model|model not found/i.test(setErr)) {
+    const label = cleanModel ? `「${cleanModel}」` : ''
+    return `Antigravity 服务端已不识别模型${label}（${detail}）。请在左下角模型选择器或「模型设置 → 拉取模型」中切换到最新可用模型后重试`
+  }
+
   const cause = setErr ? `（${setErr}）` : ''
   return `Antigravity 执行器初始化失败：${detail}${cause}`
 }
@@ -1079,6 +1084,8 @@ export async function runAgyAcpTurn(
         return true
       } catch (firstErr) {
         setModelError = (firstErr as Error).message || String(firstErr)
+        // 明确的无效/已下线模型 ID 属于永久性错误，无需白等 1 秒重试
+        if (/unknown model|model not found/i.test(setModelError)) return false
         if (aborted || idleTimedOut || signal?.aborted) return false
         await sleepAbortable(retryDelayMs)
         if (aborted || idleTimedOut || signal?.aborted) return false

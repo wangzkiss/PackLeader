@@ -702,23 +702,30 @@ export function createTurnController(ctx: TurnControllerCtx): TurnController {
           })
         }
       } catch (e) {
+        const errMsg = (e as Error).message || String(e)
+        const isCancelled =
+          run.controller.signal.aborted ||
+          (e as Error).name === 'AbortError' ||
+          /LLM 请求已取消|请求已取消|已中止|aborted|cancelled/i.test(errMsg)
+        const finalReason = isCancelled ? 'cancelled' : 'error'
         if (run.turnPerf) {
           perf.span('turn', Date.now() - run.turnPerf.t0, {
-            reason: 'error',
+            reason: finalReason,
             first_ms: run.turnPerf.firstMs,
             deltas: run.turnPerf.deltas,
-            error: (e as Error).message.slice(0, 200),
+            ...(isCancelled ? {} : { error: errMsg.slice(0, 200) }),
           })
           run.turnPerf = null
         }
         if (activeRuns.get(sid) === run) {
-          const errMsg = (e as Error).message
-          send({ type: 'error', session: sid, message: errMsg })
+          if (!isCancelled) {
+            send({ type: 'error', session: sid, message: errMsg })
+          }
           send({
             type: 'turn-end',
             session: sid,
-            reason: 'error',
-            error: errMsg,
+            reason: finalReason,
+            ...(isCancelled ? {} : { error: errMsg }),
             ms: Date.now() - t0,
             text: '',
             stats: run.timeline.stats(),

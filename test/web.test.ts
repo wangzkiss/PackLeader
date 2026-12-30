@@ -192,3 +192,75 @@ test('web_search: 支持从 settings.webSearch 读取自定义搜索端点与 Ke
     if (prevExa !== undefined) process.env.EXA_API_KEY = prevExa
   }
 })
+
+
+test('web_search: 兼容 DeepSeek Search API (POST /v1/tools/search) 与 summary/site_name/date 解析', async () => {
+  const prevUrl = process.env.PL_SEARCH_URL
+  const prevKey = process.env.PL_SEARCH_API_KEY
+  const prevTavily = process.env.TAVILY_API_KEY
+  const prevExa = process.env.EXA_API_KEY
+  delete process.env.PL_SEARCH_URL
+  delete process.env.PL_SEARCH_API_KEY
+  delete process.env.TAVILY_API_KEY
+  delete process.env.EXA_API_KEY
+
+  let seenMethod = ''
+  let seenAuth = ''
+  let seenBody: Record<string, unknown> = {}
+  const srv = createServer((req, res) => {
+    seenMethod = req.method || ''
+    seenAuth = String(req.headers.authorization ?? '')
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
+    req.on('end', () => {
+      try {
+        seenBody = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+      } catch {
+        seenBody = {}
+      }
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(
+        JSON.stringify({
+          type: 'text',
+          results: [
+            {
+              title: 'DeepSeek V4 发布说明',
+              url: 'https://api-docs.deepseek.com/zh-cn/guides/search/',
+              summary: '由 DeepSeek 自研搜索引擎提供支持的结构化搜索长摘要',
+              site_name: 'DeepSeek API Docs',
+              date: '2026-12-29T10:00:00+08:00',
+              rerank_score: 2.4,
+            },
+          ],
+        }),
+      )
+    })
+  })
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r))
+  const port = (srv.address() as { port: number }).port
+  try {
+    const tools = createWebTools({
+      getSearchConfig: () => ({
+        searchUrl: `http://127.0.0.1:${port}/v1/tools/search`,
+        searchApiKey: 'sk-deepseek-demo',
+      }),
+    })
+    const searchTool = tools.find((t) => t.name === 'web_search')!
+    const res = await searchTool.run({} as never, { query: 'DeepSeek V4', max_results: 3 })
+    assert.equal(res.exitCode, undefined)
+    assert.equal(seenMethod, 'POST')
+    assert.equal(seenAuth, 'Bearer sk-deepseek-demo')
+    assert.equal(seenBody.type, 'text')
+    assert.equal(seenBody.query, 'DeepSeek V4')
+    assert.equal(seenBody.count, 3)
+    assert.match(res.content, /DeepSeek V4 发布说明/)
+    assert.match(res.content, /DeepSeek API Docs · 2026-12-29/)
+    assert.match(res.content, /结构化搜索长摘要/)
+  } finally {
+    srv.close()
+    if (prevUrl !== undefined) process.env.PL_SEARCH_URL = prevUrl
+    if (prevKey !== undefined) process.env.PL_SEARCH_API_KEY = prevKey
+    if (prevTavily !== undefined) process.env.TAVILY_API_KEY = prevTavily
+    if (prevExa !== undefined) process.env.EXA_API_KEY = prevExa
+  }
+})

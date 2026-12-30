@@ -486,23 +486,55 @@ export function createWebTools(opts?: { getSearchConfig?: () => WebSearchSetting
         ctx.signal?.addEventListener('abort', onAbort, { once: true })
         const timer = setTimeout(() => ac.abort(), 25_000)
         try {
-          let results: Array<{ title: string; url: string; snippet: string }> = []
+          let results: Array<{ title: string; url: string; snippet: string; siteName?: string; date?: string }> = []
           if (customUrl) {
-            const sep = customUrl.includes('?') ? '&' : '?'
-            const target = `${customUrl}${sep}q=${encodeURIComponent(query)}&format=json&limit=${maxResults}`
-            const resp = await fetch(target, {
-              headers: {
-                accept: 'application/json',
-                ...(customKey ? { authorization: `Bearer ${customKey}` } : {}),
-              },
-              signal: ac.signal,
-            })
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+            const isDeepSeekSearch =
+              /\/v1\/tools\/search(?:$|[?#])/i.test(customUrl) || /api\.deepseek\.com/i.test(customUrl)
+            const baseHeaders: Record<string, string> = {
+              accept: 'application/json',
+              'user-agent': 'Mozilla/5.0 (compatible; PackLeader/1.0)',
+              ...(customKey ? { authorization: `Bearer ${customKey}` } : {}),
+            }
+            const postSearch = () =>
+              fetch(customUrl, {
+                method: 'POST',
+                headers: { ...baseHeaders, 'content-type': 'application/json' },
+                body: JSON.stringify(
+                  isDeepSeekSearch
+                    ? { type: 'text', query, count: maxResults, need_content: false }
+                    : { query, q: query, count: maxResults, format: 'json', limit: maxResults, max_results: maxResults },
+                ),
+                signal: ac.signal,
+              })
+            let resp: Response
+            if (isDeepSeekSearch) {
+              // DeepSeek Search API (POST https://api.deepseek.com/v1/tools/search)
+              resp = await postSearch()
+            } else {
+              const sep = customUrl.includes('?') ? '&' : '?'
+              const target = `${customUrl}${sep}q=${encodeURIComponent(query)}&format=json&limit=${maxResults}`
+              resp = await fetch(target, {
+                method: 'GET',
+                headers: baseHeaders,
+                signal: ac.signal,
+              })
+              // 部分自定义搜索网关/接口仅接受 POST JSON：收到 405 时自动回退为 POST
+              if (resp.status === 405) {
+                resp = await postSearch()
+              }
+            }
+            if (!resp.ok) {
+              const errBody = await resp.text().catch(() => '')
+              const detail = errBody.trim().slice(0, 160)
+              throw new Error(`HTTP ${resp.status} (${customUrl})${detail ? `: ${detail}` : ''}`)
+            }
             const data = (await resp.json()) as { results?: Array<Record<string, unknown>> }
             results = (data.results ?? []).slice(0, maxResults).map((r) => ({
               title: String(r.title ?? r.url ?? ''),
               url: String(r.url ?? ''),
-              snippet: String(r.content ?? r.snippet ?? r.description ?? '').slice(0, 300),
+              snippet: String(r.summary ?? r.content ?? r.snippet ?? r.description ?? '').slice(0, 600),
+              ...(typeof r.site_name === 'string' && r.site_name.trim() ? { siteName: r.site_name.trim() } : {}),
+              ...(typeof r.date === 'string' && r.date.trim() ? { date: r.date.trim().slice(0, 10) } : {}),
             }))
           } else if (tavilyKey) {
             const resp = await fetch('https://api.tavily.com/search', {
@@ -534,9 +566,10 @@ export function createWebTools(opts?: { getSearchConfig?: () => WebSearchSetting
             }))
           }
           if (!results.length) return { content: `未搜索到关于 "${query}" 的公开结果。` }
-          const lines = results.map(
-            (r, i) => `${i + 1}. ${r.title}\n   URL: ${r.url}${r.snippet ? `\n   摘要: ${r.snippet}` : ''}`,
-          )
+          const lines = results.map((r, i) => {
+            const meta = [r.siteName, r.date].filter(Boolean).join(' · ')
+            return `${i + 1}. ${r.title}${meta ? ` (${meta})` : ''}\n   URL: ${r.url}${r.snippet ? `\n   摘要: ${r.snippet}` : ''}`
+          })
           return { content: `搜索 "${query}" 命中 ${results.length} 条结果：\n\n${lines.join('\n\n')}` }
         } catch (e) {
           return { content: `[搜索失败] ${(e as Error).message}`, exitCode: 1 }

@@ -15,7 +15,7 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { createSocket } from 'node:dgram'
 import { closeSync, createWriteStream, existsSync, openSync, statSync } from 'node:fs'
-import { copyFile, mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, open, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
@@ -989,22 +989,55 @@ export class ProxyManager {
 
   private async pullFileLogsIncremental(): Promise<boolean> {
     let sawFatal = false
+    const MAX_TAIL_BYTES = 32 * 1024
     for (const [p, isErr] of [
       [this.activeLogPath, false],
       [this.activeErrPath, true],
     ] as const) {
       if (!p) continue
-      const text = await readFile(p, 'utf8').catch(() => '')
-      if (!text) continue
-      const all = text.split(/\r?\n/).filter((l) => l.trim())
-      const prev = isErr ? this.readErrOffset : this.readLogOffset
-      for (let i = prev; i < all.length; i++) {
-        const line = all[i]!
+      let fileSize = 0
+      try {
+        fileSize = (await stat(p)).size
+      } catch {
+        continue
+      }
+      const prevByteOffset = isErr ? this.readErrOffset : this.readLogOffset
+      if (fileSize <= prevByteOffset) {
+        if (fileSize < prevByteOffset) {
+          // 日志文件被截断或轮转
+          if (isErr) this.readErrOffset = 0
+          else this.readLogOffset = 0
+        }
+        continue
+      }
+      // 首次接管或新增超过 32KB 时仅读取末尾 32KB，避免整文件 readFile + split 阻塞事件循环
+      const startByte = Math.max(prevByteOffset, fileSize - MAX_TAIL_BYTES)
+      const toRead = fileSize - startByte
+      let chunkText = ''
+      try {
+        const fh = await open(p, 'r')
+        try {
+          const buf = Buffer.allocUnsafe(toRead)
+          const { bytesRead } = await fh.read(buf, 0, toRead, startByte)
+          chunkText = buf.subarray(0, bytesRead).toString('utf8')
+        } finally {
+          await fh.close()
+        }
+      } catch {
+        continue
+      }
+      if (isErr) this.readErrOffset = fileSize
+      else this.readLogOffset = fileSize
+      if (!chunkText) continue
+      const lines = chunkText.split(/\r?\n/)
+      // 若从文件中间截断读取，丢弃首行残缺片段
+      if (startByte > prevByteOffset && lines.length > 1) lines.shift()
+      for (const rawLine of lines) {
+        const line = rawLine.trim()
+        if (!line) continue
         this.pushLog(line)
         if (/level=fatal/i.test(line)) sawFatal = true
       }
-      if (isErr) this.readErrOffset = all.length
-      else this.readLogOffset = all.length
     }
     return sawFatal
   }

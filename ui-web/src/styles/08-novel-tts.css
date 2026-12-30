@@ -1452,6 +1452,9 @@
 }
 
 .turn-interrupt-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 6px 12px;
   border-radius: 7px;
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -1459,7 +1462,18 @@
   color: var(--text);
   font-size: 12px;
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.turn-interrupt-btn.cancel {
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.turn-interrupt-btn.cancel:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.24);
 }
 
 .turn-interrupt-btn:hover {

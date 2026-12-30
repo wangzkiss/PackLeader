@@ -29,6 +29,8 @@ function LiveTurnCardView({
   onUndoMemory,
   onEdit,
   onContinue,
+  interruptDismissed,
+  onDismissInterrupt,
   onRetryOriginal,
   fileUrls,
   onPreview,
@@ -38,6 +40,8 @@ function LiveTurnCardView({
   onUndoMemory: (ids: string[]) => void
   onEdit?: (text: string) => void
   onContinue?: () => void
+  interruptDismissed?: boolean
+  onDismissInterrupt?: () => void
   onRetryOriginal?: (text: string) => void
   fileUrls?: Record<string, string>
   onPreview?: (path: string) => void
@@ -206,12 +210,13 @@ function LiveTurnCardView({
           ))}
         </div>
       )}
-      {!running && live.status !== 'done' && onContinue && (
+      {!running && live.status !== 'done' && onContinue && !interruptDismissed && (
         <TurnInterruptBanner
           status={live.status}
           error={live.error}
           userText={displayUserText}
           onContinue={onContinue}
+          onDismiss={onDismissInterrupt}
           onRetryOriginal={displayUserText && live.status === 'error' && onRetryOriginal ? () => onRetryOriginal(displayUserText) : undefined}
         />
       )}

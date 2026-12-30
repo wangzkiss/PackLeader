@@ -756,21 +756,13 @@ export function ProxyModal({
                 </div>
               </div>
 
-              <div className="px-card compact px-core-card">
-                <div className="px-row">
-                  <span className="px-hint px-core-head">
-                    <span>内核状态：</span>
-                    {status?.coreInstalled ? (
-                      <>
-                        <span className="px-core-ok-dot" aria-hidden>✓</span>
-                        <span className="px-ok">已就绪</span>
-                        <span className="px-core-path-tag mono">[{status.corePath}]</span>
-                      </>
-                    ) : (
-                      '未下载（点启动自动从更新源或 GitHub 官方拉取）'
-                    )}
-                  </span>
-                  {!status?.coreInstalled && (
+              {status && !status.coreInstalled && (
+                <div className="px-card compact px-core-card">
+                  <div className="px-row">
+                    <span className="px-hint px-core-head">
+                      <span>内核状态：</span>
+                      未下载（点启动自动从更新源或 GitHub 官方拉取）
+                    </span>
                     <button
                       type="button"
                       className="px-btn primary"
@@ -788,35 +780,35 @@ export function ProxyModal({
                             : '下载中…'
                         : '一键下载内核'}
                     </button>
-                  )}
-                </div>
-                <div className="px-inline-form">
-                  <div className="px-input-wrap">
-                    <svg className="px-input-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
-                      <path
-                        d="M2.2 4.2A1.2 1.2 0 0 1 3.4 3h2.8l1.2 1.4h5.2a1.2 1.2 0 0 1 1.2 1.2v6.2a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2V4.2Z"
-                        stroke="currentColor"
-                        strokeWidth="1.25"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                    <input
-                      type="text"
-                      className="px-input mono with-ico"
-                      placeholder="可选：手动指定本机 mihomo.exe 完整路径…"
-                      value={corePathDraft}
-                      onChange={(e) => setCorePathDraft(e.target.value)}
-                    />
                   </div>
-                  <button
-                    type="button"
-                    className="px-btn"
-                    onClick={() => void sendCmd({ cmd: 'proxy-settings', corePath: corePathDraft.trim() })}
-                  >
-                    保存路径
-                  </button>
+                  <div className="px-inline-form">
+                    <div className="px-input-wrap">
+                      <svg className="px-input-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+                        <path
+                          d="M2.2 4.2A1.2 1.2 0 0 1 3.4 3h2.8l1.2 1.4h5.2a1.2 1.2 0 0 1 1.2 1.2v6.2a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2V4.2Z"
+                          stroke="currentColor"
+                          strokeWidth="1.25"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                      <input
+                        type="text"
+                        className="px-input mono with-ico"
+                        placeholder="可选：手动指定本机 mihomo.exe 完整路径…"
+                        value={corePathDraft}
+                        onChange={(e) => setCorePathDraft(e.target.value)}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="px-btn"
+                      onClick={() => void sendCmd({ cmd: 'proxy-settings', corePath: corePathDraft.trim() })}
+                    >
+                      保存路径
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
             )
           })()}

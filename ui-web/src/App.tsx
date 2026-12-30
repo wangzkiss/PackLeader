@@ -192,6 +192,7 @@ export default function App() {
   const [activeIdx, setActiveIdx] = useState(0)
   const [loadingTurns, setLoadingTurns] = useState<number[]>([])
   const [composerDraft, setComposerDraft] = useState<{ id: number; text: string } | null>(null)
+  const [dismissedInterruptKey, setDismissedInterruptKey] = useState('')
   const queuedBySessionRef = useRef(state.queuedBySession)
   queuedBySessionRef.current = state.queuedBySession
   const sessionIdRef = useRef(state.sessionId)
@@ -922,16 +923,30 @@ export default function App() {
     [state.sessionId, state.queuedBySession],
   )
 
+  const currentInterruptKey = useMemo(() => {
+    if (state.running) return ''
+    if (state.live && state.live.status !== 'running' && state.live.status !== 'done') {
+      return `${state.sessionId}:live:${state.live.startedAt}:${state.live.status}`
+    }
+    const lastTurn = state.turns.length > 0 ? state.turns[state.turns.length - 1] : undefined
+    if (lastTurn && lastTurn.status !== 'done') {
+      return `${state.sessionId}:turn:${lastTurn.turn}:${lastTurn.status}`
+    }
+    return ''
+  }, [state.running, state.sessionId, state.live, state.turns])
+
+  const interruptDismissed = Boolean(currentInterruptKey && dismissedInterruptKey === currentInterruptKey)
+
   const followUpSuggestion = useMemo(() => {
     if (state.running) return ''
     if (state.live && state.live.status !== 'running') {
-      if (state.live.status !== 'done') return '继续完成刚才未完成的任务'
+      if (state.live.status !== 'done') return interruptDismissed ? '' : '继续完成刚才未完成的任务'
       if (state.live.text) return extractFollowUpSuggestion(state.live.text)
     }
     const lastTurn = state.turns.length > 0 ? state.turns[state.turns.length - 1] : undefined
-    if (lastTurn && lastTurn.status !== 'done') return '继续完成刚才未完成的任务'
+    if (lastTurn && lastTurn.status !== 'done') return interruptDismissed ? '' : '继续完成刚才未完成的任务'
     return extractFollowUpSuggestion(lastTurn?.finalText)
-  }, [state.running, state.live, state.turns])
+  }, [state.running, state.live, state.turns, interruptDismissed])
 
   const sendQueuedNow = useCallback(
     (id: string) => {
@@ -1517,6 +1532,10 @@ export default function App() {
                           onUndoMemory={onUndoMemory}
                           onEdit={(text) => setComposerDraft({ id: Date.now(), text })}
                           onContinue={() => sendText('继续完成刚才未完成的任务')}
+                          interruptDismissed={interruptDismissed}
+                          onDismissInterrupt={() => {
+                            if (currentInterruptKey) setDismissedInterruptKey(currentInterruptKey)
+                          }}
                           onRetryOriginal={sendText}
                           fileUrls={fileUrls}
                           onPreview={setPreview}
@@ -1545,6 +1564,10 @@ export default function App() {
                               onEdit={(text) => setComposerDraft({ id: Date.now(), text })}
                               running={state.running}
                               isLast={isLast}
+                              interruptDismissed={interruptDismissed}
+                              onDismissInterrupt={() => {
+                                if (currentInterruptKey) setDismissedInterruptKey(currentInterruptKey)
+                              }}
                               fileUrls={fileUrls}
                               onPreview={setPreview}
                             />

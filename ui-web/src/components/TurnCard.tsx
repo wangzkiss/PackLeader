@@ -41,6 +41,8 @@ function TurnCardView({
   onEdit,
   running,
   isLast,
+  interruptDismissed,
+  onDismissInterrupt,
   fileUrls,
   onPreview,
 }: {
@@ -53,6 +55,8 @@ function TurnCardView({
   onEdit?: (text: string) => void
   running?: boolean
   isLast?: boolean
+  interruptDismissed?: boolean
+  onDismissInterrupt?: () => void
   fileUrls?: Record<string, string>
   onPreview?: (path: string) => void
 }) {
@@ -199,7 +203,7 @@ function TurnCardView({
         </div>
       )}
       <TodoCard items={todo} />
-      {isLast && !running && t.status !== 'done' && (
+      {isLast && !running && t.status !== 'done' && !interruptDismissed && (
         <TurnInterruptBanner
           status={t.status}
           error={
@@ -211,6 +215,7 @@ function TurnCardView({
           }
           userText={t.userText}
           onContinue={() => onRetry?.('继续完成刚才未完成的任务')}
+          onDismiss={onDismissInterrupt}
           onRetryOriginal={t.userText && t.status === 'error' ? () => onRetry?.(t.userText) : undefined}
         />
       )}
@@ -223,12 +228,14 @@ export function TurnInterruptBanner({
   error,
   userText,
   onContinue,
+  onDismiss,
   onRetryOriginal,
 }: {
   status: string
   error?: string
   userText?: string
   onContinue: () => void
+  onDismiss?: () => void
   onRetryOriginal?: () => void
 }) {
   const title =
@@ -251,15 +258,39 @@ export function TurnInterruptBanner({
       <div className="turn-interrupt-body">
         <div className="turn-interrupt-title">
           <span className="turn-interrupt-icon" aria-hidden>
-            {status === 'error' ? '!' : '↻'}
+            {status === 'error' ? (
+              '!'
+            ) : status === 'cancelled' ? (
+              <svg width="10" height="10" viewBox="0 0 12 12" fill="none">
+                <path d="M4 2.5v7M8 2.5v7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              </svg>
+            ) : (
+              '↻'
+            )}
           </span>
           <span>{title}</span>
         </div>
         <div className="turn-interrupt-detail">{hint}</div>
       </div>
       <div className="turn-interrupt-actions">
+        {onDismiss && (
+          <button
+            type="button"
+            className="turn-interrupt-btn cancel"
+            onClick={onDismiss}
+            title="取消并不再提示继续执行"
+          >
+            <svg width="12" height="12" viewBox="0 0 14 14" fill="none" aria-hidden>
+              <path d="M3.5 3.5 10.5 10.5M10.5 3.5 3.5 10.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+            <span>取消</span>
+          </button>
+        )}
         <button type="button" className="turn-interrupt-btn primary" onClick={onContinue}>
-          继续执行
+          <svg width="12" height="12" viewBox="0 0 14 14" fill="none" aria-hidden>
+            <path d="M4.2 3.1 10.6 7 4.2 10.9V3.1Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+          </svg>
+          <span>继续执行</span>
         </button>
         {onRetryOriginal && userText && (
           <button type="button" className="turn-interrupt-btn" onClick={onRetryOriginal} title="重新发送本轮原问题">

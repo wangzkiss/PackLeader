@@ -1,0 +1,340 @@
+/*
+ * 统一弹窗视觉系统（对齐「网络代理」ProxyModal 的深邃 Bento 玻璃质感）：
+ * 覆盖：模型设置、通用设置、插件与 MCP、记忆管理、创作与阅读中心、每日工作日报。
+ */
+
+.settings-mask {
+  background: rgba(6, 8, 14, 0.62);
+  backdrop-filter: blur(5px);
+}
+
+/* 1. 弹窗主容器（与 .px-modal 像素级对齐） */
+.settings,
+.dr-modal,
+.cs-modal {
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: linear-gradient(180deg, #151822 0%, #101219 100%);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.novel-modal.immersive {
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
+}
+
+/* 2. 顶部标题栏与关闭按钮 */
+.settings-title {
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  color: var(--fg-strong, #f8fafc);
+}
+
+.settings-sub {
+  color: rgba(255, 255, 255, 0.54);
+  margin-top: 8px;
+}
+
+.settings-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 19px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.settings-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+/* 3. 分段胶囊 Tabs（与 .px-tabs / .px-tab.active 统一） */
+.settings-seg,
+.skills-tabs,
+.usage-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 11px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.settings-seg-btn,
+.skills-tab,
+.usage-pill {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.settings-seg-btn:hover,
+.skills-tab:hover,
+.usage-pill:hover {
+  color: rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.settings-seg-btn.active,
+.skills-tab.active,
+.usage-pill.active {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+}
+
+/* 4. 内部卡片与分栏面板（与 .px-feat-card / .px-card 统一） */
+.settings-providers-side,
+.settings-providers-detail,
+.settings-group,
+.gen-section,
+.skill-card,
+.skill-item,
+.mcp-card,
+.mem-side,
+.mem-main,
+.mem-item,
+.novel-hero,
+.novel-chart-section,
+.novel-char-card,
+.us-card,
+.novel-shelf-bar,
+.dr-side {
+  border-color: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.028);
+}
+
+.settings-providers-side,
+.settings-providers-detail,
+.gen-section,
+.skill-card,
+.skill-item,
+.mcp-card,
+.novel-hero,
+.novel-chart-section,
+.us-card {
+  border-radius: 14px;
+}
+
+.novel-hero {
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--accent) 11%, transparent) 0%,
+    rgba(16, 20, 32, 0.72) 60%,
+    rgba(15, 23, 42, 0.55) 100%
+  );
+  border-color: color-mix(in srgb, var(--accent) 28%, rgba(255, 255, 255, 0.08));
+}
+
+.us-card:hover,
+.mem-item:hover,
+.skill-card:hover,
+.skill-item:hover,
+.mcp-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 36%, rgba(255, 255, 255, 0.1));
+  background: color-mix(in srgb, var(--accent) 6.5%, rgba(255, 255, 255, 0.028));
+}
+
+/* 5. 输入框、下拉框与搜索框（统一深凹玻璃态） */
+.settings .settings-input,
+.settings input[type='text'],
+.settings input[type='password'],
+.settings input[type='number'],
+.settings input[type='url'],
+.settings textarea,
+.settings select,
+.mem-search-input,
+.mem-add-input,
+.us-search,
+.cs-field input,
+.dr-extra-input {
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--fg-strong, #f1f5f9);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.settings .settings-input:focus,
+.settings input[type='text']:focus,
+.settings input[type='password']:focus,
+.settings input[type='number']:focus,
+.settings input[type='url']:focus,
+.settings textarea:focus,
+.settings select:focus,
+.mem-search-input:focus,
+.mem-add-input:focus,
+.us-search:focus,
+.cs-field input:focus,
+.dr-extra-input:focus {
+  border-color: color-mix(in srgb, var(--accent) 72%, #60a5fa);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+  background: rgba(0, 0, 0, 0.36);
+}
+
+/* 6. 按钮与底部操作栏 */
+.settings-foot {
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  padding-top: 12px;
+}
+
+.settings-btn,
+.usage-refresh-btn,
+.novel-reader-btn,
+.dr-btn {
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(255, 255, 255, 0.86);
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+
+.settings-btn:hover:not(:disabled),
+.usage-refresh-btn:hover:not(:disabled),
+.novel-reader-btn:hover:not(:disabled),
+.dr-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.settings-btn.primary,
+.novel-primary-btn,
+.dr-primary-btn {
+  border-radius: 9px;
+  border: none;
+  background: linear-gradient(135deg, var(--accent, #3b82f6) 0%, color-mix(in srgb, var(--accent, #3b82f6) 80%, #1d4ed8) 100%);
+  color: var(--accent-fg, #ffffff);
+  font-weight: 600;
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--accent, #3b82f6) 36%, transparent);
+}
+
+.settings-btn.primary:hover:not(:disabled),
+.novel-primary-btn:hover:not(:disabled),
+.dr-primary-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+
+.novel-shelf-chip {
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.novel-shelf-chip.active {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 46%, transparent);
+  color: #fff;
+}
+
+/* 7. 浅色主题优雅兼容（保持相同圆角、层次与强调色，不染黑） */
+:root[data-theme='light'] .settings,
+:root[data-theme='light'] .px-modal,
+:root[data-theme='light'] .dr-modal,
+:root[data-theme='light'] .cs-modal {
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+:root[data-theme='light'] .settings-title,
+:root[data-theme='light'] .px-title,
+:root[data-theme='light'] .dr-title {
+  color: #0f172a;
+  border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='light'] .settings-seg,
+:root[data-theme='light'] .skills-tabs,
+:root[data-theme='light'] .usage-pills,
+:root[data-theme='light'] .px-tabs {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='light'] .settings-seg-btn,
+:root[data-theme='light'] .skills-tab,
+:root[data-theme='light'] .usage-pill,
+:root[data-theme='light'] .px-tab {
+  color: #475569;
+}
+
+:root[data-theme='light'] .settings-seg-btn.active,
+:root[data-theme='light'] .skills-tab.active,
+:root[data-theme='light'] .usage-pill.active,
+:root[data-theme='light'] .px-tab.active {
+  background: var(--accent, #2563eb);
+  color: var(--accent-fg, #ffffff);
+}
+
+:root[data-theme='light'] .settings-providers-side,
+:root[data-theme='light'] .settings-providers-detail,
+:root[data-theme='light'] .gen-section,
+:root[data-theme='light'] .skill-card,
+:root[data-theme='light'] .skill-item,
+:root[data-theme='light'] .mcp-card,
+:root[data-theme='light'] .mem-side,
+:root[data-theme='light'] .mem-main,
+:root[data-theme='light'] .mem-item,
+:root[data-theme='light'] .novel-hero,
+:root[data-theme='light'] .novel-chart-section,
+:root[data-theme='light'] .us-card,
+:root[data-theme='light'] .novel-shelf-bar,
+:root[data-theme='light'] .dr-side {
+  background: rgba(15, 23, 42, 0.025);
+  border-color: rgba(15, 23, 42, 0.09);
+}
+
+:root[data-theme='light'] .settings .settings-input,
+:root[data-theme='light'] .settings input[type='text'],
+:root[data-theme='light'] .settings input[type='password'],
+:root[data-theme='light'] .settings input[type='number'],
+:root[data-theme='light'] .settings input[type='url'],
+:root[data-theme='light'] .settings textarea,
+:root[data-theme='light'] .settings select,
+:root[data-theme='light'] .mem-search-input,
+:root[data-theme='light'] .mem-add-input,
+:root[data-theme='light'] .us-search,
+:root[data-theme='light'] .cs-field input,
+:root[data-theme='light'] .dr-extra-input {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+}
+
+:root[data-theme='light'] .settings-btn,
+:root[data-theme='light'] .usage-refresh-btn,
+:root[data-theme='light'] .novel-reader-btn,
+:root[data-theme='light'] .dr-btn {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #1e293b;
+}
+
+:root[data-theme='light'] .settings-close,
+:root[data-theme='light'] .px-close {
+  color: #64748b;
+}
+
+:root[data-theme='light'] .settings-close:hover,
+:root[data-theme='light'] .px-close:hover {
+  background: rgba(15, 23, 42, 0.07);
+  color: #0f172a;
+}

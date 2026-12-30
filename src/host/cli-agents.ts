@@ -14,6 +14,19 @@ import {
 } from '../llm/agy-cli.ts'
 import type { SendEvent } from './protocol.ts'
 
+const ACCOUNT_CACHE_TTL_MS = 5 * 60 * 1000
+let cachedAgyAccount: { at: number; pathKey: string; value: Awaited<ReturnType<typeof fetchAgyAccount>> } | null = null
+
+async function fetchAgyAccountCached(customPath?: string): Promise<Awaited<ReturnType<typeof fetchAgyAccount>> | undefined> {
+  const key = customPath ?? ''
+  if (cachedAgyAccount && cachedAgyAccount.pathKey === key && Date.now() - cachedAgyAccount.at < ACCOUNT_CACHE_TTL_MS) {
+    return cachedAgyAccount.value
+  }
+  const value = await fetchAgyAccount(customPath).catch(() => undefined)
+  if (value) cachedAgyAccount = { at: Date.now(), pathKey: key, value }
+  return value
+}
+
 export async function handleAgyCommand(
   cmd: Record<string, unknown>,
   send: SendEvent,
@@ -92,7 +105,7 @@ export async function handleAgyCommand(
       try {
         const [usage, acc] = await Promise.all([
           fetchAgyUsage(customPath),
-          fetchAgyAccount(customPath).catch(() => undefined),
+          fetchAgyAccountCached(customPath),
         ])
         send({
           type: 'agy-usage',
@@ -116,6 +129,7 @@ export async function handleAgyCommand(
       return true
     }
     case 'agy-login': {
+      cachedAgyAccount = null
       const res = await launchAgyLogin(customPath)
       send({ type: 'agy-login', ...res })
       return true

@@ -1315,22 +1315,32 @@ export async function runAgyAcpTurn(
 
   await session.append({ kind: 'turn/end', turn, reason: 'done' })
 
-  // 长会话省额度自动压缩：ACP 连接已关闭（会话进入 idle），当上下文达到阈值时调用官方 `agy conversations compact --yes <id>`
+  // 长会话省额度与防慢响应自动压缩：ACP 连接已关闭（会话进入 idle），
+  // 当单步上下文达到阈值（默认 120k）或单轮累计 prompt 超过 3 倍阈值（防超长窗口滚雪球）时触发官方 compact
   const compactThreshold = opts.autoCompactThreshold ?? AGY_AUTO_COMPACT_THRESHOLD
-  if (compactThreshold > 0 && conversationId && finalContextTokens >= compactThreshold) {
+  const shouldCompact =
+    compactThreshold > 0 &&
+    Boolean(conversationId) &&
+    (finalContextTokens >= compactThreshold ||
+      (usage.prompt >= compactThreshold * 3 && finalContextTokens >= Math.floor(compactThreshold * 0.65)))
+  if (shouldCompact && conversationId) {
     try {
       const compactArgs = [...(prefixArgs ?? []), 'conversations', 'compact', '--yes', conversationId]
       await execFileAsync(command, compactArgs, {
         cwd,
-        timeout: 20_000,
+        timeout: 60_000,
         windowsHide: true,
         maxBuffer: 2 * 1024 * 1024,
       })
       renderer?.onNotice?.(
-        `Antigravity 上下文已达 ~${Math.round(finalContextTokens / 1000)}k，已自动压缩历史会话以节省后续额度`,
+        `Antigravity 上下文已达 ~${Math.round(finalContextTokens / 1000)}k，已自动压缩历史会话以降低后续延迟与额度消耗`,
       )
     } catch {
-      /* 自动压缩失败不影响本轮正常完成 */
+      if (finalContextTokens >= 250_000) {
+        renderer?.onNotice?.(
+          `当前 Antigravity 会话上下文已达 ~${Math.round(finalContextTokens / 1000)}k（自动压缩未完成），建议新建对话或手动压缩以加快响应`,
+        )
+      }
     }
   }
 

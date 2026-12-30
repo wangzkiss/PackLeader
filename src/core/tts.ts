@@ -322,7 +322,7 @@ export async function installSapiAdapter(opts?: {
   }
 
   // 1) 本地已注册且已能识别到自然音色 → 直接跳过，不再下载或注册
-  const existing = detectSapiNaturalVoices(true)
+  const existing = await detectSapiNaturalVoicesAsync(true)
   if (existing.length > 0) {
     const names = existing.map((v) => v.label.replace(/^✨\s*/, '').replace(/（离线）$/, '')).join(' / ')
     return { ok: true, message: `本机已启用离线自然音色：${names}`, voices: existing, skipped: true }
@@ -387,16 +387,26 @@ if ((Test-Path $nested) -and -not (Test-Path '${targetDll.replace(/'/g, "''")}')
   Get-ChildItem -File (Join-Path '${targetDir.replace(/'/g, "''")}' 'x64') | Move-Item -Destination '${targetDir.replace(/'/g, "''")}' -Force
 }
 `.trim()
-      const ex = spawnSync(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodePsCommand(extractPs)],
-        { windowsHide: true, timeout: 60_000, encoding: 'utf8' },
-      )
-      await unlink(tmpZip).catch(() => {})
-      if (ex.status !== 0 || !existsSync(targetDll)) {
+      try {
+        await execFileAsync(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodePsCommand(extractPs)],
+          { windowsHide: true, timeout: 60_000, encoding: 'utf8' },
+        )
+      } catch (ex) {
+        await unlink(tmpZip).catch(() => {})
+        const err = ex as { stderr?: string; stdout?: string; message?: string }
         return {
           ok: false,
-          message: `解压语音桥接组件失败：${(ex.stderr || ex.stdout || '未找到 NaturalVoiceSAPIAdapter.dll').trim().slice(-200)}`,
+          message: `解压语音桥接组件失败：${(err.stderr || err.stdout || err.message || '解压失败').trim().slice(-200)}`,
+          voices: [],
+        }
+      }
+      await unlink(tmpZip).catch(() => {})
+      if (!existsSync(targetDll)) {
+        return {
+          ok: false,
+          message: '解压语音桥接组件失败：未找到 NaturalVoiceSAPIAdapter.dll',
           voices: [],
         }
       }
@@ -448,7 +458,7 @@ try {
   }
 
   sapiWorker.close()
-  const voices = detectSapiNaturalVoices(true)
+  const voices = await detectSapiNaturalVoicesAsync(true)
   if (!voices.length) {
     return {
       ok: true,
@@ -866,8 +876,10 @@ export function installEdgeTts(timeoutMs = 120_000): Promise<{ ok: boolean; mess
     })
     child.on('close', (code) => {
       if (code === 0) {
-        const check = detectEdgeTts()
-        finish(true, check.detail ? `已安装 ${check.detail}` : 'edge-tts 安装完成')
+        void detectEdgeTtsAsync().then(
+          (check) => finish(true, check.detail ? `已安装 ${check.detail}` : 'edge-tts 安装完成'),
+          () => finish(true, 'edge-tts 安装完成'),
+        )
       } else {
         finish(false, (err || out).trim().slice(-240) || `pip 退出码 ${code}`)
       }

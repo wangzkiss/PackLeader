@@ -37,6 +37,30 @@ export interface CloudSyncConfig {
   defaultNovelRoot: string
 }
 
+export interface CloudSyncEnvValues {
+  endpoint?: string
+  bucket?: string
+  region?: string
+  accessKey?: string
+  secretKey?: string
+}
+
+/** 与 scripts/publish-release.ts 软件更新发布共用同一套 PL_RELEASE_* 环境变量 */
+export function readCloudSyncEnv(env: NodeJS.ProcessEnv = process.env): CloudSyncEnvValues {
+  const endpoint = (env.PL_RELEASE_ENDPOINT ?? '').trim().replace(/\/+$/, '')
+  const bucket = (env.PL_RELEASE_BUCKET ?? '').trim()
+  const region = (env.PL_RELEASE_REGION ?? '').trim()
+  const accessKey = (env.PL_RELEASE_ACCESS_KEY ?? '').trim()
+  const secretKey = (env.PL_RELEASE_SECRET_KEY ?? '').trim()
+  return {
+    ...(endpoint ? { endpoint } : {}),
+    ...(bucket ? { bucket } : {}),
+    ...(region ? { region } : {}),
+    ...(accessKey ? { accessKey } : {}),
+    ...(secretKey ? { secretKey } : {}),
+  }
+}
+
 export interface CloudSyncConfigView {
   enabled: boolean
   configured: boolean
@@ -51,6 +75,13 @@ export interface CloudSyncConfigView {
   autoSync: boolean
   defaultNovelRoot: string
   lastSyncAt?: number
+  fromEnv?: {
+    endpoint?: boolean
+    bucket?: boolean
+    region?: boolean
+    accessKey?: boolean
+    secretKey?: boolean
+  }
 }
 
 export interface CloudBookIndexItem {
@@ -410,29 +441,76 @@ async function collectNovelProjectFiles(
 export class CloudSyncManager {
   readonly dataDir: string
   readonly configFile: string
-  private cfg: CloudSyncConfig = { ...DEFAULT_SYNC_CONFIG }
+  private cfg: CloudSyncConfig = {
+    enabled: false,
+    endpoint: '',
+    bucket: '',
+    prefix: DEFAULT_SYNC_CONFIG.prefix,
+    region: '',
+    accessKey: '',
+    secretKey: '',
+    pathStyle: true,
+    autoSync: true,
+    defaultNovelRoot: '',
+  }
   private lastSyncAt = 0
 
   constructor(dataDir: string) {
     this.dataDir = resolve(dataDir)
     this.configFile = join(this.dataDir, 'cloud-sync.json')
+    this.registerSecrets()
   }
 
   private registerSecrets(): void {
     if (this.cfg.secretKey) registerSecret(this.cfg.secretKey)
+    const envSk = readCloudSyncEnv().secretKey
+    if (envSk) registerSecret(envSk)
+  }
+
+  /** 合并本地持久化配置与 PL_RELEASE_* 环境变量（本地显式值 > 环境变量 > 默认值，且不将环境变量密钥落盘） */
+  private effectiveConfig(): { cfg: CloudSyncConfig; fromEnv: NonNullable<CloudSyncConfigView['fromEnv']> } {
+    const env = readCloudSyncEnv()
+    const epSaved = this.cfg.endpoint.trim().replace(/\/+$/, '')
+    const bkSaved = this.cfg.bucket.trim()
+    const rgSaved = this.cfg.region.trim()
+    const akSaved = this.cfg.accessKey.trim()
+    const skSaved = this.cfg.secretKey.trim()
+
+    const useEnvEndpoint = !epSaved && Boolean(env.endpoint)
+    const useEnvBucket = !bkSaved && Boolean(env.bucket)
+    const useEnvRegion = !rgSaved && Boolean(env.region)
+    const useEnvAccessKey = !akSaved && Boolean(env.accessKey)
+    const useEnvSecretKey = !skSaved && Boolean(env.secretKey)
+
+    return {
+      cfg: {
+        ...this.cfg,
+        endpoint: epSaved || env.endpoint || DEFAULT_SYNC_CONFIG.endpoint,
+        bucket: bkSaved || env.bucket || DEFAULT_SYNC_CONFIG.bucket,
+        prefix: cleanPrefix(this.cfg.prefix) || DEFAULT_SYNC_CONFIG.prefix,
+        region: rgSaved || env.region || DEFAULT_SYNC_CONFIG.region,
+        accessKey: akSaved || env.accessKey || '',
+        secretKey: skSaved || env.secretKey || '',
+      },
+      fromEnv: {
+        ...(useEnvEndpoint ? { endpoint: true } : {}),
+        ...(useEnvBucket ? { bucket: true } : {}),
+        ...(useEnvRegion ? { region: true } : {}),
+        ...(useEnvAccessKey ? { accessKey: true } : {}),
+        ...(useEnvSecretKey ? { secretKey: true } : {}),
+      },
+    }
   }
 
   async load(): Promise<void> {
     try {
       const raw = JSON.parse(await readFile(this.configFile, 'utf8')) as Partial<CloudSyncConfig> & { lastSyncAt?: number }
       this.cfg = {
-        ...DEFAULT_SYNC_CONFIG,
-        ...raw,
         enabled: raw.enabled === true,
-        endpoint: typeof raw.endpoint === 'string' ? raw.endpoint.trim() : DEFAULT_SYNC_CONFIG.endpoint,
-        bucket: typeof raw.bucket === 'string' ? raw.bucket.trim() : DEFAULT_SYNC_CONFIG.bucket,
-        prefix: typeof raw.prefix === 'string' ? cleanPrefix(raw.prefix) : DEFAULT_SYNC_CONFIG.prefix,
-        region: typeof raw.region === 'string' && raw.region.trim() ? raw.region.trim() : 'us-east-1',
+        endpoint: typeof raw.endpoint === 'string' ? raw.endpoint.trim().replace(/\/+$/, '') : '',
+        bucket: typeof raw.bucket === 'string' ? raw.bucket.trim() : '',
+        prefix: typeof raw.prefix === 'string' ? cleanPrefix(raw.prefix) || DEFAULT_SYNC_CONFIG.prefix : DEFAULT_SYNC_CONFIG.prefix,
+        region: typeof raw.region === 'string' ? raw.region.trim() : '',
         accessKey: typeof raw.accessKey === 'string' ? raw.accessKey.trim() : '',
         secretKey: typeof raw.secretKey === 'string' ? raw.secretKey.trim() : '',
         pathStyle: raw.pathStyle !== false,
@@ -442,7 +520,19 @@ export class CloudSyncManager {
       if (typeof raw.lastSyncAt === 'number' && raw.lastSyncAt > 0) this.lastSyncAt = raw.lastSyncAt
       this.registerSecrets()
     } catch {
-      this.cfg = { ...DEFAULT_SYNC_CONFIG }
+      this.cfg = {
+        enabled: false,
+        endpoint: '',
+        bucket: '',
+        prefix: DEFAULT_SYNC_CONFIG.prefix,
+        region: '',
+        accessKey: '',
+        secretKey: '',
+        pathStyle: true,
+        autoSync: true,
+        defaultNovelRoot: '',
+      }
+      this.registerSecrets()
     }
   }
 
@@ -457,12 +547,8 @@ export class CloudSyncManager {
   }
 
   isConfigured(): boolean {
-    return Boolean(
-      this.cfg.endpoint.trim() &&
-        this.cfg.bucket.trim() &&
-        this.cfg.accessKey.trim() &&
-        this.cfg.secretKey.trim(),
-    )
+    const { cfg } = this.effectiveConfig()
+    return Boolean(cfg.endpoint.trim() && cfg.bucket.trim() && cfg.accessKey.trim() && cfg.secretKey.trim())
   }
 
   isAutoSyncActive(): boolean {
@@ -474,34 +560,53 @@ export class CloudSyncManager {
   }
 
   getConfigView(): CloudSyncConfigView {
+    const { cfg, fromEnv } = this.effectiveConfig()
+    const hasFromEnv = Object.keys(fromEnv).length > 0
     return {
-      enabled: this.cfg.enabled,
+      enabled: cfg.enabled,
       configured: this.isConfigured(),
-      endpoint: this.cfg.endpoint,
-      bucket: this.cfg.bucket,
-      prefix: this.cfg.prefix,
-      region: this.cfg.region,
-      accessKey: this.cfg.accessKey,
-      secretKeyMasked: maskSecret(this.cfg.secretKey),
-      hasSecretKey: Boolean(this.cfg.secretKey),
-      pathStyle: this.cfg.pathStyle,
-      autoSync: this.cfg.autoSync,
-      defaultNovelRoot: this.cfg.defaultNovelRoot,
+      endpoint: cfg.endpoint,
+      bucket: cfg.bucket,
+      prefix: cfg.prefix,
+      region: cfg.region,
+      accessKey: cfg.accessKey,
+      secretKeyMasked: maskSecret(cfg.secretKey),
+      hasSecretKey: Boolean(cfg.secretKey),
+      pathStyle: cfg.pathStyle,
+      autoSync: cfg.autoSync,
+      defaultNovelRoot: cfg.defaultNovelRoot,
       ...(this.lastSyncAt ? { lastSyncAt: this.lastSyncAt } : {}),
+      ...(hasFromEnv ? { fromEnv } : {}),
     }
   }
 
   async updateConfig(patch: Partial<CloudSyncConfig> & { clearSecretKey?: boolean }): Promise<CloudSyncConfigView> {
+    const env = readCloudSyncEnv()
     if (typeof patch.enabled === 'boolean') this.cfg.enabled = patch.enabled
-    if (typeof patch.endpoint === 'string') this.cfg.endpoint = patch.endpoint.trim().replace(/\/+$/, '')
-    if (typeof patch.bucket === 'string') this.cfg.bucket = patch.bucket.trim()
+    if (typeof patch.endpoint === 'string') {
+      const next = patch.endpoint.trim().replace(/\/+$/, '')
+      this.cfg.endpoint = !this.cfg.endpoint && env.endpoint && next === env.endpoint ? '' : next
+    }
+    if (typeof patch.bucket === 'string') {
+      const next = patch.bucket.trim()
+      this.cfg.bucket = !this.cfg.bucket && env.bucket && next === env.bucket ? '' : next
+    }
     if (typeof patch.prefix === 'string') this.cfg.prefix = cleanPrefix(patch.prefix) || 'sync/default'
-    if (typeof patch.region === 'string') this.cfg.region = patch.region.trim() || 'us-east-1'
-    if (typeof patch.accessKey === 'string') this.cfg.accessKey = patch.accessKey.trim()
+    if (typeof patch.region === 'string') {
+      const next = patch.region.trim()
+      this.cfg.region = !this.cfg.region && env.region && next === env.region ? '' : next
+    }
+    if (typeof patch.accessKey === 'string') {
+      const next = patch.accessKey.trim()
+      this.cfg.accessKey = !this.cfg.accessKey && env.accessKey && next === env.accessKey ? '' : next
+    }
     if (patch.clearSecretKey) {
       this.cfg.secretKey = ''
     } else if (typeof patch.secretKey === 'string' && patch.secretKey.trim()) {
-      this.cfg.secretKey = patch.secretKey.trim()
+      const next = patch.secretKey.trim()
+      if (this.cfg.secretKey || !env.secretKey || next !== env.secretKey) {
+        this.cfg.secretKey = next
+      }
     }
     if (typeof patch.pathStyle === 'boolean') this.cfg.pathStyle = patch.pathStyle
     if (typeof patch.autoSync === 'boolean') this.cfg.autoSync = patch.autoSync
@@ -517,7 +622,7 @@ export class CloudSyncManager {
   }
 
   private async getJson<T>(subKey: string): Promise<T | null> {
-    const r = await s3Fetch(this.cfg, 'GET', this.key(subKey))
+    const r = await s3Fetch(this.effectiveConfig().cfg, 'GET', this.key(subKey))
     if (r.status === 404) return null
     if (r.status < 200 || r.status >= 300) {
       throw new Error(`云端读取失败（HTTP ${r.status}）：${r.body.toString('utf8').slice(0, 160)}`)
@@ -527,25 +632,26 @@ export class CloudSyncManager {
 
   private async putJson(subKey: string, data: unknown): Promise<void> {
     const buf = Buffer.from(`${JSON.stringify(data, null, 2)}\n`, 'utf8')
-    const r = await s3Fetch(this.cfg, 'PUT', this.key(subKey), buf, 'application/json; charset=utf-8')
+    const r = await s3Fetch(this.effectiveConfig().cfg, 'PUT', this.key(subKey), buf, 'application/json; charset=utf-8')
     if (r.status < 200 || r.status >= 300) {
       throw new Error(`云端写入失败（HTTP ${r.status}）：${r.body.toString('utf8').slice(0, 160)}`)
     }
   }
 
   private async headExists(subKey: string): Promise<boolean> {
-    const r = await s3Fetch(this.cfg, 'HEAD', this.key(subKey))
+    const r = await s3Fetch(this.effectiveConfig().cfg, 'HEAD', this.key(subKey))
     return r.status >= 200 && r.status < 300
   }
 
   /** 连通性测试：读写一个轻量探测对象 */
   async testConnection(): Promise<{ ok: boolean; message: string }> {
     try {
+      const { cfg } = this.effectiveConfig()
       const probeKey = '.packleader-sync-probe.json'
       await this.putJson(probeKey, { ok: true, at: Date.now() })
       const got = await this.getJson<{ ok?: boolean }>(probeKey)
       if (!got?.ok) return { ok: false, message: '写入成功但读取校验失败' }
-      return { ok: true, message: `连接成功（${this.cfg.endpoint}/${this.cfg.bucket}）` }
+      return { ok: true, message: `连接成功（${cfg.endpoint}/${cfg.bucket}）` }
     } catch (e) {
       return { ok: false, message: (e as Error).message || '连接失败' }
     }
@@ -586,7 +692,7 @@ export class CloudSyncManager {
     if (!(await this.headExists(bundleKey))) {
       onProgress?.({ phase: 'book', current: 1, total: 3, percent: 35, label: `正在压缩并上传《${bundle.meta.title}》正文…` })
       const gz = gzipSync(Buffer.from(JSON.stringify(bundle), 'utf8'), { level: 6 })
-      const putRes = await s3Fetch(this.cfg, 'PUT', this.key(bundleKey), gz, 'application/gzip', 120_000)
+      const putRes = await s3Fetch(this.effectiveConfig().cfg, 'PUT', this.key(bundleKey), gz, 'application/gzip', 120_000)
       if (putRes.status < 200 || putRes.status >= 300) {
         throw new Error(`上传书籍正文失败（HTTP ${putRes.status}）`)
       }
@@ -714,7 +820,7 @@ export class CloudSyncManager {
   async downloadCloudBook(contentHash: string, onProgress?: SyncProgressCb): Promise<ImportedBookMeta> {
     onProgress?.({ phase: 'book', current: 0, total: 100, percent: 5, label: '正在连接云端下载书籍正文…' })
     const bundleRes = await s3Fetch(
-      this.cfg,
+      this.effectiveConfig().cfg,
       'GET',
       this.key(`books/${contentHash}/bundle.json.gz`),
       Buffer.alloc(0),
@@ -754,8 +860,9 @@ export class CloudSyncManager {
     const existingIdx = (await this.getJson<{ items?: CloudBookIndexItem[] }>('books/index.json').catch(() => null))?.items ?? []
     const nextIdx = existingIdx.filter((x) => x.contentHash !== contentHash)
     await this.putJson('books/index.json', { updatedAt: Date.now(), items: nextIdx })
-    await s3Fetch(this.cfg, 'DELETE', this.key(`books/${contentHash}/bundle.json.gz`)).catch(() => {})
-    await s3Fetch(this.cfg, 'DELETE', this.key(`books/${contentHash}/progress.json`)).catch(() => {})
+    const eff = this.effectiveConfig().cfg
+    await s3Fetch(eff, 'DELETE', this.key(`books/${contentHash}/bundle.json.gz`)).catch(() => {})
+    await s3Fetch(eff, 'DELETE', this.key(`books/${contentHash}/progress.json`)).catch(() => {})
   }
 
   /** 增量上传本地创作小说工程（<rootDir>/<subDir>/）到云端 */
@@ -813,7 +920,7 @@ export class CloudSyncManager {
     await runWithConcurrency(toUpload, 4, async ([rel, info]) => {
       const buf = await readFile(info.absPath)
       const ct = rel.endsWith('.json') ? 'application/json; charset=utf-8' : 'text/markdown; charset=utf-8'
-      const putRes = await s3Fetch(this.cfg, 'PUT', this.key(`novels/${slug}/files/${rel}`), buf, ct)
+      const putRes = await s3Fetch(this.effectiveConfig().cfg, 'PUT', this.key(`novels/${slug}/files/${rel}`), buf, ct)
       if (putRes.status < 200 || putRes.status >= 300) {
         throw new Error(`上传 ${rel} 失败（HTTP ${putRes.status}）`)
       }
@@ -969,7 +1076,7 @@ export class CloudSyncManager {
     }
 
     await runWithConcurrency(toDownload, 4, async ([rel, target]) => {
-      const res = await s3Fetch(this.cfg, 'GET', this.key(`novels/${slug}/files/${rel}`))
+      const res = await s3Fetch(this.effectiveConfig().cfg, 'GET', this.key(`novels/${slug}/files/${rel}`))
       if (res.status < 200 || res.status >= 300) {
         throw new Error(`拉取 ${rel} 失败（HTTP ${res.status}）`)
       }

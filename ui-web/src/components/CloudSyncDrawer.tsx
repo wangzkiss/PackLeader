@@ -15,6 +15,13 @@ export interface CloudSyncConfigView {
   autoSync: boolean
   defaultNovelRoot?: string
   lastSyncAt?: number
+  fromEnv?: {
+    endpoint?: boolean
+    bucket?: boolean
+    region?: boolean
+    accessKey?: boolean
+    secretKey?: boolean
+  }
 }
 
 export interface CloudBookIndexItem {
@@ -190,7 +197,7 @@ export function CloudSyncConfigModal({
 
           <div className="cs-grid">
             <label className="cs-field">
-              <span>服务器地址（Endpoint）</span>
+              <span>服务器地址（Endpoint）{config.fromEnv?.endpoint ? '（环境变量）' : ''}</span>
               <input
                 type="text"
                 value={endpoint}
@@ -199,7 +206,7 @@ export function CloudSyncConfigModal({
               />
             </label>
             <label className="cs-field">
-              <span>存储桶（Bucket）</span>
+              <span>存储桶（Bucket）{config.fromEnv?.bucket ? '（环境变量）' : ''}</span>
               <input type="text" value={bucket} placeholder="packleader" onChange={(e) => setBucket(e.target.value)} />
             </label>
             <label className="cs-field">
@@ -207,19 +214,32 @@ export function CloudSyncConfigModal({
               <input type="text" value={prefix} placeholder="sync/default" onChange={(e) => setPrefix(e.target.value)} />
             </label>
             <label className="cs-field">
-              <span>区域（Region）</span>
+              <span>区域（Region）{config.fromEnv?.region ? '（环境变量）' : ''}</span>
               <input type="text" value={region} placeholder="us-east-1" onChange={(e) => setRegion(e.target.value)} />
             </label>
             <label className="cs-field">
-              <span>Access Key</span>
-              <input type="text" value={accessKey} placeholder="输入 AccessKey" onChange={(e) => setAccessKey(e.target.value)} />
+              <span>Access Key{config.fromEnv?.accessKey ? '（环境变量）' : ''}</span>
+              <input type="text" value={accessKey} placeholder="留空自动读取 PL_RELEASE_ACCESS_KEY" onChange={(e) => setAccessKey(e.target.value)} />
             </label>
             <label className="cs-field">
-              <span>Secret Key {config.hasSecretKey ? `（已保存：${config.secretKeyMasked}）` : ''}</span>
+              <span>
+                Secret Key{' '}
+                {config.hasSecretKey
+                  ? config.fromEnv?.secretKey
+                    ? `（环境变量：${config.secretKeyMasked}）`
+                    : `（已保存：${config.secretKeyMasked}）`
+                  : ''}
+              </span>
               <input
                 type="password"
                 value={secretKey}
-                placeholder={config.hasSecretKey ? '留空保持已保存的密钥' : '输入 SecretKey'}
+                placeholder={
+                  config.hasSecretKey
+                    ? config.fromEnv?.secretKey
+                      ? '留空继续使用环境变量 PL_RELEASE_SECRET_KEY'
+                      : '留空保持已保存的密钥'
+                    : '留空自动读取 PL_RELEASE_SECRET_KEY'
+                }
                 onChange={(e) => setSecretKey(e.target.value)}
               />
             </label>

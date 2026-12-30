@@ -388,4 +388,63 @@ describe('CloudSyncManager (S3 / MinIO SigV4)', () => {
     const { existsSync } = await import('node:fs')
     assert.equal(existsSync(join(codeRepo, 'novel')), false, '代码工程目录不应被创建 novel 目录')
   })
+
+  it('inherits PL_RELEASE_* env vars without persisting env secrets to disk, and allows local overrides', async () => {
+    const dataDir = join(tempRoot, 'env-fallback-data')
+    const keys = [
+      'PL_RELEASE_ENDPOINT',
+      'PL_RELEASE_BUCKET',
+      'PL_RELEASE_REGION',
+      'PL_RELEASE_ACCESS_KEY',
+      'PL_RELEASE_SECRET_KEY',
+    ] as const
+    const prev: Record<string, string | undefined> = {}
+    for (const k of keys) prev[k] = process.env[k]
+
+    process.env.PL_RELEASE_ENDPOINT = endpoint
+    process.env.PL_RELEASE_BUCKET = 'env-bucket'
+    process.env.PL_RELEASE_REGION = 'ap-southeast-1'
+    process.env.PL_RELEASE_ACCESS_KEY = 'ENV_AK_123'
+    process.env.PL_RELEASE_SECRET_KEY = 'ENV_SK_SECRET_999'
+
+    try {
+      const mgr = new CloudSyncManager(dataDir)
+      await mgr.load()
+      const v1 = mgr.getConfigView()
+      assert.equal(v1.configured, true)
+      assert.equal(v1.endpoint, endpoint)
+      assert.equal(v1.bucket, 'env-bucket')
+      assert.equal(v1.region, 'ap-southeast-1')
+      assert.equal(v1.accessKey, 'ENV_AK_123')
+      assert.equal(v1.hasSecretKey, true)
+      assert.equal(v1.fromEnv?.accessKey, true)
+      assert.equal(v1.fromEnv?.secretKey, true)
+
+      const conn = await mgr.testConnection()
+      assert.equal(conn.ok, true)
+
+      // 模拟前端直接点“保存配置”（仅打开 enabled，其余沿用环境变量回填的值）
+      await mgr.updateConfig({
+        enabled: true,
+        endpoint: v1.endpoint,
+        bucket: v1.bucket,
+        region: v1.region,
+        accessKey: v1.accessKey,
+      })
+      const disk = JSON.parse(await readFile(mgr.configFile, 'utf8')) as Record<string, unknown>
+      assert.equal(disk.secretKey, '', '环境变量密钥不应落盘到 cloud-sync.json')
+      assert.equal(disk.accessKey, '', '未修改的环境变量 AccessKey 不应落盘固化')
+
+      // 本地显式覆盖时优先于环境变量
+      const v2 = await mgr.updateConfig({ accessKey: 'CUSTOM_AK', secretKey: 'CUSTOM_SK_888' })
+      assert.equal(v2.accessKey, 'CUSTOM_AK')
+      assert.equal(v2.fromEnv?.accessKey, undefined)
+      assert.equal(v2.fromEnv?.secretKey, undefined)
+    } finally {
+      for (const k of keys) {
+        if (prev[k] === undefined) delete process.env[k]
+        else process.env[k] = prev[k]
+      }
+    }
+  })
 })

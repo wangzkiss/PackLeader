@@ -10,7 +10,7 @@
 //   1. 句块数 = 源文切分句数
 //   2. 中文逐句比对源文：0 差异（逐字一致）
 //   3. 每个句块有 1 条英文译文（> 开头）
-//   4. 每个块有 **词汇精解** 且词条 ≥ 2 条
+//   4. 每个块有 **词汇精解** 且有效英文实词覆盖率 ≥ 70%（极短句至少覆盖全部实词）
 // 退出码：0 = 全通过；1 = 有硬错误
 
 import { readFileSync } from 'node:fs'
@@ -87,13 +87,44 @@ if (mdLines[0] && mdLines[0].trim() === '---') {
   }
 }
 
-/** @type {{id:string, cn:string[], en:string[], vocab:number, hasVocabHead:boolean}[]} */
+const STOP_WORDS = new Set([
+  'a', 'an', 'the', 'of', 'to', 'in', 'on', 'at', 'by', 'for', 'with', 'from', 'as', 'into', 'onto',
+  'and', 'or', 'but', 'nor', 'so', 'yet', 'if', 'than', 'then',
+  'is', 'am', 'are', 'was', 'were', 'be', 'been', 'being', 'do', 'does', 'did', 'have', 'has', 'had',
+  'it', 'its', 'he', 'him', 'his', 'she', 'her', 'hers', 'they', 'them', 'their',
+  'we', 'us', 'our', 'you', 'your', 'i', 'me', 'my',
+  'this', 'that', 'these', 'those', 'there', 'here', 'not', 'no', 'yes',
+])
+
+function extractContentWords(text) {
+  const set = new Set()
+  const matches = (text || '').toLowerCase().match(/[a-z]+(?:['’-][a-z]+)*/g) || []
+  for (const raw of matches) {
+    const w = raw.replace(/^['’-]+|['’-]+$/g, '')
+    if (w.length <= 1 || STOP_WORDS.has(w)) continue
+    set.add(w)
+  }
+  return set
+}
+
+function countVocabCoveredWords(vocabLines) {
+  let covered = 0
+  for (const line of vocabLines) {
+    const bold = /\*\*([^*]+)\*\*/.exec(line)
+    const target = bold ? bold[1] : line.replace(/^[-*•]\s+/, '').split(/[（(—\-|｜]/)[0]
+    const words = extractContentWords(target)
+    covered += Math.max(1, words.size)
+  }
+  return covered
+}
+
+/** @type {{id:string, cn:string[], en:string[], vocab:number, vocabLines:string[], hasVocabHead:boolean}[]} */
 const blocks = []
 let cur = null
 let mode = 'idle'
 
 function newBlock(id) {
-  cur = { id: id || String(blocks.length + 1), cn: [], en: [], vocab: 0, hasVocabHead: false }
+  cur = { id: id || String(blocks.length + 1), cn: [], en: [], vocab: 0, vocabLines: [], hasVocabHead: false }
   blocks.push(cur)
   mode = 'cn'
 }
@@ -127,7 +158,7 @@ for (let i = start; i < mdLines.length; i++) {
   }
   // ---- 词条区 ----
   if (mode === 'vocab') {
-    if (t.startsWith('- ') || t.startsWith('* ')) { cur.vocab++; continue }
+    if (t.startsWith('- ') || t.startsWith('* ')) { cur.vocab++; cur.vocabLines.push(t); continue }
     if (t.startsWith('>') || t.startsWith('|') || t.startsWith('***')) continue
     // 词条区之后又出现正文行 = 下一个句块（无编号格式）
     newBlock()
@@ -168,10 +199,23 @@ let noEn = 0
 let noVocab = 0
 let thinVocab = 0
 let totalVocab = 0
-for (const b of blocks) {
+const thinDetails = []
+for (let bi = 0; bi < blocks.length; bi++) {
+  const b = blocks[bi]
   if (b.en.length === 0) noEn++
-  if (!b.hasVocabHead) noVocab++
-  else if (b.vocab < 2) thinVocab++
+  if (!b.hasVocabHead) {
+    noVocab++
+  } else {
+    const enWords = extractContentWords(b.en.join(' '))
+    const covered = countVocabCoveredWords(b.vocabLines)
+    const required = enWords.size <= 2 ? Math.max(1, enWords.size) : Math.max(2, Math.ceil(enWords.size * 0.7))
+    if (covered < required) {
+      thinVocab++
+      if (thinDetails.length < 10) {
+        thinDetails.push(`句[${bi + 1}] 覆盖 ${covered}/${enWords.size} 实词（需 ≥${required}，当前 ${b.vocab} 条）`)
+      }
+    }
+  }
   totalVocab += b.vocab
 }
 
@@ -184,12 +228,18 @@ if (diff.length) {
 }
 if (diff.length > 12) console.log(`…（还有 ${diff.length - 12} 处）`)
 
+if (thinDetails.length) {
+  console.log('\n词条覆盖率不足（需 ≥70% 有效实词）：')
+  thinDetails.forEach((line) => console.log(`  - ${line}`))
+  if (thinVocab > thinDetails.length) console.log(`  …（还有 ${thinVocab - thinDetails.length} 句）`)
+}
+
 const checks = [
   ['句块数 == 源文句数', blocks.length === src.items.length, `${blocks.length} vs ${src.items.length}`],
   ['中文逐句一致', diff.length === 0, `${diff.length} 处不一致`],
   ['每块有英文译文', noEn === 0, `${noEn} 块缺译文`],
   ['每块有词汇精解', noVocab === 0, `${noVocab} 块缺标题`],
-  ['每块词条 ≥2', thinVocab === 0, `${thinVocab} 块词条不足`],
+  ['每块实词覆盖 ≥70%', thinVocab === 0, `${thinVocab} 块覆盖不足`],
 ]
 
 console.log('')

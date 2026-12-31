@@ -936,7 +936,26 @@ async function checkBilingualChapterText(
     }
   }
 
-  // 3. 双语三层体例解析检查：中文原句 → > 英文译文 → **词汇精解**（词条 ≥ 2，无音标 /.../）
+  // 3. 双语三层体例解析检查：中文原句 → > 英文译文 → **词汇精解**（有效英文实词覆盖率 ≥ 70%，无音标 /.../，使用中文词性）
+  const BILINGUAL_STOP_WORDS = new Set([
+    'a', 'an', 'the', 'of', 'to', 'in', 'on', 'at', 'by', 'for', 'with', 'from', 'as', 'into', 'onto',
+    'and', 'or', 'but', 'nor', 'so', 'yet', 'if', 'than', 'then',
+    'is', 'am', 'are', 'was', 'were', 'be', 'been', 'being', 'do', 'does', 'did', 'have', 'has', 'had',
+    'it', 'its', 'he', 'him', 'his', 'she', 'her', 'hers', 'they', 'them', 'their',
+    'we', 'us', 'our', 'you', 'your', 'i', 'me', 'my',
+    'this', 'that', 'these', 'those', 'there', 'here', 'not', 'no', 'yes',
+  ])
+  const extractEnContentWords = (text: string): Set<string> => {
+    const set = new Set<string>()
+    const matches = (text || '').toLowerCase().match(/[a-z]+(?:['’-][a-z]+)*/g) ?? []
+    for (const raw of matches) {
+      const w = raw.replace(/^['’-]+|['’-]+$/g, '')
+      if (w.length <= 1 || BILINGUAL_STOP_WORDS.has(w)) continue
+      set.add(w)
+    }
+    return set
+  }
+
   const lines = body.replace(/\r\n/g, '\n').split('\n')
   let blockCount = 0
   let missingEnBlocks = 0
@@ -949,18 +968,27 @@ async function checkBilingualChapterText(
   let inHeader = true
   let curHasZh = false
   let curHasEn = false
+  let curEnText = ''
   let curInVocab = false
   let curVocabCount = 0
+  let curVocabCovered = 0
 
   const flushBlock = () => {
     if (!curHasZh) return
     blockCount++
-    if (!curHasEn) missingEnBlocks++
-    if (curVocabCount < 2) lowVocabBlocks++
+    if (!curHasEn) {
+      missingEnBlocks++
+    } else {
+      const enWords = extractEnContentWords(curEnText)
+      const required = enWords.size <= 2 ? Math.max(1, enWords.size) : Math.max(2, Math.ceil(enWords.size * 0.7))
+      if (curVocabCovered < required) lowVocabBlocks++
+    }
     curHasZh = false
     curHasEn = false
+    curEnText = ''
     curInVocab = false
     curVocabCount = 0
+    curVocabCovered = 0
   }
 
   for (const rawLine of lines) {
@@ -991,6 +1019,9 @@ async function checkBilingualChapterText(
     }
     if (curInVocab && /^[-*•]\s+/.test(t)) {
       curVocabCount++
+      const bold = /\*\*([^*]+)\*\*/.exec(t)
+      const headTerm = bold ? bold[1]! : t.replace(/^[-*•]\s+/, '').split(/[（(—\-|｜]/)[0] ?? ''
+      curVocabCovered += Math.max(1, extractEnContentWords(headTerm).size)
       // 检查是否残留音标 /.../（排除 URL 如 http:// 或常见斜杠短语，匹配 IPA/音标字符）
       const ipaMatch = t.match(/\/[^/\s]{2,32}\//)
       if (ipaMatch && !/https?:\/\//.test(t) && /[ˈˌəɪʊɔɑæɛɜθðʃʒŋːa-zA-Z]/.test(ipaMatch[0])) {
@@ -1007,7 +1038,10 @@ async function checkBilingualChapterText(
     }
     if (t.startsWith('>')) {
       const enText = t.replace(/^>+\s*/, '').trim()
-      if (enText) curHasEn = true
+      if (enText) {
+        curHasEn = true
+        curEnText += (curEnText ? ' ' : '') + enText
+      }
       curInVocab = false
       continue
     }
@@ -1041,7 +1075,7 @@ async function checkBilingualChapterText(
         level: 'warn',
         rule: 'bilingual-vocab-count',
         chapter: cid,
-        message: `有 ${lowVocabBlocks} 个句块的「**词汇精解**」词条少于 2 条（共 ${blockCount} 块）`,
+        message: `有 ${lowVocabBlocks} 个句块的「**词汇精解**」有效英文实词覆盖率低于 70%（共 ${blockCount} 块），请补充更多实词与短语讲解`,
       })
     }
     if (phoneticHits > 0) {

@@ -115,7 +115,10 @@ namespace PackLeader
         private ContextMenuStrip _menu;
         private Font _menuFont;
         private Icon _iconPlay;
+        private Icon[] _iconPlayFrames;
         private Icon _iconPause;
+        private int _trayAnimTick = 0;
+        private int _trayAnimFrame = 0;
 
         private ToolStripMenuItem _hdrItem;
         private ToolStripMenuItem _visItem;
@@ -212,8 +215,13 @@ namespace PackLeader
             _showLyric = _session.ShowLyric;
             _inTray = _session.StartInTray;
 
-            _iconPlay = CreateTrayIcon(true);
-            _iconPause = CreateTrayIcon(false);
+            _iconPlayFrames = new Icon[8];
+            for (int f = 0; f < _iconPlayFrames.Length; f++)
+            {
+                _iconPlayFrames[f] = CreateTrayIcon(true, f);
+            }
+            _iconPlay = _iconPlayFrames[0];
+            _iconPause = CreateTrayIcon(false, 0);
             BuildTray();
 
             _lyricForm = new DesktopLyricForm(
@@ -486,7 +494,22 @@ namespace PackLeader
             if (_tray == null) return;
             try
             {
-                Icon want = (_playing && !_paused) ? _iconPlay : _iconPause;
+                Icon want;
+                if (_playing && !_paused && _iconPlayFrames != null && _iconPlayFrames.Length > 0)
+                {
+                    _trayAnimTick++;
+                    if (_trayAnimTick >= 3)
+                    {
+                        _trayAnimTick = 0;
+                        _trayAnimFrame = (_trayAnimFrame + 1) % _iconPlayFrames.Length;
+                    }
+                    want = _iconPlayFrames[_trayAnimFrame];
+                }
+                else
+                {
+                    _trayAnimTick = 0;
+                    want = _iconPause;
+                }
                 if (_tray.Icon != want) _tray.Icon = want;
                 string title = _session != null ? _session.BookTitle : "朗读";
                 string tip = "PackLeader 朗读 · " + title + " (" + stText + ")";
@@ -1897,16 +1920,20 @@ namespace PackLeader
 
         private void BuildTray()
         {
-            _menuFont = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Regular);
+            _menuFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
             _menu = new ContextMenuStrip();
             _menu.Font = _menuFont;
             _menu.ShowImageMargin = false;
-            _menu.BackColor = Color.FromArgb(0x16, 0x1A, 0x22);
-            _menu.ForeColor = Color.FromArgb(0xE8, 0xEE, 0xF8);
+            _menu.ShowCheckMargin = false;
+            _menu.BackColor = Color.FromArgb(0x1B, 0x1F, 0x27);
+            _menu.ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
+            _menu.Padding = new Padding(4, 6, 4, 6);
+            _menu.DropShadowEnabled = true;
             _menu.Renderer = new DarkMenuRenderer();
 
             _hdrItem = new ToolStripMenuItem("PackLeader 独立朗读播放器");
             _hdrItem.Enabled = false;
+            _hdrItem.Padding = new Padding(10, 4, 18, 4);
             _visItem = MakeItem("显示迷你播放器", delegate
             {
                 if (_miniForm == null || _miniForm.IsDisposed) return;
@@ -1932,6 +1959,7 @@ namespace PackLeader
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(openImmersiveItem);
             _menu.Items.Add(openAppItem);
+            _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(exitItem);
 
             _menu.Opening += delegate
@@ -1943,6 +1971,12 @@ namespace PackLeader
                 _lyricItem.Text = (_lyricForm != null && !_lyricForm.IsDisposed && _showLyric && _lyricForm.IsLocked)
                     ? "解锁独立桌面歌词"
                     : (_showLyric ? "隐藏独立桌面歌词" : "显示独立桌面歌词");
+                try
+                {
+                    int round = 2; // DWMWCP_ROUND（与主程序托盘菜单一致的 Win11 圆角）
+                    DwmSetWindowAttribute(_menu.Handle, 33, ref round, sizeof(int));
+                }
+                catch { }
             };
 
             _tray = new NotifyIcon();
@@ -1964,7 +1998,8 @@ namespace PackLeader
         private ToolStripMenuItem MakeItem(string text, EventHandler onClick)
         {
             ToolStripMenuItem it = new ToolStripMenuItem(text);
-            it.ForeColor = Color.FromArgb(0xE8, 0xEE, 0xF8);
+            it.ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
+            it.Padding = new Padding(10, 5, 18, 5);
             it.Click += onClick;
             return it;
         }
@@ -1999,7 +2034,23 @@ namespace PackLeader
             try { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); _tray = null; } } catch { }
             try { if (_menu != null) _menu.Dispose(); } catch { }
             try { if (_menuFont != null) _menuFont.Dispose(); } catch { }
-            try { if (_iconPlay != null) _iconPlay.Dispose(); } catch { }
+            try
+            {
+                if (_iconPlayFrames != null)
+                {
+                    for (int i = 0; i < _iconPlayFrames.Length; i++)
+                    {
+                        try { if (_iconPlayFrames[i] != null) _iconPlayFrames[i].Dispose(); } catch { }
+                    }
+                    _iconPlayFrames = null;
+                    _iconPlay = null;
+                }
+                else if (_iconPlay != null)
+                {
+                    _iconPlay.Dispose();
+                }
+            }
+            catch { }
             try { if (_iconPause != null) _iconPause.Dispose(); } catch { }
             ExitThread();
         }
@@ -2426,7 +2477,7 @@ namespace PackLeader
             return sb.ToString();
         }
 
-        private static Icon CreateTrayIcon(bool playing)
+        private static Icon CreateTrayIcon(bool playing, int frame)
         {
             using (Bitmap bmp = new Bitmap(32, 32))
             using (Graphics g = Graphics.FromImage(bmp))
@@ -2441,11 +2492,23 @@ namespace PackLeader
                 {
                     g.DrawEllipse(ring, 2, 2, 28, 28);
                 }
-                using (SolidBrush bar = new SolidBrush(accent))
+                // 3 根居中声波柱：播放态按 8 帧相位错位律动，与悬浮迷你播放器声波效果一致；暂停态保持静态
+                int h1 = 8, h2 = 14, h3 = 11;
+                if (playing)
                 {
-                    g.FillRectangle(bar, 9, 15, 3, 9);
-                    g.FillRectangle(bar, 14, 9, 4, 15);
-                    g.FillRectangle(bar, 20, 12, 3, 12);
+                    double phase = (frame % 8) * (Math.PI * 2.0 / 8.0);
+                    h1 = 6 + (int)Math.Round(5.0 * (0.5 + 0.5 * Math.Sin(phase)));
+                    h2 = 8 + (int)Math.Round(8.0 * (0.5 + 0.5 * Math.Sin(phase + 1.35)));
+                    h3 = 6 + (int)Math.Round(6.0 * (0.5 + 0.5 * Math.Sin(phase + 2.7)));
+                }
+                using (Pen barPen = new Pen(accent, 3.2f))
+                {
+                    barPen.StartCap = LineCap.Round;
+                    barPen.EndCap = LineCap.Round;
+                    int cy = 16;
+                    g.DrawLine(barPen, 10, cy - h1 / 2, 10, cy + h1 / 2);
+                    g.DrawLine(barPen, 16, cy - h2 / 2, 16, cy + h2 / 2);
+                    g.DrawLine(barPen, 22, cy - h3 / 2, 22, cy + h3 / 2);
                 }
                 IntPtr hIcon = bmp.GetHicon();
                 try { return (Icon)Icon.FromHandle(hIcon).Clone(); }
@@ -2456,23 +2519,80 @@ namespace PackLeader
         [DllImport("user32.dll")]
         private static extern bool DestroyIcon(IntPtr hIcon);
 
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        /** 与主程序 PackLeaderDesk (DarkTrayMenuRenderer) 完全统一的暗色圆角托盘右键菜单渲染器 */
         private sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
         {
-            public DarkMenuRenderer() : base(new DarkColorTable()) { }
+            public DarkMenuRenderer() : base(new DarkColorTable())
+            {
+                RoundedEdges = false;
+            }
+
+            protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+            {
+                Rectangle rc = new Rectangle(4, 1, e.Item.Width - 8, e.Item.Height - 2);
+                if (e.Item.Selected && e.Item.Enabled)
+                {
+                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (SolidBrush br = new SolidBrush(Color.FromArgb(0x28, 0x2F, 0x3D)))
+                    using (GraphicsPath path = MakeRoundRect(rc, 6))
+                    {
+                        e.Graphics.FillPath(br, path);
+                    }
+                }
+            }
+
             protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
             {
-                e.TextColor = e.Item.Enabled ? e.Item.ForeColor : Color.FromArgb(0x88, 0x94, 0xA8);
+                e.TextColor = e.Item.Enabled ? e.Item.ForeColor : Color.FromArgb(0x7C, 0x85, 0x95);
                 base.OnRenderItemText(e);
+            }
+
+            protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+            {
+                int y = e.Item.Height / 2;
+                using (Pen pen = new Pen(Color.FromArgb(0x2C, 0x32, 0x3E)))
+                {
+                    e.Graphics.DrawLine(pen, 10, y, e.Item.Width - 10, y);
+                }
+            }
+
+            protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+            {
+                using (Pen pen = new Pen(Color.FromArgb(0x32, 0x38, 0x45)))
+                {
+                    Rectangle r = new Rectangle(0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
+                    e.Graphics.DrawRectangle(pen, r);
+                }
+            }
+
+            private static GraphicsPath MakeRoundRect(Rectangle r, int rad)
+            {
+                int d = rad * 2;
+                GraphicsPath p = new GraphicsPath();
+                p.AddArc(r.X, r.Y, d, d, 180, 90);
+                p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+                p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+                p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+                p.CloseFigure();
+                return p;
             }
         }
 
         private sealed class DarkColorTable : ProfessionalColorTable
         {
-            public override Color ToolStripDropDownBackground { get { return Color.FromArgb(0x16, 0x1A, 0x22); } }
-            public override Color MenuBorder { get { return Color.FromArgb(0x2D, 0x35, 0x45); } }
-            public override Color MenuItemSelected { get { return Color.FromArgb(0x24, 0x2C, 0x3D); } }
-            public override Color MenuItemBorder { get { return Color.FromArgb(0x3B, 0x4A, 0x66); } }
-            public override Color SeparatorDark { get { return Color.FromArgb(0x2A, 0x31, 0x40); } }
+            private static readonly Color Bg = Color.FromArgb(0x1B, 0x1F, 0x27);
+            public override Color ToolStripDropDownBackground { get { return Bg; } }
+            public override Color ImageMarginGradientBegin { get { return Bg; } }
+            public override Color ImageMarginGradientMiddle { get { return Bg; } }
+            public override Color ImageMarginGradientEnd { get { return Bg; } }
+            public override Color MenuBorder { get { return Color.FromArgb(0x32, 0x38, 0x45); } }
+            public override Color MenuItemBorder { get { return Color.Transparent; } }
+            public override Color MenuItemSelected { get { return Color.FromArgb(0x28, 0x2F, 0x3D); } }
+            public override Color SeparatorDark { get { return Color.FromArgb(0x2C, 0x32, 0x3E); } }
+            public override Color SeparatorLight { get { return Color.Transparent; } }
         }
     }
 

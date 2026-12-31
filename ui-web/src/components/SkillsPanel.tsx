@@ -51,50 +51,59 @@ export function SkillsPanel({
     [],
   )
 
-  const toolList = skills.map((s) => s.tool).join(' / ')
   const connectedMcp = mcpServers.filter((s) => s.status === 'connected').length
+  const enabledSkills = skills.filter((s) => s.enabled).length
 
   return (
     <div className="settings-mask" onClick={onClose}>
       <div className="settings skills-modal" onClick={(e) => e.stopPropagation()}>
         <div className="settings-title">
-          <span>插件与 MCP</span>
+          <div className="plg-modal-head-left">
+            <span>插件与 MCP</span>
+            {tab === 'skills' && skills.length > 0 && (
+              <span className="plg-count-badge">{skills.length}</span>
+            )}
+          </div>
+          <div className="skills-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'skills'}
+              className={`skills-tab${tab === 'skills' ? ' active' : ''}`}
+              onClick={() => setTab('skills')}
+            >
+              内嵌插件
+              {skills.length > 0 && (
+                <span className={`skills-tab-badge${enabledSkills > 0 ? ' on' : ''}`}>
+                  {enabledSkills}/{skills.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'mcp'}
+              className={`skills-tab${tab === 'mcp' ? ' active' : ''}`}
+              onClick={() => setTab('mcp')}
+            >
+              MCP 服务
+              {mcpServers.length > 0 && (
+                <span className={`skills-tab-badge${connectedMcp > 0 ? ' on' : ''}`}>
+                  {connectedMcp}/{mcpServers.length}
+                </span>
+              )}
+            </button>
+          </div>
           <button type="button" className="settings-close" title="关闭（Esc）" aria-label="关闭" onClick={onClose}>
             ×
           </button>
         </div>
 
-        <div className="skills-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'skills'}
-            className={`skills-tab${tab === 'skills' ? ' active' : ''}`}
-            onClick={() => setTab('skills')}
-          >
-            内嵌技能
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'mcp'}
-            className={`skills-tab${tab === 'mcp' ? ' active' : ''}`}
-            onClick={() => setTab('mcp')}
-          >
-            MCP 服务
-            {mcpServers.length > 0 && (
-              <span className={`skills-tab-badge${connectedMcp > 0 ? ' on' : ''}`}>
-                {connectedMcp}/{mcpServers.length}
-              </span>
-            )}
-          </button>
-        </div>
-
-        <div className="settings-sub">
-          {tab === 'skills'
-            ? `内嵌技能：启用后对应工具${toolList ? `（${toolList}）` : ''}出现在工具清单里；凭据只存本机数据目录，日志与界面都只给掩码。`
-            : '外部 MCP 服务：连接后工具会自动注册为 mcp__<服务名>__<工具名> 并提供给对话模型使用。'}
-        </div>
+        {tab === 'mcp' && (
+          <div className="settings-sub">
+            外部 MCP 服务：连接后工具会自动注册为 mcp__&lt;服务名&gt;__&lt;工具名&gt; 并提供给对话模型使用。
+          </div>
+        )}
 
         <div className="settings-scroll">
           {tab === 'skills' ? (

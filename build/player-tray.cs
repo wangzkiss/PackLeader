@@ -255,8 +255,8 @@ namespace PackLeader
         {
             try
             {
-                // 定时关闭倒计时检查（后台关窗后依然在独立进程中生效）
-                if (_playing && _session != null && _session.SleepEndAtMs > 0
+                // 定时关闭倒计时检查（无论播放中还是暂停/停止态，到点均准时停止并退出）
+                if (_session != null && _session.SleepEndAtMs > 0
                     && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= _session.SleepEndAtMs)
                 {
                     _session.SleepMode = "off";
@@ -365,9 +365,22 @@ namespace PackLeader
                 string vid = cmd.Substring(6).Trim();
                 if (!string.IsNullOrEmpty(vid))
                 {
-                    string eng = vid.StartsWith("cloud:", StringComparison.OrdinalIgnoreCase)
-                        ? "cloud"
-                        : (vid.StartsWith("sapi:", StringComparison.OrdinalIgnoreCase) ? "sapi" : "edge");
+                    string eng = null;
+                    if (_session != null && _session.VoiceOptions != null)
+                    {
+                        for (int i = 0; i < _session.VoiceOptions.Count; i++)
+                        {
+                            if (string.Equals(_session.VoiceOptions[i].Id, vid, StringComparison.OrdinalIgnoreCase))
+                            {
+                                eng = _session.VoiceOptions[i].Engine;
+                                break;
+                            }
+                        }
+                    }
+                    if (string.IsNullOrWhiteSpace(eng))
+                    {
+                        eng = vid.StartsWith("cloud:", StringComparison.OrdinalIgnoreCase) ? "cloud" : "sapi";
+                    }
                     OnVoiceSelected(vid, eng);
                 }
             }

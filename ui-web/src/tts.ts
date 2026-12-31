@@ -169,7 +169,7 @@ export function listReaderVoices(
   return [...cloud, ...neural, ...offline, ...other]
 }
 
-/** 挑选最合适的默认音色：优先已配置的收费在线语音，其次本机离线自然语音，再次系统离线语音 */
+/** 挑选最合适的默认音色：优先本机离线自然语音，其次系统离线语音，在线语音（收费）优先级最后 */
 export function pickDefaultVoice(
   voices: ReaderVoice[],
   savedId?: string,
@@ -182,9 +182,10 @@ export function pickDefaultVoice(
   }
   const cloudReady = opts.cloudConfigured ?? opts.edgeCliReady ?? false
   return (
-    (cloudReady ? voices.find((v) => v.group === 'cloud') : undefined) ??
     voices.find((v) => v.group === 'neural' && v.isLocal) ??
     voices.find((v) => v.group === 'offline') ??
+    (cloudReady ? voices.find((v) => v.group === 'cloud') : undefined) ??
+    voices.find((v) => v.group === 'neural') ??
     voices.find((v) => v.group === 'cloud') ??
     voices[0] ??
     null

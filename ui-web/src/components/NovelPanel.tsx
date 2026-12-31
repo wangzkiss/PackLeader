@@ -1461,6 +1461,9 @@ export function NovelPanel({
         }
         if (audio.dataset.plRateMode === 'client') {
           audio.playbackRate = ttsRateRef.current
+        } else if (audio.dataset.plBaseRate) {
+          const baseRate = Number(audio.dataset.plBaseRate) || 1
+          audio.playbackRate = Math.max(0.5, Math.min(3.0, ttsRateRef.current / baseRate))
         }
         ttsAudioRef.current = audio
         if (lyricTrackerOffRef.current) lyricTrackerOffRef.current()

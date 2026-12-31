@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client'
 import App from './App'
 import { DataRepairModal } from './components/DataRepairModal'
 import { DetachedViewerApp } from './components/DetachedViewerApp'
-import { postDataRepairShellMsg, reportUiLog } from './bridge'
+import { ProxyModal } from './components/ProxyModal'
+import { postDataRepairShellMsg, postProxyWindowShellMsg, reportUiLog } from './bridge'
 import { initFonts } from './font'
 import { initUiTelemetry } from './telemetry'
 import { initAppearance } from './theme'
@@ -92,6 +93,8 @@ createRoot(document.getElementById('root')!).render(
       <DetachedViewerApp />
     ) : pageMode === 'data-repair' ? (
       <DataRepairModal detached onClose={() => postDataRepairShellMsg({ t: 'data-repair-close' })} />
+    ) : pageMode === 'proxy' ? (
+      <ProxyModal detached initialStatus={null} onClose={() => postProxyWindowShellMsg({ t: 'proxy-window-close' })} />
     ) : (
       <App />
     )}

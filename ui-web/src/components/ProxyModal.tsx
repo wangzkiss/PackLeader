@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { onHostLine, sendCmd } from '../bridge'
+import { onHostLine, postProxyWindowShellMsg, sendCmd } from '../bridge'
 
 export interface ProxySubscriptionInfo {
   upload: number
@@ -153,11 +153,14 @@ const LANDING_GROUP_PRESETS = ['US', 'JP', 'SG', 'TW', 'HK']
 
 export function ProxyModal({
   initialStatus,
+  detached = false,
   onClose,
 }: {
   initialStatus: ProxyStatusView | null
+  detached?: boolean
   onClose: () => void
 }) {
+  const [pinned, setPinned] = useState(false)
   const [tab, setTab] = useState<'overview' | 'nodes' | 'profiles' | 'conns'>('overview')
   const [status, setStatus] = useState<ProxyStatusView | null>(initialStatus)
   const [groups, setGroups] = useState<ProxyGroupView[]>([])
@@ -194,6 +197,13 @@ export function ProxyModal({
       rulesSaveTimerRef.current = null
     }
   }, [])
+
+  // 独立窗口模式下挂载即通知桌面壳就绪以接收实时 host 推送，并主动拉取一次代理状态
+  useEffect(() => {
+    if (!detached) return
+    postProxyWindowShellMsg({ t: 'proxy-window-ready' })
+    void sendCmd({ cmd: 'proxy-status', withTraffic: true })
+  }, [detached])
 
   useEffect(() => () => clearRulesSaveTimer(), [clearRulesSaveTimer])
 
@@ -334,10 +344,28 @@ export function ProxyModal({
       )
     : conns
 
-  return (
-    <div className="settings-mask" onClick={onClose}>
-      <div className="px-modal" onClick={(e) => e.stopPropagation()}>
-        <div className="px-head">
+  const modalInner = (
+      <div className={`px-modal${detached ? ' detached' : ''}`} onClick={(e) => e.stopPropagation()}>
+        {detached && (
+          <>
+            <div className="px-resize-edge top" onMouseDown={() => postProxyWindowShellMsg({ t: 'proxy-window-resize', edge: 'top' })} />
+            <div className="px-resize-edge bottom" onMouseDown={() => postProxyWindowShellMsg({ t: 'proxy-window-resize', edge: 'bottom' })} />
+            <div className="px-resize-edge left" onMouseDown={() => postProxyWindowShellMsg({ t: 'proxy-window-resize', edge: 'left' })} />
+            <div className="px-resize-edge right" onMouseDown={() => postProxyWindowShellMsg({ t: 'proxy-window-resize', edge: 'right' })} />
+            <div className="px-resize-corner topleft" onMouseDown={() => postProxyWindowShellMsg({ t: 'proxy-window-resize', edge: 'topleft' })} />
+            <div className="px-resize-corner topright" onMouseDown={() => postProxyWindowShellMsg({ t: 'proxy-window-resize', edge: 'topright' })} />
+            <div className="px-resize-corner bottomleft" onMouseDown={() => postProxyWindowShellMsg({ t: 'proxy-window-resize', edge: 'bottomleft' })} />
+            <div className="px-resize-corner bottomright" onMouseDown={() => postProxyWindowShellMsg({ t: 'proxy-window-resize', edge: 'bottomright' })} />
+          </>
+        )}
+        <div
+          className={`px-head${detached ? ' draggable' : ''}`}
+          onMouseDown={(e) => {
+            if (!detached || e.button !== 0) return
+            if ((e.target as HTMLElement).closest('button, input, select, a')) return
+            postProxyWindowShellMsg({ t: 'proxy-window-drag' })
+          }}
+        >
           <div className="px-head-left">
             <span className={`px-dot${status?.running ? ' on' : ''}`} />
             <span className="px-title">网络代理</span>
@@ -354,9 +382,34 @@ export function ProxyModal({
               <span className="px-pill violet">链式 · {status.chainLandingGroup}</span>
             )}
           </div>
-          <button type="button" className="px-close" onClick={onClose} aria-label="关闭">
-            ×
-          </button>
+          <div className="px-head-actions">
+            {detached && (
+              <button
+                type="button"
+                className={`px-pin-btn${pinned ? ' active' : ''}`}
+                title={pinned ? '取消置顶' : '窗口置顶'}
+                aria-label={pinned ? '取消置顶' : '窗口置顶'}
+                onClick={() => {
+                  const next = !pinned
+                  setPinned(next)
+                  postProxyWindowShellMsg({ t: 'proxy-window-pin', pinned: next })
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+                  <path
+                    d="M9.8 2.2 13.8 6.2 11.4 8.6l-.4 2.8-2.4-2.4-3.8 3.8-.8-.8 3.8-3.8L5.4 5.8l2.8-.4 1.6-3.2Z"
+                    stroke="currentColor"
+                    strokeWidth="1.25"
+                    strokeLinejoin="round"
+                    fill={pinned ? 'currentColor' : 'none'}
+                  />
+                </svg>
+              </button>
+            )}
+            <button type="button" className="px-close" onClick={onClose} aria-label="关闭">
+              ×
+            </button>
+          </div>
         </div>
 
         <div className="px-tabs-wrap">
@@ -1184,6 +1237,12 @@ export function ProxyModal({
           )}
         </div>
       </div>
+  )
+
+  if (detached) return modalInner
+  return (
+    <div className="settings-mask" onClick={onClose}>
+      {modalInner}
     </div>
   )
 }

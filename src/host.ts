@@ -1151,6 +1151,22 @@ async function main(): Promise<void> {
           activeNovelDir = novelDir
           await rememberNovelDir(opts.dataDir, novelDir)
         },
+        onProvidersPulled: async (merged, nextActive) => {
+          providerList = merged
+          for (const p of merged) {
+            if (p.apiKey) registerSecret(p.apiKey)
+          }
+          const target = merged.find((p) => p.id === nextActive) ?? merged[0]
+          applyProvider(target)
+          agent = await buildAgent()
+          send({ type: 'state', ...state() })
+          send({
+            type: 'config',
+            providers: providerList.map(publicProvider),
+            activeProvider: activeId,
+            defaultProvider: activeId,
+          })
+        },
         send,
       })
     ) return

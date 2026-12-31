@@ -357,6 +357,27 @@ export function postDataRepairShellMsg(msg: Record<string, unknown>): void {
   }
 }
 
+/** 打开或激活独立「网络代理」可移动窗口（返回 true 表示已由桌面壳独立窗口接管） */
+export function openDetachedProxyWindow(): boolean {
+  if (!wv) return false
+  wv.postMessage(JSON.stringify({ t: 'proxy-window', action: 'open' }))
+  return true
+}
+
+/** 关闭/隐藏独立「网络代理」窗口 */
+export function closeDetachedProxyWindow(): void {
+  if (wv) {
+    wv.postMessage(JSON.stringify({ t: 'proxy-window', action: 'close' }))
+  }
+}
+
+/** 独立「网络代理」窗口向桌面壳发送控制消息（ready / drag / resize / pin / close） */
+export function postProxyWindowShellMsg(msg: Record<string, unknown>): void {
+  if (wv) {
+    wv.postMessage(JSON.stringify(msg))
+  }
+}
+
 export interface LastPlaybackRecord {
   kind: 'book' | 'novel'
   bookId?: string

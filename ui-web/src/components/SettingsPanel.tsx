@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { onHostLine, sendCmd } from '../bridge'
 import type { ModelsFetchResult } from '../store'
 import type { CodexCliStatus, Provider } from '../types'
 import { CliManagerPanel } from './CliManagerPanel'
@@ -124,6 +125,61 @@ export function SettingsPanel({
   onClose,
 }: Props) {
   const [section, setSection] = useState<'providers' | 'cli'>('providers')
+  const [syncBusy, setSyncBusy] = useState<'' | 'upload' | 'pull'>('')
+  const [syncMeta, setSyncMeta] = useState<{ exists: boolean; count: number; updatedAt: number; customPass: boolean } | null>(null)
+  const [syncPassOpen, setSyncPassOpen] = useState(false)
+  const [syncPass, setSyncPass] = useState('')
+  const [syncNotice, setSyncNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
+
+  useEffect(() => {
+    const off = onHostLine((line) => {
+      let ev: Record<string, unknown>
+      try {
+        ev = JSON.parse(line) as Record<string, unknown>
+      } catch {
+        return
+      }
+      if (ev.type === 'sync-providers-status') {
+        if (ev.ok) {
+          setSyncMeta({
+            exists: Boolean(ev.exists),
+            count: Number(ev.count ?? 0),
+            updatedAt: Number(ev.updatedAt ?? 0),
+            customPass: Boolean(ev.customPass),
+          })
+        }
+        return
+      }
+      if (ev.type === 'sync-providers-upload') {
+        setSyncBusy('')
+        if (ev.ok) {
+          const count = Number(ev.count ?? 0)
+          const updatedAt = Number(ev.updatedAt ?? Date.now())
+          const customPass = Boolean(ev.customPass)
+          setSyncMeta({ exists: true, count, updatedAt, customPass })
+          setSyncNotice({ kind: 'ok', text: `✓ 已 AES-256 加密上传 ${count} 家供应商` })
+        } else {
+          setSyncNotice({ kind: 'err', text: String(ev.error || '上传失败，请检查服务器配置') })
+        }
+        return
+      }
+      if (ev.type === 'sync-providers-pull') {
+        setSyncBusy('')
+        if (ev.ok) {
+          const count = Number(ev.count ?? 0)
+          const mergedCount = Number(ev.mergedCount ?? count)
+          setSyncNotice({ kind: 'ok', text: `✓ 已解密拉取 ${count} 家（本地共 ${mergedCount} 家）` })
+          void sendCmd({ cmd: 'load-config' })
+        } else {
+          const msg = String(ev.error || '拉取失败')
+          setSyncNotice({ kind: 'err', text: msg })
+          if (msg.includes('口令')) setSyncPassOpen(true)
+        }
+      }
+    })
+    void sendCmd({ cmd: 'sync-providers-status' })
+    return off
+  }, [])
   const uidRef = useRef(1)
   const makeRow = (m = '', k = ''): ModelDraftRow => ({ uid: uidRef.current++, model: m, k })
 
@@ -732,6 +788,73 @@ export function SettingsPanel({
               <button type="button" className={`provider-row add${isNew ? ' active' : ''}`} onClick={startNewProvider}>
                 ＋ 新增供应商
               </button>
+            </div>
+
+            <div className="provider-cloud-box">
+              <div className="provider-cloud-head">
+                <span className="provider-cloud-title">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
+                    <path
+                      d="M4.5 12.5h7.2a2.8 2.8 0 0 0 .5-5.55A4 4 0 0 0 4.6 5.6 2.7 2.7 0 0 0 4.5 12.5Z"
+                      stroke="currentColor"
+                      strokeWidth="1.35"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  <span>云端加密同步</span>
+                </span>
+                <button
+                  type="button"
+                  className={`provider-cloud-key-btn${syncPassOpen || syncPass ? ' on' : ''}`}
+                  title="可选：设置自定义加密口令（默认复用软件更新服务器密钥自动加解密）"
+                  onClick={() => setSyncPassOpen((v) => !v)}
+                >
+                  {syncPass ? '已设口令' : '口令'}
+                </button>
+              </div>
+              <div className="provider-cloud-meta">
+                {syncMeta?.exists
+                  ? `云端已加密备份 ${syncMeta.count} 家 · ${new Date(syncMeta.updatedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}${syncMeta.customPass ? ' · 需口令' : ''}`
+                  : 'AES-256-GCM 加密存放，与软件更新共用服务器'}
+              </div>
+              {syncPassOpen && (
+                <input
+                  type="password"
+                  className="settings-input mono provider-cloud-pass"
+                  placeholder="可选同步口令（留空用默认服务器密钥）"
+                  value={syncPass}
+                  onChange={(e) => setSyncPass(e.target.value)}
+                />
+              )}
+              <div className="provider-cloud-btns">
+                <button
+                  type="button"
+                  className="provider-cloud-btn"
+                  disabled={syncBusy !== '' || providers.length === 0}
+                  onClick={() => {
+                    setSyncNotice(null)
+                    setSyncBusy('upload')
+                    void sendCmd({ cmd: 'sync-providers-upload', ...(syncPass.trim() ? { passphrase: syncPass.trim() } : {}) })
+                  }}
+                >
+                  {syncBusy === 'upload' ? '加密上传中…' : '↑ 上传云端'}
+                </button>
+                <button
+                  type="button"
+                  className="provider-cloud-btn primary"
+                  disabled={syncBusy !== ''}
+                  onClick={() => {
+                    setSyncNotice(null)
+                    setSyncBusy('pull')
+                    void sendCmd({ cmd: 'sync-providers-pull', ...(syncPass.trim() ? { passphrase: syncPass.trim() } : {}) })
+                  }}
+                >
+                  {syncBusy === 'pull' ? '解密拉取中…' : '↓ 云端拉取'}
+                </button>
+              </div>
+              {syncNotice && (
+                <div className={`provider-cloud-notice ${syncNotice.kind}`}>{syncNotice.text}</div>
+              )}
             </div>
           </div>
 

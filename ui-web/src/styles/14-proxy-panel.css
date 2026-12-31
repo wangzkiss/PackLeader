@@ -1360,3 +1360,75 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- 独立可移动网络代理窗口（detached 模式） ---------- */
+.px-modal.detached {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: none;
+}
+
+.px-head.draggable {
+  cursor: grab;
+  user-select: none;
+}
+
+.px-head.draggable:active {
+  cursor: grabbing;
+}
+
+.px-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.px-pin-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.56);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.px-pin-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.px-pin-btn.active {
+  color: #60a5fa;
+  background: rgba(59, 130, 246, 0.16);
+  border-color: rgba(96, 165, 250, 0.36);
+}
+
+.px-resize-edge {
+  position: fixed;
+  z-index: 60;
+}
+.px-resize-edge.top { top: 0; left: 8px; right: 8px; height: 5px; cursor: ns-resize; }
+.px-resize-edge.bottom { bottom: 0; left: 8px; right: 8px; height: 5px; cursor: ns-resize; }
+.px-resize-edge.left { top: 8px; bottom: 8px; left: 0; width: 5px; cursor: ew-resize; }
+.px-resize-edge.right { top: 8px; bottom: 8px; right: 0; width: 5px; cursor: ew-resize; }
+
+.px-resize-corner {
+  position: fixed;
+  width: 10px;
+  height: 10px;
+  z-index: 61;
+}
+.px-resize-corner.topleft { top: 0; left: 0; cursor: nwse-resize; }
+.px-resize-corner.topright { top: 0; right: 0; cursor: nesw-resize; }
+.px-resize-corner.bottomleft { bottom: 0; left: 0; cursor: nesw-resize; }
+.px-resize-corner.bottomright { bottom: 0; right: 0; cursor: nwse-resize; }

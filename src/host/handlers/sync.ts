@@ -5,6 +5,7 @@
 
 import type { CloudSyncManager } from '../../core/cloud-sync.ts'
 import { importTxtBook, listImportedBooks } from '../../core/novel-books.ts'
+import { loadSettings, normalizeProviders, providersOf, saveSettings, type Provider } from '../../core/settings.ts'
 import type { SendEvent } from '../protocol.ts'
 
 export interface SyncCommandCtx {
@@ -14,6 +15,7 @@ export interface SyncCommandCtx {
   getNovelSubDir: () => string
   getAllNovelDirs?: () => Promise<string[]>
   onNovelPulled?: (novelDir: string) => Promise<void> | void
+  onProvidersPulled?: (providers: Provider[], activeProvider: string) => Promise<void> | void
   send: SendEvent
 }
 
@@ -206,6 +208,67 @@ export async function handleSyncCommand(
         send({ type: 'sync-all', requestId: reqId, ok: true, ...r, config: cloudSync.getConfigView() })
       } catch (e) {
         send({ type: 'sync-all', requestId: reqId, ok: false, error: (e as Error).message })
+      }
+      return true
+    }
+    case 'sync-providers-status': {
+      try {
+        const meta = await cloudSync.getProvidersBackupMeta()
+        send({ type: 'sync-providers-status', requestId: reqId, ok: true, ...meta })
+      } catch (e) {
+        send({ type: 'sync-providers-status', requestId: reqId, ok: false, exists: false, count: 0, updatedAt: 0, customPass: false, error: (e as Error).message })
+      }
+      return true
+    }
+    case 'sync-providers-upload': {
+      try {
+        const passphrase = typeof cmd.passphrase === 'string' ? cmd.passphrase : undefined
+        const saved = await loadSettings(dataDir)
+        const { list, active } = providersOf(saved)
+        if (!list.length) {
+          send({ type: 'sync-providers-upload', requestId: reqId, ok: false, error: '当前没有可上传的模型供应商配置' })
+          return true
+        }
+        const r = await cloudSync.uploadProviders(list, active, passphrase)
+        send({ type: 'sync-providers-upload', requestId: reqId, ok: true, ...r })
+      } catch (e) {
+        send({ type: 'sync-providers-upload', requestId: reqId, ok: false, error: (e as Error).message })
+      }
+      return true
+    }
+    case 'sync-providers-pull': {
+      try {
+        const passphrase = typeof cmd.passphrase === 'string' ? cmd.passphrase : undefined
+        const r = await cloudSync.pullProviders(passphrase)
+        const saved = await loadSettings(dataDir)
+        const local = providersOf(saved)
+        // 按 id 智能合并：云端同 id 供应商更新本地，本地独有供应商保留不丢
+        const mergedMap = new Map<string, Provider>()
+        for (const p of local.list) mergedMap.set(p.id, p)
+        for (const p of r.providers) mergedMap.set(p.id, p)
+        const merged = normalizeProviders([...mergedMap.values()])
+        const nextActive =
+          (r.activeProvider && merged.some((p) => p.id === r.activeProvider) ? r.activeProvider : '') ||
+          (local.active && merged.some((p) => p.id === local.active) ? local.active : '') ||
+          merged[0]?.id ||
+          ''
+        await saveSettings(dataDir, {
+          ...saved,
+          providers: merged,
+          activeProvider: nextActive,
+        })
+        await ctx.onProvidersPulled?.(merged, nextActive)
+        send({
+          type: 'sync-providers-pull',
+          requestId: reqId,
+          ok: true,
+          count: r.count,
+          mergedCount: merged.length,
+          updatedAt: r.updatedAt,
+          customPass: r.customPass,
+        })
+      } catch (e) {
+        send({ type: 'sync-providers-pull', requestId: reqId, ok: false, error: (e as Error).message })
       }
       return true
     }

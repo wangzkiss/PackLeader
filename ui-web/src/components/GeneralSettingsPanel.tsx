@@ -814,97 +814,83 @@ export function GeneralSettingsPanel({
 
     if (id === 'governance') {
       return (
-        <div className="gen-card">
-          <div className="gen-row" style={{ gap: 10, flexWrap: 'wrap' }}>
-            <span className="gen-row-label">费用预算（元）</span>
-            <input
-              type="number"
-              step="0.5"
-              min="0"
-              className="gen-color-hex mono"
-              style={{ width: 92 }}
-              placeholder="单轮上限"
-              value={perTurnRmb}
-              onChange={(e) => setPerTurnRmb(e.target.value)}
-            />
-            <input
-              type="number"
-              step="1"
-              min="0"
-              className="gen-color-hex mono"
-              style={{ width: 92 }}
-              placeholder="单日上限"
-              value={dailyRmb}
-              onChange={(e) => setDailyRmb(e.target.value)}
-            />
-            <Select
-              value={budgetAction}
-              options={[
-                { value: 'warn', label: '超额提醒' },
-                { value: 'pause', label: '超额暂停确认' },
-              ]}
-              onChange={(v) => setBudgetAction(v === 'pause' ? 'pause' : 'warn')}
-            />
-          </div>
-          <div className="gen-row" style={{ gap: 10, flexWrap: 'wrap' }}>
-            <span className="gen-row-label">轻量快模型</span>
-            <input
-              type="text"
-              className="gen-color-hex mono"
-              style={{ flex: 1, minWidth: 180 }}
-              placeholder="留空沿用主模型（如 gemini-2.5-flash / deepseek-chat）"
-              value={fastModel}
-              onChange={(e) => setFastModel(e.target.value)}
-            />
-          </div>
-          <div className="gen-row" style={{ gap: 10, flexWrap: 'wrap' }}>
-            <span className="gen-row-label">备用供应商 ID</span>
-            <input
-              type="text"
-              className="gen-color-hex mono"
-              style={{ flex: 1, minWidth: 180 }}
-              placeholder="逗号分隔，如 backup-1, backup-2（429/5xx 自动切换）"
-              value={fallbackText}
-              onChange={(e) => setFallbackText(e.target.value)}
-            />
-          </div>
-          <div className="gen-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
-            <span className="gen-row-label">全局白名单 allow（每行一条，如 shell(git status*)）</span>
-            <textarea
-              className="mono"
-              rows={2}
-              style={{
-                width: '100%',
-                fontSize: 12,
-                padding: 6,
-                background: 'var(--bg-elev)',
-                color: 'var(--fg)',
-                border: '1px solid var(--border)',
-                borderRadius: 6,
-              }}
-              value={allowText}
-              onChange={(e) => setAllowText(e.target.value)}
-              placeholder="shell(git status*)"
-            />
-          </div>
-          <div className="gen-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
-            <span className="gen-row-label">全局黑名单 deny（每行一条，如 read(**/.env*)）</span>
-            <textarea
-              className="mono"
-              rows={2}
-              style={{
-                width: '100%',
-                fontSize: 12,
-                padding: 6,
-                background: 'var(--bg-elev)',
-                color: 'var(--fg)',
-                border: '1px solid var(--border)',
-                borderRadius: 6,
-              }}
-              value={denyText}
-              onChange={(e) => setDenyText(e.target.value)}
-              placeholder="read(**/.env*)"
-            />
+        <div className="gen-sub-panel">
+          <div className="gen-form-grid">
+            <div className="gen-field">
+              <label className="gen-field-label">单轮费用上限（元）</label>
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                className="settings-input mono"
+                placeholder="留空不限制，如 2.0"
+                value={perTurnRmb}
+                onChange={(e) => setPerTurnRmb(e.target.value)}
+              />
+            </div>
+            <div className="gen-field">
+              <label className="gen-field-label">单日费用上限（元）</label>
+              <input
+                type="number"
+                step="1"
+                min="0"
+                className="settings-input mono"
+                placeholder="留空不限制，如 20"
+                value={dailyRmb}
+                onChange={(e) => setDailyRmb(e.target.value)}
+              />
+            </div>
+            <div className="gen-field">
+              <label className="gen-field-label">超额触发动作</label>
+              <Select
+                value={budgetAction}
+                options={[
+                  { value: 'warn', label: '超额提醒' },
+                  { value: 'pause', label: '超额暂停确认' },
+                ]}
+                onChange={(v) => setBudgetAction(v === 'pause' ? 'pause' : 'warn')}
+              />
+            </div>
+            <div className="gen-field">
+              <label className="gen-field-label">轻量快模型</label>
+              <input
+                type="text"
+                className="settings-input mono"
+                placeholder="留空沿用主模型（如 gemini-2.5-flash）"
+                value={fastModel}
+                onChange={(e) => setFastModel(e.target.value)}
+              />
+            </div>
+            <div className="gen-field span-2">
+              <label className="gen-field-label">备用供应商 ID（429 / 5xx 自动切换）</label>
+              <input
+                type="text"
+                className="settings-input mono"
+                placeholder="逗号分隔，如 backup-1, backup-2"
+                value={fallbackText}
+                onChange={(e) => setFallbackText(e.target.value)}
+              />
+            </div>
+            <div className="gen-field">
+              <label className="gen-field-label">全局白名单 allow（每行一条）</label>
+              <textarea
+                className="settings-input mono gen-textarea"
+                rows={3}
+                value={allowText}
+                onChange={(e) => setAllowText(e.target.value)}
+                placeholder="shell(git status*)"
+              />
+            </div>
+            <div className="gen-field">
+              <label className="gen-field-label">全局黑名单 deny（每行一条）</label>
+              <textarea
+                className="settings-input mono gen-textarea"
+                rows={3}
+                value={denyText}
+                onChange={(e) => setDenyText(e.target.value)}
+                placeholder="read(**/.env*)"
+              />
+            </div>
           </div>
         </div>
       )
@@ -912,91 +898,98 @@ export function GeneralSettingsPanel({
 
     if (id === 'web-search') {
       return (
-        <div className="gen-card">
-          <div className="gen-hint" style={{ marginBottom: 8 }}>
-            配置后模型可直接调用 <code>web_search</code> 检索公开资料。环境变量（<code>TAVILY_API_KEY</code> /{' '}
-            <code>EXA_API_KEY</code> / <code>PL_SEARCH_URL</code>）优先于此处配置。
-            {wsStatus.envConfigured && <span style={{ color: 'var(--ok, #4ade80)', marginLeft: 6 }}>（检测到环境变量已配置）</span>}
+        <div className="gen-sub-panel">
+          <div className="gen-info-banner">
+            <span className="gen-info-dot" />
+            <span>
+              配置后模型可直接调用 <code>web_search</code> 检索公开资料。环境变量（<code>TAVILY_API_KEY</code> /{' '}
+              <code>EXA_API_KEY</code> / <code>PL_SEARCH_URL</code>）优先于此处配置。
+              {wsStatus.envConfigured && <strong className="gen-info-ok">（已检测到环境变量）</strong>}
+            </span>
           </div>
-          <div className="gen-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <span className="gen-row-label">Tavily API Key</span>
-            <input
-              type="password"
-              className="gen-color-hex mono"
-              style={{ flex: 1, minWidth: 180 }}
-              placeholder={wsStatus.tavilyMasked ? `已配置 ${wsStatus.tavilyMasked}（留空保持不变）` : 'tvly-...'}
-              value={wsTavily}
-              onChange={(e) => setWsTavily(e.target.value)}
-            />
-            {wsStatus.tavilyMasked && (
-              <button
-                type="button"
-                className="tr-btn"
-                onClick={() => {
-                  setWsTavily('')
-                  void sendCmd({ cmd: 'web-search-save', tavilyApiKey: '' })
-                }}
-              >
-                清除
-              </button>
-            )}
-          </div>
-          <div className="gen-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <span className="gen-row-label">Exa API Key</span>
-            <input
-              type="password"
-              className="gen-color-hex mono"
-              style={{ flex: 1, minWidth: 180 }}
-              placeholder={wsStatus.exaMasked ? `已配置 ${wsStatus.exaMasked}（留空保持不变）` : 'exa-...'}
-              value={wsExa}
-              onChange={(e) => setWsExa(e.target.value)}
-            />
-            {wsStatus.exaMasked && (
-              <button
-                type="button"
-                className="tr-btn"
-                onClick={() => {
-                  setWsExa('')
-                  void sendCmd({ cmd: 'web-search-save', exaApiKey: '' })
-                }}
-              >
-                清除
-              </button>
-            )}
-          </div>
-          <div className="gen-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <span className="gen-row-label">自定义搜索 URL</span>
-            <input
-              type="text"
-              className="gen-color-hex mono"
-              style={{ flex: 1, minWidth: 180 }}
-              placeholder="自建 SearXNG 或 JSON 搜索接口（如 http://127.0.0.1:8080/search）"
-              value={wsUrl}
-              onChange={(e) => setWsUrl(e.target.value)}
-            />
-          </div>
-          <div className="gen-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <span className="gen-row-label">自定义端点 Key</span>
-            <input
-              type="password"
-              className="gen-color-hex mono"
-              style={{ flex: 1, minWidth: 180 }}
-              placeholder={wsStatus.searchApiKeyMasked ? `已配置 ${wsStatus.searchApiKeyMasked}（留空保持不变）` : '可选 Bearer Token'}
-              value={wsUrlKey}
-              onChange={(e) => setWsUrlKey(e.target.value)}
-            />
-            {wsStatus.searchApiKeyMasked && (
-              <button
-                type="button"
-                className="tr-btn"
-                onClick={() => {
-                  setWsUrlKey('')
-                  void sendCmd({ cmd: 'web-search-save', searchApiKey: '' })
-                }}
-              >
-                清除
-              </button>
-            )}
+          <div className="gen-form-grid">
+            <div className="gen-field">
+              <label className="gen-field-label">Tavily API Key</label>
+              <div className="gen-input-group">
+                <input
+                  type="password"
+                  className="settings-input mono"
+                  placeholder={wsStatus.tavilyMasked ? `已配置 ${wsStatus.tavilyMasked}（留空保持不变）` : 'tvly-...'}
+                  value={wsTavily}
+                  onChange={(e) => setWsTavily(e.target.value)}
+                />
+                {wsStatus.tavilyMasked && (
+                  <button
+                    type="button"
+                    className="gen-mini-btn danger"
+                    onClick={() => {
+                      setWsTavily('')
+                      void sendCmd({ cmd: 'web-search-save', tavilyApiKey: '' })
+                    }}
+                  >
+                    清除
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="gen-field">
+              <label className="gen-field-label">Exa API Key</label>
+              <div className="gen-input-group">
+                <input
+                  type="password"
+                  className="settings-input mono"
+                  placeholder={wsStatus.exaMasked ? `已配置 ${wsStatus.exaMasked}（留空保持不变）` : 'exa-...'}
+                  value={wsExa}
+                  onChange={(e) => setWsExa(e.target.value)}
+                />
+                {wsStatus.exaMasked && (
+                  <button
+                    type="button"
+                    className="gen-mini-btn danger"
+                    onClick={() => {
+                      setWsExa('')
+                      void sendCmd({ cmd: 'web-search-save', exaApiKey: '' })
+                    }}
+                  >
+                    清除
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="gen-field">
+              <label className="gen-field-label">自定义搜索 URL</label>
+              <input
+                type="text"
+                className="settings-input mono"
+                placeholder="自建 SearXNG 或 JSON 搜索接口（如 http://127.0.0.1:8080/search）"
+                value={wsUrl}
+                onChange={(e) => setWsUrl(e.target.value)}
+              />
+            </div>
+            <div className="gen-field">
+              <label className="gen-field-label">自定义端点 Key</label>
+              <div className="gen-input-group">
+                <input
+                  type="password"
+                  className="settings-input mono"
+                  placeholder={wsStatus.searchApiKeyMasked ? `已配置 ${wsStatus.searchApiKeyMasked}（留空保持不变）` : '可选 Bearer Token'}
+                  value={wsUrlKey}
+                  onChange={(e) => setWsUrlKey(e.target.value)}
+                />
+                {wsStatus.searchApiKeyMasked && (
+                  <button
+                    type="button"
+                    className="gen-mini-btn danger"
+                    onClick={() => {
+                      setWsUrlKey('')
+                      void sendCmd({ cmd: 'web-search-save', searchApiKey: '' })
+                    }}
+                  >
+                    清除
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )
@@ -1004,121 +997,121 @@ export function GeneralSettingsPanel({
 
     if (id === 'schedules') {
       return (
-        <div className="gen-card">
-          <div className="gen-hint" style={{ marginBottom: 8 }}>
-            标准 5 字段 Cron（分 时 日 月 周；当「日」与「周」同时限定时按标准 OR 触发）。默认使用只读模式执行，避免后台任务卡在人工审批。
+        <div className="gen-sub-panel">
+          <div className="gen-info-banner">
+            <span className="gen-info-dot" />
+            <span>
+              标准 5 字段 Cron（分 时 日 月 周；当「日」与「周」同时限定时按 OR 触发）。默认使用只读模式执行，避免后台任务卡在人工审批。
+            </span>
           </div>
+
           {schedules.length === 0 ? (
-            <div className="gen-hint" style={{ opacity: 0.75, marginBottom: 8 }}>
-              暂无定时任务
-            </div>
+            <div className="gen-cron-empty">暂无定时任务，可在下方快速创建</div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
-              {schedules.map((t) => (
-                <div
-                  key={t.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    padding: '6px 8px',
-                    borderRadius: 6,
-                    border: '1px solid var(--border)',
-                    background: 'var(--bg-elev)',
-                  }}
-                >
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ fontSize: 12.5, fontWeight: 500, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <span>{t.name}</span>
-                      <code style={{ fontSize: 11 }}>{t.cron}</code>
-                      <span style={{ fontSize: 11, opacity: 0.7 }}>
-                        {t.mode === 'full' ? '完全权限' : t.mode === 'guarded' ? '需审批' : '只读'}
-                      </span>
-                      {!t.enabled && <span style={{ fontSize: 11, opacity: 0.55 }}>（已停用）</span>}
+            <div className="gen-cron-list">
+              {schedules.map((t) => {
+                const modeKey = t.mode === 'full' ? 'full' : t.mode === 'guarded' ? 'guarded' : 'readonly'
+                const modeLabel = t.mode === 'full' ? '完全权限' : t.mode === 'guarded' ? '需审批' : '只读'
+                return (
+                  <div key={t.id} className={`gen-cron-item${t.enabled ? '' : ' paused'}`}>
+                    <div className="gen-cron-main">
+                      <div className="gen-cron-title-row">
+                        <span className={`gen-cron-dot${t.enabled ? ' on' : ''}`} />
+                        <span className="gen-cron-name">{t.name}</span>
+                        <code className="gen-cron-expr mono">{t.cron}</code>
+                        <span className={`gen-cron-mode ${modeKey}`}>{modeLabel}</span>
+                        {!t.enabled && <span className="gen-cron-paused-tag">已停用</span>}
+                      </div>
+                      <div className="gen-cron-prompt" title={t.prompt}>
+                        {t.prompt}
+                      </div>
                     </div>
-                    <div
-                      style={{ fontSize: 11.5, opacity: 0.72, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                      title={t.prompt}
-                    >
-                      {t.prompt}
+                    <div className="gen-cron-actions">
+                      <button
+                        type="button"
+                        className="gen-mini-btn"
+                        onClick={() => void sendCmd({ cmd: 'schedule-toggle', id: t.id, enabled: !t.enabled })}
+                      >
+                        {t.enabled ? '停用' : '启用'}
+                      </button>
+                      <button
+                        type="button"
+                        className="gen-mini-btn danger"
+                        onClick={() => void sendCmd({ cmd: 'schedule-remove', id: t.id })}
+                      >
+                        删除
+                      </button>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-                    <button
-                      type="button"
-                      className="tr-btn"
-                      onClick={() => void sendCmd({ cmd: 'schedule-toggle', id: t.id, enabled: !t.enabled })}
-                    >
-                      {t.enabled ? '停用' : '启用'}
-                    </button>
-                    <button
-                      type="button"
-                      className="tr-btn"
-                      onClick={() => void sendCmd({ cmd: 'schedule-remove', id: t.id })}
-                    >
-                      删除
-                    </button>
-                  </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
           )}
-          <div className="gen-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <input
-              type="text"
-              className="gen-color-hex"
-              style={{ width: 130 }}
-              placeholder="任务名称"
-              value={schName}
-              onChange={(e) => setSchName(e.target.value)}
-            />
-            <input
-              type="text"
-              className="gen-color-hex mono"
-              style={{ width: 130 }}
-              placeholder="0 9 * * 1-5"
-              value={schCron}
-              onChange={(e) => setSchCron(e.target.value)}
-            />
-            <Select
-              value={schMode}
-              options={[
-                { value: 'read-only', label: '只读巡检（推荐）' },
-                { value: 'full', label: '完全权限（免审批）' },
-                { value: 'guarded', label: '工作区内修改（需审批）' },
-              ]}
-              onChange={(v) => setSchMode(v === 'full' || v === 'guarded' ? v : 'read-only')}
-            />
-          </div>
-          <div className="gen-row" style={{ gap: 8, marginTop: 6 }}>
-            <input
-              type="text"
-              className="gen-color-hex"
-              style={{ flex: 1 }}
-              placeholder="定时触发时要执行的指令（如：检查最新日志并汇总异常）"
-              value={schPrompt}
-              onChange={(e) => setSchPrompt(e.target.value)}
-            />
-            <button
-              type="button"
-              className="tr-btn"
-              disabled={!schCron.trim() || !schPrompt.trim()}
-              onClick={() => {
-                if (!schCron.trim() || !schPrompt.trim()) return
-                void sendCmd({
-                  cmd: 'schedule-add',
-                  name: schName.trim() || '定时任务',
-                  cron: schCron.trim(),
-                  prompt: schPrompt.trim(),
-                  mode: schMode,
-                })
-                setSchName('')
-                setSchPrompt('')
-              }}
-            >
-              添加定时任务
-            </button>
+
+          <div className="gen-cron-form">
+            <div className="gen-cron-form-title">新建定时任务</div>
+            <div className="gen-cron-form-row">
+              <div className="gen-field">
+                <label className="gen-field-label">任务名称</label>
+                <input
+                  type="text"
+                  className="settings-input"
+                  placeholder="例如：每日英语单词"
+                  value={schName}
+                  onChange={(e) => setSchName(e.target.value)}
+                />
+              </div>
+              <div className="gen-field">
+                <label className="gen-field-label">Cron 表达式</label>
+                <input
+                  type="text"
+                  className="settings-input mono"
+                  placeholder="0 9 * * 1-5"
+                  value={schCron}
+                  onChange={(e) => setSchCron(e.target.value)}
+                />
+              </div>
+              <div className="gen-field">
+                <label className="gen-field-label">执行权限</label>
+                <Select
+                  value={schMode}
+                  options={[
+                    { value: 'read-only', label: '只读巡检（推荐）' },
+                    { value: 'full', label: '完全权限（免审批）' },
+                    { value: 'guarded', label: '工作区内修改（需审批）' },
+                  ]}
+                  onChange={(v) => setSchMode(v === 'full' || v === 'guarded' ? v : 'read-only')}
+                />
+              </div>
+            </div>
+            <div className="gen-cron-prompt-row">
+              <input
+                type="text"
+                className="settings-input"
+                placeholder="定时触发时要执行的指令（如：检查最新日志并汇总异常）"
+                value={schPrompt}
+                onChange={(e) => setSchPrompt(e.target.value)}
+              />
+              <button
+                type="button"
+                className="plg-btn-save gen-cron-add-btn"
+                disabled={!schCron.trim() || !schPrompt.trim()}
+                onClick={() => {
+                  if (!schCron.trim() || !schPrompt.trim()) return
+                  void sendCmd({
+                    cmd: 'schedule-add',
+                    name: schName.trim() || '定时任务',
+                    cron: schCron.trim(),
+                    prompt: schPrompt.trim(),
+                    mode: schMode,
+                  })
+                  setSchName('')
+                  setSchPrompt('')
+                }}
+              >
+                ＋ 添加任务
+              </button>
+            </div>
           </div>
         </div>
       )

@@ -73,6 +73,7 @@ namespace PackLeaderProxyTray
         private ToolStripMenuItem _globalItem;
         private ToolStripMenuItem _directItem;
         private ToolStripMenuItem _copyItem;
+        private ToolStripMenuItem _openProxyItem;
         private ToolStripMenuItem _openAppItem;
 
         private int _pid;
@@ -141,15 +142,16 @@ namespace PackLeaderProxyTray
 
         private void BuildTray()
         {
-            _menuFont = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Regular);
+            _menuFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
             _menu = new ContextMenuStrip();
             _menu.Renderer = new DarkMenuRenderer();
-            _menu.ShowImageMargin = false;
-            _menu.ShowCheckMargin = true;
+            _menu.ShowImageMargin = true;
+            _menu.ShowCheckMargin = false;
             _menu.Font = _menuFont;
-            _menu.BackColor = Color.FromArgb(0x18, 0x1C, 0x24);
-            _menu.ForeColor = Color.FromArgb(0xE8, 0xEC, 0xF4);
+            _menu.BackColor = Color.FromArgb(0x17, 0x1B, 0x24);
+            _menu.ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
             _menu.Padding = new Padding(4, 6, 4, 6);
+            _menu.DropShadowEnabled = true;
 
             _hdrItem = MakeItem("代理运行中", null);
             _hdrItem.Enabled = false;
@@ -163,10 +165,11 @@ namespace PackLeaderProxyTray
                 try { Clipboard.SetText("http://127.0.0.1:" + _mixedPort); } catch { }
             });
 
-            _openAppItem = MakeItem("打开 PackLeader 主界面", delegate { LaunchOrActivateMainApp(); });
+            _openProxyItem = MakeItem("打开网络代理界面", delegate { OpenProxyWindow(); });
+            _openAppItem = MakeItem("打开 PackLeader 主界面", delegate { LaunchOrActivateMainApp(false); });
 
             ToolStripMenuItem stopItem = MakeItem("停止网络代理并退出托盘", delegate { StopProxyAndExit(); });
-            stopItem.ForeColor = Color.FromArgb(0xFC, 0xA5, 0xA5);
+            stopItem.ForeColor = Color.FromArgb(0xF8, 0x71, 0x71);
 
             _menu.Items.Add(_hdrItem);
             _menu.Items.Add(new ToolStripSeparator());
@@ -175,6 +178,7 @@ namespace PackLeaderProxyTray
             _menu.Items.Add(_directItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_copyItem);
+            _menu.Items.Add(_openProxyItem);
             _menu.Items.Add(_openAppItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(stopItem);
@@ -184,7 +188,7 @@ namespace PackLeaderProxyTray
                 RefreshUiText();
                 try
                 {
-                    int round = 2;
+                    int round = 2; // DWMWCP_ROUND（统一 Win11 圆角）
                     DwmSetWindowAttribute(_menu.Handle, 33, ref round, sizeof(int));
                 }
                 catch { }
@@ -193,15 +197,21 @@ namespace PackLeaderProxyTray
             _tray = new NotifyIcon();
             _tray.Icon = _tunMode ? _iconTun : _iconNormal;
             _tray.ContextMenuStrip = _menu;
-            _tray.DoubleClick += delegate { LaunchOrActivateMainApp(); };
+            _tray.MouseClick += delegate(object s, MouseEventArgs ev)
+            {
+                if (ev.Button == MouseButtons.Left)
+                {
+                    OpenProxyWindow();
+                }
+            };
             _tray.Visible = true;
         }
 
         private static ToolStripMenuItem MakeItem(string text, EventHandler onClick)
         {
             ToolStripMenuItem item = new ToolStripMenuItem(text);
-            item.ForeColor = Color.FromArgb(0xE8, 0xEC, 0xF4);
-            item.Padding = new Padding(6, 5, 16, 5);
+            item.ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
+            item.Padding = new Padding(4, 5, 18, 5);
             if (onClick != null) item.Click += onClick;
             return item;
         }
@@ -296,14 +306,32 @@ namespace PackLeaderProxyTray
             catch { }
         }
 
-        private void LaunchOrActivateMainApp()
+        private void OpenProxyWindow()
         {
             try
             {
-                // 若主窗口已在运行，直接激活显示
+                Directory.CreateDirectory(_proxyDir);
+                File.WriteAllText(
+                    Path.Combine(_proxyDir, "open-proxy.sig"),
+                    DateTime.UtcNow.Ticks.ToString(),
+                    Encoding.UTF8);
+            }
+            catch { }
+            LaunchOrActivateMainApp(true);
+        }
+
+        private void LaunchOrActivateMainApp(bool forProxyOnly)
+        {
+            try
+            {
+                // 若主程序已在运行：
+                //   - forProxyOnly=true 时仅靠 open-proxy.sig 唤醒独立网络代理窗口（避免把隐藏在托盘的主窗口也一并抢焦点拉出）；
+                //   - forProxyOnly=false 时直接激活显示主窗口。
                 Process[] desks = Process.GetProcessesByName("PackLeaderDesk");
                 if (desks != null && desks.Length > 0)
                 {
+                    if (forProxyOnly) return;
+                    PostMessage(HWND_BROADCAST, RegisterWindowMessage("PackLeaderActivate"), IntPtr.Zero, IntPtr.Zero);
                     foreach (Process p in desks)
                     {
                         if (p.MainWindowHandle != IntPtr.Zero)
@@ -313,12 +341,14 @@ namespace PackLeaderProxyTray
                             return;
                         }
                     }
+                    return;
                 }
 
                 if (!string.IsNullOrEmpty(_appExe) && File.Exists(_appExe))
                 {
                     Process.Start(new ProcessStartInfo(_appExe)
                     {
+                        Arguments = forProxyOnly ? "--tray" : "",
                         WorkingDirectory = Path.GetDirectoryName(_appExe) ?? "",
                         UseShellExecute = true,
                     });
@@ -616,6 +646,14 @@ namespace PackLeaderProxyTray
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint RegisterWindowMessage(string name);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        private static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
+
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
 
@@ -624,31 +662,95 @@ namespace PackLeaderProxyTray
 
         private sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
         {
-            public DarkMenuRenderer() : base(new DarkColorTable()) { }
+            public DarkMenuRenderer() : base(new DarkColorTable())
+            {
+                RoundedEdges = false;
+            }
+
+            protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+            {
+                Rectangle rc = new Rectangle(4, 1, e.Item.Width - 8, e.Item.Height - 2);
+                if (e.Item.Selected && e.Item.Enabled)
+                {
+                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (SolidBrush br = new SolidBrush(Color.FromArgb(0x26, 0x2F, 0x42)))
+                    using (GraphicsPath path = MakeRoundRect(rc, 6))
+                    {
+                        e.Graphics.FillPath(br, path);
+                    }
+                }
+            }
 
             protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
             {
-                if (!e.Item.Enabled)
-                {
-                    e.TextColor = Color.FromArgb(0x6E, 0xE7, 0xB7);
-                }
+                e.TextColor = e.Item.Enabled ? e.Item.ForeColor : Color.FromArgb(0x6E, 0xE7, 0xB7);
                 base.OnRenderItemText(e);
+            }
+
+            protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                int cx = e.ImageRectangle.Left + e.ImageRectangle.Width / 2;
+                int cy = e.ImageRectangle.Top + e.ImageRectangle.Height / 2;
+                using (Pen pen = new Pen(Color.FromArgb(0x60, 0xA5, 0xFA), 1.8f))
+                {
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    pen.LineJoin = LineJoin.Round;
+                    e.Graphics.DrawLines(pen, new Point[]
+                    {
+                        new Point(cx - 5, cy),
+                        new Point(cx - 1, cy + 4),
+                        new Point(cx + 5, cy - 4),
+                    });
+                }
+            }
+
+            protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+            {
+                int y = e.Item.Height / 2;
+                using (Pen pen = new Pen(Color.FromArgb(0x28, 0x30, 0x40)))
+                {
+                    e.Graphics.DrawLine(pen, 10, y, e.Item.Width - 10, y);
+                }
+            }
+
+            protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+            {
+                using (Pen pen = new Pen(Color.FromArgb(0x2E, 0x35, 0x46)))
+                {
+                    Rectangle r = new Rectangle(0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
+                    e.Graphics.DrawRectangle(pen, r);
+                }
+            }
+
+            private static GraphicsPath MakeRoundRect(Rectangle r, int rad)
+            {
+                int d = rad * 2;
+                GraphicsPath p = new GraphicsPath();
+                p.AddArc(r.X, r.Y, d, d, 180, 90);
+                p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+                p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+                p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+                p.CloseFigure();
+                return p;
             }
         }
 
         private sealed class DarkColorTable : ProfessionalColorTable
         {
-            public override Color ToolStripDropDownBackground { get { return Color.FromArgb(0x18, 0x1C, 0x24); } }
-            public override Color ImageMarginGradientBegin { get { return Color.FromArgb(0x18, 0x1C, 0x24); } }
-            public override Color ImageMarginGradientMiddle { get { return Color.FromArgb(0x18, 0x1C, 0x24); } }
-            public override Color ImageMarginGradientEnd { get { return Color.FromArgb(0x18, 0x1C, 0x24); } }
-            public override Color MenuBorder { get { return Color.FromArgb(0x2E, 0x35, 0x45); } }
-            public override Color MenuItemBorder { get { return Color.FromArgb(0x3B, 0x82, 0xF6); } }
-            public override Color MenuItemSelected { get { return Color.FromArgb(0x26, 0x2E, 0x3F); } }
-            public override Color SeparatorDark { get { return Color.FromArgb(0x2A, 0x30, 0x3D); } }
+            private static readonly Color Bg = Color.FromArgb(0x17, 0x1B, 0x24);
+            public override Color ToolStripDropDownBackground { get { return Bg; } }
+            public override Color ImageMarginGradientBegin { get { return Bg; } }
+            public override Color ImageMarginGradientMiddle { get { return Bg; } }
+            public override Color ImageMarginGradientEnd { get { return Bg; } }
+            public override Color MenuBorder { get { return Color.FromArgb(0x2E, 0x35, 0x46); } }
+            public override Color MenuItemBorder { get { return Color.Transparent; } }
+            public override Color MenuItemSelected { get { return Color.FromArgb(0x26, 0x2F, 0x42); } }
+            public override Color SeparatorDark { get { return Color.FromArgb(0x28, 0x30, 0x40); } }
             public override Color SeparatorLight { get { return Color.Transparent; } }
-            public override Color CheckBackground { get { return Color.FromArgb(0x1E, 0x3A, 0x5F); } }
-            public override Color CheckSelectedBackground { get { return Color.FromArgb(0x25, 0x63, 0xEB); } }
+            public override Color CheckBackground { get { return Color.Transparent; } }
+            public override Color CheckSelectedBackground { get { return Color.Transparent; } }
         }
     }
 }

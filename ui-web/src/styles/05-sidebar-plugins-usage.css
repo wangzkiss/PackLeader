@@ -2380,3 +2380,327 @@
 :root[data-theme='light'] .gen-exp-body {
   border-top-color: rgba(15, 23, 42, 0.08);
 }
+
+/* ---------- 通用设置展开态精装子面板（Cron 定时任务 / 联网搜索 / 治理路由） ---------- */
+.gen-sub-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.gen-info-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(59, 130, 246, 0.08);
+  border: 1px solid rgba(96, 165, 250, 0.2);
+  color: rgba(226, 232, 240, 0.78);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.gen-info-banner code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #93c5fd;
+  font-size: 11.5px;
+}
+
+.gen-info-dot {
+  width: 6px;
+  height: 6px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: #60a5fa;
+  box-shadow: 0 0 6px rgba(96, 165, 250, 0.65);
+  flex-shrink: 0;
+}
+
+.gen-info-ok {
+  color: #4ade80;
+  font-weight: 500;
+  margin-left: 4px;
+}
+
+.gen-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+}
+
+@media (max-width: 680px) {
+  .gen-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.gen-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.gen-field.span-2 {
+  grid-column: 1 / -1;
+}
+
+.gen-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(226, 232, 240, 0.72);
+}
+
+.gen-input-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gen-input-group .settings-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.gen-textarea {
+  min-height: 64px;
+  padding: 8px 10px;
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.gen-mini-btn {
+  padding: 5px 11px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(226, 232, 240, 0.86);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.gen-mini-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.gen-mini-btn.danger:hover {
+  background: rgba(248, 113, 113, 0.14);
+  border-color: rgba(248, 113, 113, 0.42);
+  color: #fca5a5;
+}
+
+.gen-cron-empty {
+  padding: 18px 14px;
+  border-radius: 10px;
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+  text-align: center;
+  color: rgba(255, 255, 255, 0.46);
+  font-size: 12.5px;
+}
+
+.gen-cron-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gen-cron-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.gen-cron-item:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.048);
+}
+
+.gen-cron-item.paused {
+  opacity: 0.68;
+}
+
+.gen-cron-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gen-cron-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gen-cron-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.28);
+  flex-shrink: 0;
+}
+
+.gen-cron-dot.on {
+  background: #4ade80;
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.65);
+}
+
+.gen-cron-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg-strong, #f8fafc);
+}
+
+.gen-cron-expr {
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(96, 165, 250, 0.26);
+  color: #93c5fd;
+  font-size: 11.5px;
+}
+
+.gen-cron-mode {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.gen-cron-mode.readonly {
+  background: rgba(34, 197, 94, 0.14);
+  color: #86efac;
+}
+
+.gen-cron-mode.guarded {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+}
+
+.gen-cron-mode.full {
+  background: rgba(139, 92, 246, 0.18);
+  color: #c4b5fd;
+}
+
+.gen-cron-paused-tag {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.gen-cron-prompt {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.56);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gen-cron-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.gen-cron-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.gen-cron-form-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(241, 245, 249, 0.88);
+}
+
+.gen-cron-form-row {
+  display: grid;
+  grid-template-columns: 1.1fr 0.9fr 1.2fr;
+  gap: 10px;
+  align-items: end;
+}
+
+@media (max-width: 720px) {
+  .gen-cron-form-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.gen-cron-prompt-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.gen-cron-prompt-row .settings-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.gen-cron-add-btn {
+  height: 34px;
+  padding: 0 16px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 浅色主题适配 */
+:root[data-theme='light'] .gen-info-banner {
+  background: rgba(59, 130, 246, 0.07);
+  border-color: rgba(59, 130, 246, 0.22);
+  color: #334155;
+}
+
+:root[data-theme='light'] .gen-info-banner code {
+  background: rgba(15, 23, 42, 0.07);
+  color: #2563eb;
+}
+
+:root[data-theme='light'] .gen-field-label,
+:root[data-theme='light'] .gen-cron-form-title {
+  color: #334155;
+}
+
+:root[data-theme='light'] .gen-cron-item {
+  border-color: rgba(15, 23, 42, 0.1);
+  background: #ffffff;
+}
+
+:root[data-theme='light'] .gen-cron-name {
+  color: #0f172a;
+}
+
+:root[data-theme='light'] .gen-cron-prompt {
+  color: #64748b;
+}
+
+:root[data-theme='light'] .gen-cron-form {
+  border-color: rgba(15, 23, 42, 0.1);
+  background: rgba(15, 23, 42, 0.025);
+}
+
+:root[data-theme='light'] .gen-mini-btn {
+  border-color: rgba(15, 23, 42, 0.14);
+  background: #fff;
+  color: #334155;
+}

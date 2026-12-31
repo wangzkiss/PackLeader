@@ -157,6 +157,7 @@ namespace PackLeader
         private CoreWebView2Environment _webEnv;
         private DetachedViewerForm _viewerWin;
         private DataRepairForm _dataRepairWin;
+        private ProxyWindowForm _proxyWin;
         private string _cwd;
         private Process _host;
         private StreamWriter _hostIn;
@@ -763,7 +764,7 @@ namespace PackLeader
             menu.ShowImageMargin = true;
             menu.ShowCheckMargin = false;
             menu.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
-            menu.BackColor = Color.FromArgb(0x1B, 0x1F, 0x27);
+            menu.BackColor = Color.FromArgb(0x17, 0x1B, 0x24);
             menu.ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
             menu.Padding = new Padding(4, 6, 4, 6);
             menu.DropShadowEnabled = true;
@@ -815,6 +816,7 @@ namespace PackLeader
                 _tray.Visible = false;
                 Close();
             });
+            exitItem.ForeColor = Color.FromArgb(0xF8, 0x71, 0x71);
 
             menu.Items.Add(playerVisItem);
             menu.Items.Add(playerToggleItem);
@@ -865,6 +867,7 @@ namespace PackLeader
             };
 
             _tray.ContextMenuStrip = menu;
+            EnsurePlayerPollTimer();
         }
 
         private static ToolStripMenuItem MakeTrayItem(string text, EventHandler onClick)
@@ -1285,6 +1288,7 @@ namespace PackLeader
                 if (t == "player-stop") { HandlePlayerStop(); return; }
                 if (t == "detached-viewer") { HandleDetachedViewerMessage(line); return; }
                 if (t == "data-repair-window") { HandleDataRepairWindowMessage(line); return; }
+                if (t == "proxy-window") { HandleProxyWindowMessage(line); return; }
                 if (t == "web-plugin") { HandleWebPluginMessage(line); return; }
                 if (t == "perf") { ReadPerf(line); return; }
                 if (t == "ui-log") { Perf.WriteUiLog(line); return; }
@@ -1425,6 +1429,11 @@ namespace PackLeader
                     && line.IndexOf("\"type\":\"data-repair-", StringComparison.Ordinal) >= 0)
                 {
                     _dataRepairWin.PostJson(json);
+                }
+                if (_proxyWin != null && !_proxyWin.IsDisposed && _proxyWin.IsReady
+                    && line.IndexOf("\"type\":\"proxy-", StringComparison.Ordinal) >= 0)
+                {
+                    _proxyWin.PostJson(json);
                 }
                 // 页面收到的第一条 host 数据：正常情况下它该早于（或紧跟）web-ready，
                 // 否则就是「窗口出来了、内容还在等后端」的空态
@@ -2199,6 +2208,65 @@ namespace PackLeader
             catch (Exception ex) { Log("open-immersive: " + ex.Message); }
         }
 
+        private static string ProxyRuntimeDir()
+        {
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "PackLeader",
+                "proxy"
+            );
+        }
+
+        private void ConsumeOpenProxySignal()
+        {
+            try
+            {
+                if (_closing || _webEnv == null) return;
+                string sigFile = Path.Combine(ProxyRuntimeDir(), "open-proxy.sig");
+                if (!File.Exists(sigFile)) return;
+                try { File.Delete(sigFile); } catch { }
+                OpenOrRestoreProxyWindow();
+            }
+            catch (Exception ex) { Log("open-proxy: " + ex.Message); }
+        }
+
+        private void HandleProxyWindowMessage(string json)
+        {
+            if (_closing) return;
+            string action = JsonField(json, "action");
+            if (action == "close" || action == "hide")
+            {
+                try
+                {
+                    if (_proxyWin != null && !_proxyWin.IsDisposed) _proxyWin.Hide();
+                }
+                catch { }
+                return;
+            }
+            OpenOrRestoreProxyWindow();
+        }
+
+        private void OpenOrRestoreProxyWindow()
+        {
+            if (_closing || _webEnv == null) return;
+            if (_proxyWin == null || _proxyWin.IsDisposed)
+            {
+                _proxyWin = new ProxyWindowForm(
+                    _webEnv,
+                    _opt.Web,
+                    Icon,
+                    delegate(string hostCmd) { WriteHostLine(hostCmd); },
+                    delegate { _proxyWin = null; }
+                );
+                _proxyWin.Show();
+                _proxyWin.Activate();
+            }
+            else
+            {
+                _proxyWin.ShowAndFocus();
+            }
+        }
+
         private void EnsurePlayerPollTimer()
         {
             if (_playerPollTimer != null) return;
@@ -2206,9 +2274,11 @@ namespace PackLeader
             _playerPollTimer.Interval = 350;
             _playerPollTimer.Tick += delegate
             {
-                if (_closing || _web == null || _web.CoreWebView2 == null) return;
+                if (_closing) return;
                 try
                 {
+                    ConsumeOpenProxySignal();
+                    if (_web == null || _web.CoreWebView2 == null) return;
                     ConsumeOpenImmersiveSignal();
                     bool running = Process.GetProcessesByName("PackLeaderPlayer").Length > 0;
                     string file = Path.Combine(PlayerRuntimeDir(), "last-playback.json");
@@ -2530,6 +2600,7 @@ namespace PackLeader
             try { if (_playerPollTimer != null) { _playerPollTimer.Stop(); _playerPollTimer.Dispose(); _playerPollTimer = null; } } catch { }
             try { if (_viewerWin != null && !_viewerWin.IsDisposed) _viewerWin.Close(); } catch { }
             try { if (_dataRepairWin != null && !_dataRepairWin.IsDisposed) _dataRepairWin.ForceClose(); } catch { }
+            try { if (_proxyWin != null && !_proxyWin.IsDisposed) _proxyWin.ForceClose(); } catch { }
             try { if (_miniPlayer != null && !_miniPlayer.IsDisposed) _miniPlayer.Close(); } catch { }
             try { if (_hostIn != null) _hostIn.Close(); } catch { }
             try
@@ -2587,10 +2658,10 @@ namespace PackLeader
     /** 托盘右键菜单暗色自绘：与主界面（#1b1f27 / #262c38）视觉完全一致 */
     internal sealed class DarkTrayColorTable : ProfessionalColorTable
     {
-        private static readonly Color Bg = Color.FromArgb(0x1B, 0x1F, 0x27);
-        private static readonly Color Border = Color.FromArgb(0x30, 0x36, 0x42);
-        private static readonly Color Hover = Color.FromArgb(0x27, 0x2E, 0x3B);
-        private static readonly Color Sep = Color.FromArgb(0x2B, 0x31, 0x3D);
+        private static readonly Color Bg = Color.FromArgb(0x17, 0x1B, 0x24);
+        private static readonly Color Border = Color.FromArgb(0x2E, 0x35, 0x46);
+        private static readonly Color Hover = Color.FromArgb(0x26, 0x2F, 0x42);
+        private static readonly Color Sep = Color.FromArgb(0x28, 0x30, 0x40);
 
         public override Color ToolStripDropDownBackground { get { return Bg; } }
         public override Color ImageMarginGradientBegin { get { return Bg; } }
@@ -2603,6 +2674,8 @@ namespace PackLeader
         public override Color MenuItemSelectedGradientEnd { get { return Hover; } }
         public override Color SeparatorDark { get { return Sep; } }
         public override Color SeparatorLight { get { return Color.Transparent; } }
+        public override Color CheckBackground { get { return Color.Transparent; } }
+        public override Color CheckSelectedBackground { get { return Color.Transparent; } }
     }
 
     internal sealed class DarkTrayMenuRenderer : ToolStripProfessionalRenderer
@@ -2618,7 +2691,7 @@ namespace PackLeader
             if (e.Item.Selected && e.Item.Enabled)
             {
                 e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                using (SolidBrush br = new SolidBrush(Color.FromArgb(0x28, 0x2F, 0x3D)))
+                using (SolidBrush br = new SolidBrush(Color.FromArgb(0x26, 0x2F, 0x42)))
                 using (System.Drawing.Drawing2D.GraphicsPath path = RoundRect(rc, 6))
                 {
                     e.Graphics.FillPath(br, path);
@@ -2628,7 +2701,7 @@ namespace PackLeader
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
-            e.TextColor = e.Item.Enabled ? Color.FromArgb(0xE8, 0xEA, 0xEE) : Color.FromArgb(0x7C, 0x85, 0x95);
+            e.TextColor = e.Item.Enabled ? e.Item.ForeColor : Color.FromArgb(0x7C, 0x85, 0x95);
             base.OnRenderItemText(e);
         }
 
@@ -2637,7 +2710,7 @@ namespace PackLeader
             e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             int cx = e.ImageRectangle.Left + e.ImageRectangle.Width / 2;
             int cy = e.ImageRectangle.Top + e.ImageRectangle.Height / 2;
-            using (Pen pen = new Pen(Color.FromArgb(0xE8, 0xEA, 0xEE), 1.6f))
+            using (Pen pen = new Pen(Color.FromArgb(0x60, 0xA5, 0xFA), 1.8f))
             {
                 pen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
                 pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
@@ -2654,7 +2727,7 @@ namespace PackLeader
         protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
         {
             int y = e.Item.Height / 2;
-            using (Pen pen = new Pen(Color.FromArgb(0x2C, 0x32, 0x3E)))
+            using (Pen pen = new Pen(Color.FromArgb(0x28, 0x30, 0x40)))
             {
                 e.Graphics.DrawLine(pen, 10, y, e.Item.Width - 10, y);
             }
@@ -2662,7 +2735,7 @@ namespace PackLeader
 
         protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
         {
-            using (Pen pen = new Pen(Color.FromArgb(0x32, 0x38, 0x45)))
+            using (Pen pen = new Pen(Color.FromArgb(0x2E, 0x35, 0x46)))
             {
                 Rectangle r = new Rectangle(0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
                 e.Graphics.DrawRectangle(pen, r);

@@ -11,6 +11,7 @@ import {
   onHostLine,
   onShellMessage,
   openDetachedDataRepair,
+  openDetachedProxyWindow,
   openDetachedViewer,
   openWebPlugin,
   pasteImage,
@@ -1447,8 +1448,10 @@ export default function App() {
         onProxy={
           state.skills.some((sk) => sk.id === 'clash-proxy' && sk.enabled)
             ? () => {
-                setProxyOpen(true)
-                void sendCmd({ cmd: 'proxy-status', withTraffic: true })
+                if (!openDetachedProxyWindow()) {
+                  setProxyOpen(true)
+                  void sendCmd({ cmd: 'proxy-status', withTraffic: true })
+                }
               }
             : undefined
         }

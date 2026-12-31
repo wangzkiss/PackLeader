@@ -1925,7 +1925,7 @@ namespace PackLeader
             _menu.Font = _menuFont;
             _menu.ShowImageMargin = false;
             _menu.ShowCheckMargin = false;
-            _menu.BackColor = Color.FromArgb(0x1B, 0x1F, 0x27);
+            _menu.BackColor = Color.FromArgb(0x17, 0x1B, 0x24);
             _menu.ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
             _menu.Padding = new Padding(4, 6, 4, 6);
             _menu.DropShadowEnabled = true;
@@ -2536,7 +2536,7 @@ namespace PackLeader
                 if (e.Item.Selected && e.Item.Enabled)
                 {
                     e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                    using (SolidBrush br = new SolidBrush(Color.FromArgb(0x28, 0x2F, 0x3D)))
+                    using (SolidBrush br = new SolidBrush(Color.FromArgb(0x26, 0x2F, 0x42)))
                     using (GraphicsPath path = MakeRoundRect(rc, 6))
                     {
                         e.Graphics.FillPath(br, path);
@@ -2553,7 +2553,7 @@ namespace PackLeader
             protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
             {
                 int y = e.Item.Height / 2;
-                using (Pen pen = new Pen(Color.FromArgb(0x2C, 0x32, 0x3E)))
+                using (Pen pen = new Pen(Color.FromArgb(0x28, 0x30, 0x40)))
                 {
                     e.Graphics.DrawLine(pen, 10, y, e.Item.Width - 10, y);
                 }
@@ -2561,7 +2561,7 @@ namespace PackLeader
 
             protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
             {
-                using (Pen pen = new Pen(Color.FromArgb(0x32, 0x38, 0x45)))
+                using (Pen pen = new Pen(Color.FromArgb(0x2E, 0x35, 0x46)))
                 {
                     Rectangle r = new Rectangle(0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
                     e.Graphics.DrawRectangle(pen, r);
@@ -2583,15 +2583,15 @@ namespace PackLeader
 
         private sealed class DarkColorTable : ProfessionalColorTable
         {
-            private static readonly Color Bg = Color.FromArgb(0x1B, 0x1F, 0x27);
+            private static readonly Color Bg = Color.FromArgb(0x17, 0x1B, 0x24);
             public override Color ToolStripDropDownBackground { get { return Bg; } }
             public override Color ImageMarginGradientBegin { get { return Bg; } }
             public override Color ImageMarginGradientMiddle { get { return Bg; } }
             public override Color ImageMarginGradientEnd { get { return Bg; } }
-            public override Color MenuBorder { get { return Color.FromArgb(0x32, 0x38, 0x45); } }
+            public override Color MenuBorder { get { return Color.FromArgb(0x2E, 0x35, 0x46); } }
             public override Color MenuItemBorder { get { return Color.Transparent; } }
-            public override Color MenuItemSelected { get { return Color.FromArgb(0x28, 0x2F, 0x3D); } }
-            public override Color SeparatorDark { get { return Color.FromArgb(0x2C, 0x32, 0x3E); } }
+            public override Color MenuItemSelected { get { return Color.FromArgb(0x26, 0x2F, 0x42); } }
+            public override Color SeparatorDark { get { return Color.FromArgb(0x28, 0x30, 0x40); } }
             public override Color SeparatorLight { get { return Color.Transparent; } }
         }
     }

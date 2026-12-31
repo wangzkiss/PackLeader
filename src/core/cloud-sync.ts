@@ -8,7 +8,7 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { createHash, createHmac } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scryptSync } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -24,6 +24,97 @@ import {
 } from './novel-books.ts'
 import { listNovelDirsSync, sanitizeBookSubDir } from './novel.ts'
 import { registerSecret } from './redact.ts'
+import type { Provider } from './settings.ts'
+
+export interface EncryptedProvidersEnvelope {
+  v: 1
+  alg: 'aes-256-gcm'
+  kdf: 'scrypt'
+  customPass: boolean
+  salt: string
+  iv: string
+  tag: string
+  data: string
+  count: number
+  updatedAt: number
+}
+
+export interface ProvidersBackupMeta {
+  exists: boolean
+  count: number
+  updatedAt: number
+  customPass: boolean
+}
+
+export function encryptProvidersPayload(
+  payload: { providers: Provider[]; activeProvider: string; updatedAt: number },
+  secretKey: string,
+  bucket: string,
+  passphrase?: string,
+): EncryptedProvidersEnvelope {
+  const pass = (passphrase ?? '').trim()
+  if (pass) registerSecret(pass)
+  const salt = randomBytes(16)
+  const iv = randomBytes(12)
+  const material = pass
+    ? `${secretKey}|${bucket}|${pass}`
+    : `${secretKey}|${bucket}|packleader-providers-v1`
+  const key = scryptSync(material, salt, 32)
+  const cipher = createCipheriv('aes-256-gcm', key, iv)
+  const plaintext = Buffer.from(JSON.stringify(payload), 'utf8')
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()])
+  const tag = cipher.getAuthTag()
+  return {
+    v: 1,
+    alg: 'aes-256-gcm',
+    kdf: 'scrypt',
+    customPass: Boolean(pass),
+    salt: salt.toString('hex'),
+    iv: iv.toString('hex'),
+    tag: tag.toString('hex'),
+    data: encrypted.toString('base64'),
+    count: payload.providers.length,
+    updatedAt: payload.updatedAt,
+  }
+}
+
+export function decryptProvidersEnvelope(
+  env: EncryptedProvidersEnvelope,
+  secretKey: string,
+  bucket: string,
+  passphrase?: string,
+): { providers: Provider[]; activeProvider: string; updatedAt: number } {
+  const pass = (passphrase ?? '').trim()
+  if (pass) registerSecret(pass)
+  if (env.customPass && !pass) {
+    throw new Error('云端备份设置了自定义同步口令，请输入口令后再拉取解密')
+  }
+  const salt = Buffer.from(env.salt, 'hex')
+  const iv = Buffer.from(env.iv, 'hex')
+  const tag = Buffer.from(env.tag, 'hex')
+  const ciphertext = Buffer.from(env.data, 'base64')
+  const material = pass
+    ? `${secretKey}|${bucket}|${pass}`
+    : `${secretKey}|${bucket}|packleader-providers-v1`
+  const key = scryptSync(material, salt, 32)
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', key, iv)
+    decipher.setAuthTag(tag)
+    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8')
+    const parsed = JSON.parse(plain) as { providers?: Provider[]; activeProvider?: string; updatedAt?: number }
+    const providers = Array.isArray(parsed.providers) ? parsed.providers : []
+    for (const p of providers) {
+      if (p?.apiKey) registerSecret(p.apiKey)
+    }
+    return {
+      providers,
+      activeProvider: typeof parsed.activeProvider === 'string' ? parsed.activeProvider : '',
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : env.updatedAt,
+    }
+  } catch {
+    throw new Error('解密失败：请检查同步口令或服务器密钥（PL_RELEASE_SECRET_KEY）是否与上传端一致')
+  }
+}
 
 export interface CloudSyncConfig {
   enabled: boolean
@@ -1271,6 +1362,55 @@ export class CloudSyncManager {
       cloudBooks: catalog.books,
       cloudNovels: catalog.novels,
       localBooks: refreshedLocal,
+    }
+  }
+
+  /** 查询云端加密模型供应商备份元数据（不解密） */
+  async getProvidersBackupMeta(): Promise<ProvidersBackupMeta> {
+    const env = await this.getJson<EncryptedProvidersEnvelope>('config/providers.enc.json')
+    if (!env || env.v !== 1 || !env.data) {
+      return { exists: false, count: 0, updatedAt: 0, customPass: false }
+    }
+    return {
+      exists: true,
+      count: Number(env.count) || 0,
+      updatedAt: Number(env.updatedAt) || 0,
+      customPass: Boolean(env.customPass),
+    }
+  }
+
+  /** 将模型供应商列表（含 API Key）经 AES-256-GCM 加密后上传到服务器（复用软件更新 PL_RELEASE_*） */
+  async uploadProviders(
+    providers: Provider[],
+    activeProvider: string,
+    passphrase?: string,
+  ): Promise<{ count: number; updatedAt: number; customPass: boolean }> {
+    const { cfg } = this.effectiveConfig()
+    const updatedAt = Date.now()
+    const envelope = encryptProvidersPayload(
+      { providers, activeProvider, updatedAt },
+      cfg.secretKey,
+      cfg.bucket,
+      passphrase,
+    )
+    await this.putJson('config/providers.enc.json', envelope)
+    return { count: providers.length, updatedAt, customPass: envelope.customPass }
+  }
+
+  /** 从服务器下载并解密模型供应商列表 */
+  async pullProviders(
+    passphrase?: string,
+  ): Promise<{ providers: Provider[]; activeProvider: string; updatedAt: number; count: number; customPass: boolean }> {
+    const { cfg } = this.effectiveConfig()
+    const envelope = await this.getJson<EncryptedProvidersEnvelope>('config/providers.enc.json')
+    if (!envelope || envelope.v !== 1 || !envelope.data) {
+      throw new Error('云端尚无加密的模型供应商备份，请先在已配置的电脑上点击「上传到云端」')
+    }
+    const decoded = decryptProvidersEnvelope(envelope, cfg.secretKey, cfg.bucket, passphrase)
+    return {
+      ...decoded,
+      count: decoded.providers.length,
+      customPass: Boolean(envelope.customPass),
     }
   }
 }

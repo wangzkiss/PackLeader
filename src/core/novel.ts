@@ -943,6 +943,8 @@ async function checkBilingualChapterText(
   let lowVocabBlocks = 0
   let phoneticHits = 0
   const phoneticSamples: string[] = []
+  let enPosHits = 0
+  const enPosSamples: string[] = []
 
   let inHeader = true
   let curHasZh = false
@@ -995,6 +997,12 @@ async function checkBilingualChapterText(
         phoneticHits++
         if (phoneticSamples.length < 3) phoneticSamples.push(ipaMatch[0])
       }
+      // 检查是否使用了英文词性缩写（如 *n.* / *adj.* / *v.* / *adv.*），提醒改为中文词性方便朗读
+      const posMatch = t.match(/(?:\*|\b)(?:n|v|vt|vi|adj|adv|prep|conj|pron|int|num|art|aux)\.(?:\*|\s)/i)
+      if (posMatch) {
+        enPosHits++
+        if (enPosSamples.length < 3) enPosSamples.push(posMatch[0].trim())
+      }
       continue
     }
     if (t.startsWith('>')) {
@@ -1042,6 +1050,14 @@ async function checkBilingualChapterText(
         rule: 'bilingual-phonetic',
         chapter: cid,
         message: `词汇精解中检测到 ${phoneticHits} 处音标（如 ${phoneticSamples.join('、')}），请改为括号内单词拼写（如（w-o-r-d））`,
+      })
+    }
+    if (enPosHits > 0) {
+      issues.push({
+        level: 'warn',
+        rule: 'bilingual-en-pos',
+        chapter: cid,
+        message: `词汇精解中检测到 ${enPosHits} 处英文词性缩写（如 ${enPosSamples.join('、')}），请改为中文词性（如 名词、动词、形容词、副词）方便中文朗读`,
       })
     }
   }

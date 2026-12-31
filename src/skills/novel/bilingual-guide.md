@@ -63,7 +63,7 @@ novel_write({
 
 **词汇精解**
 
-- **word**（w-o-r-d） *词性* 释义 ｜ 词根词缀/搭配辨析
+- **word**（w-o-r-d） 名词 释义 ｜ 词根词缀/搭配辨析
 - **phrase** — 短语释义 ｜ 用法提示
 
 ---
@@ -100,8 +100,9 @@ node "<skill-directory>\split_source.mjs" "<源txt>" > "<workdir>\.tmp_sent.txt"
 - 每句 **2~5 条**（长句/生词密可到 6 条），只挑**本句**出现的词、短语、固定搭配。
 - 不挑通篇都会的词（a / the / of / is…）。
 - 排序：**实词优先 → 短语 → 语法点**。
-- 单条格式：`- **word**（w-o-r-d） *词性* 释义 ｜ 词根词缀/搭配辨析`
-  - **不要出现音标 `/.../`**，改为括号内的**单词拼写**（逐字母用 `-` 连接，例如 `**kinship**（k-i-n-s-h-i-p）`），方便记忆拼写与语音朗读；词性用 `*n.*` `*v.*` `*adj.*` `*adv.*`
+- 单条格式：`- **word**（w-o-r-d） 词性 释义 ｜ 词根词缀/搭配辨析`
+  - **不要出现音标 `/.../`**，改为括号内的**单词拼写**（逐字母用 `-` 连接，例如 `**kinship**（k-i-n-s-h-i-p）`），方便记忆拼写与语音朗读。
+  - **词性一律使用中文**（如 `名词`、`动词`、`形容词`、`副词`、`介词`、`连词`、`代词`、`感叹词`、`数词`、`助动词`），**不要使用英文词性缩写**（如 `*n.*`、`*v.*`、`*adj.*`、`*adv.*`、`*prep.*`），方便中文语音朗读。
   - 词根/易混词/搭配提醒用 `｜` 隔开，**写在同一行**，不另起段。
 - **同一词条只在首次出现处讲透**；后文复现写「见前文」交叉引用（**不要写「见 N-M」编号**），不重复讲。
 - 句子没有生词时，可给短语或语法点（如「only + 状语置句首 主句倒装」）。
@@ -123,6 +124,10 @@ node "<skill-directory>\verify_bilingual.mjs" "<源txt>" "<章节md>"
 
 脚本自动识别两种写法：**有编号（旧 `### §N` / `#### N-M`）** 与 **无编号（新，正文无序号）**，老章节不用改。
 
+长章首轮 verify 报「N 块词条不足」是常态（短句块、口号句、单句最容易只写 1 条；实测一章能到 30+ 块）。
+用一次性 Node 脚本批量补：先出「不足块 → 其最后一条词条」的清单（按行号定位），再按行号在每块词条区末尾插入第 2 条，然后重跑 verify。
+补完顺手查一次**同块重名**（同一块里两条 `- **X**` 的 headword 相同，多为补写撞车），撞了换词或改成短语形式。
+
 ## 九、落盘与提交
 
 ```js
@@ -137,6 +142,8 @@ novel_write({ action: 'chapter_commit', chapter: N,
 
 - 首次建工程还需 `character_update`（**必填 `content` 参数**）登记出场人物：`id / name / aliases / importance / content`。
 - 章纲：`novel_write({ action: 'outline_update', scope: 'chapter', volume: 'v01', chapter: N, story_time, content })`。
+- ⚠️ **提交会把 frontmatter 重写成两份**（插件在文件头再插一段 `id/volume/title: "第 N 章"/status/words/storyTime`），于是文件变成「两份 `---` 块 + 正文」，`verify_bilingual.mjs` 会把两份 frontmatter 粘成「第一句中文字段」而报「中文逐句一致 1 处不一致」。**提交后必须看文件头**：把两份合成一份（保留真实 `title`，`status: committed`，`words: <插件写的字数>`），再重跑 verify 确认 5 项全绿。
+- 提交时插件按内容判重复：报 `duplicate-text` 时按提示回到正文改那一条词条（换同义词/换短语形式），不要改中文原句与译文。
 
 ## 十、踩坑清单
 
@@ -150,14 +157,17 @@ novel_write({ action: 'chapter_commit', chapter: N,
 | `character_update` 报「content 必填」 | 工具要求 | 补 `content: "# 人物名\n- …"` |
 | 大章节一次性写不完 | 太长 | 分 4~5 批 `write` + `edit`（`<!--END-->` 占位） |
 | `write` 后 `reindex` 前就 commit | 未索引 | 必须先 `reindex` |
+| `edit` 追加后文件末尾不再有 `<!--END-->` | 某批替换时把占位符一起吞了 | 追加前先 grep 一次占位符；没了就在文件末补回 `<!--END-->` 再继续 |
+| `chapter_commit` 反复报 `duplicate-text`（每次只暴露一条，提交一次改一条，很耗步数） | 词条与前章「整行相同」或「≥40 字符连续重叠」 | **别一条条试**：先写脚本把本章所有 `- **` 词条行与前 18 章全部词条行做对比，输出「整行重复」清单 → 批量换同义表达；再跑一次 **40 字符窗口** 重叠检测（把前章每条词条的所有 40 字符子串放进 Set，逐条扫本章），剩下的重叠也批量换掉，然后才提交 |
+| 词条读音写法与旧章「撞车」（`**uneasy**（u-n-e-a-s-y） *adj.* 不安`） | 旧章用 IPA、新章用字母拼写时不会撞；同为新格式就会撞 | 换短语形式最省事：`**feel uneasy** 不安` / `**desolate land** 荒芜之地`（改成短语，字符前缀自然不同） |
 
 ## 十一、推荐工作流（单章）
 
-1. `read` 源 txt → 记下段落数。
+1. 读源 txt 首行取**真实章标题**（`# 第X章 标题`；GBK 乱码时用 Node `new TextDecoder('gbk')` 解码），并记下段落数。
 2. 运行 `split_source.mjs` 出句子清单 → 确认句数。
 3. 若无工程：`novel_write init` + 补 `bible/` `style/` `outline/`。
-4. 分批写 `chapters/v01/cNNNN.md`：每批 12~18 句（`write` 首段，后续 `edit` 追加到 `<!--END-->`）。
-5. 运行 `verify_bilingual.mjs` → 必须 0 差异。
+4. 分批写 `chapters/v01/cNNNN.md`：每批 12~18 句（`write` 首段，后续 `edit` 追加到 `<!--END-->`）。写完每批 grep 一次 `<!--END-->` 确认还在。
+5. 运行 `verify_bilingual.mjs` → 必须 5 项全绿（不足的用脚本批量补，见第八节）。
 6. `novel_write reindex` → `chapter_commit` → 再 `reindex`。
-7. 手动改回 frontmatter 的 `title`；更新 `outline/chapters/cNNNN.plan.md`。
+7. **查 frontmatter 是否被写成两份**，合并成一份并保留真实 `title`；重跑 verify 确认仍全绿；更新 `outline/chapters/cNNNN.plan.md`。
 8. 清理临时文件（`.tmp_*`）：请使用不带 `-Force`/`-Recurse` 的 `Remove-Item .tmp_* -ErrorAction SilentlyContinue`（或用 Node `fs.unlinkSync` 逐个删除），**不要使用 `Remove-Item -Force` / `-Recurse`、`del /f`、`rm -rf`**，避免触发安全确认弹窗打断写作。

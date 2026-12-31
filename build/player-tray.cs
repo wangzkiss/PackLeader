@@ -2024,10 +2024,40 @@ namespace PackLeader
             return long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out v) ? v : 0;
         }
 
+        private static readonly Regex EnPosRegex = new Regex(
+            @"(?<prefix>^|[\s）)])\*?(?<pos>n\.|vt\.|vi\.|v\.|adj\.|adv\.|prep\.|conj\.|pron\.|int\.|num\.|art\.|aux\.)\*?(?=\s|[\u4e00-\u9fff]|$)",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled
+        );
+
+        private static string MapEnPosToZh(string pos)
+        {
+            switch ((pos ?? "").ToLowerInvariant())
+            {
+                case "n.": return "名词";
+                case "v.": return "动词";
+                case "vt.": return "及物动词";
+                case "vi.": return "不及物动词";
+                case "adj.": return "形容词";
+                case "adv.": return "副词";
+                case "prep.": return "介词";
+                case "conj.": return "连词";
+                case "pron.": return "代词";
+                case "int.": return "感叹词";
+                case "num.": return "数词";
+                case "art.": return "冠词";
+                case "aux.": return "助动词";
+                default: return pos;
+            }
+        }
+
         private static string SanitizeText(string s)
         {
             if (string.IsNullOrEmpty(s)) return "";
-            return s.Replace("*", "").Replace("＊", "").Trim();
+            string replaced = EnPosRegex.Replace(s, delegate(Match m)
+            {
+                return m.Groups["prefix"].Value + " " + MapEnPosToZh(m.Groups["pos"].Value) + " ";
+            });
+            return Regex.Replace(replaced.Replace("*", "").Replace("＊", ""), @"\s+", " ").Trim();
         }
 
         private static bool IsSpeakable(string s)

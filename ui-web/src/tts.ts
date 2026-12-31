@@ -288,9 +288,34 @@ const MINOR_PAUSE_RE = /[，,、：:—]/
 const SILENT_MARK_RE = /[\s*＊“”‘’"'（）()《》【】[\]<>「」『』]/
 const CLOSING_PUNCT_RE = /^[”’"'）)》】\]>」』。！？!?；;，,、：:—…]+$/
 
-/** 清洗送往 TTS 引擎朗读的文本：剔除半角/全角星号（* / ＊），避免读出“星号” */
+const EN_POS_ZH_MAP: Record<string, string> = {
+  'n.': '名词',
+  'v.': '动词',
+  'vt.': '及物动词',
+  'vi.': '不及物动词',
+  'adj.': '形容词',
+  'adv.': '副词',
+  'prep.': '介词',
+  'conj.': '连词',
+  'pron.': '代词',
+  'int.': '感叹词',
+  'num.': '数词',
+  'art.': '冠词',
+  'aux.': '助动词',
+}
+
+/** 清洗送往 TTS 引擎朗读的文本：把英文词性缩写（*n.* / *adj.* 等）转为中文词性，并剔除半角/全角星号（* / ＊）避免读出“星号” */
 export function sanitizeTtsText(text: string): string {
-  return text.replace(/[*＊]+/g, '').replace(/\s+/g, ' ').trim()
+  const withZhPos = text.replace(
+    /(?:^|[\s）)])\*?(n\.|vt\.|vi\.|v\.|adj\.|adv\.|prep\.|conj\.|pron\.|int\.|num\.|art\.|aux\.)\*?(?=\s|[\u4e00-\u9fff]|$)/gi,
+    (full, pos: string) => {
+      const zh = EN_POS_ZH_MAP[pos.toLowerCase()]
+      if (!zh) return full
+      const prefix = full[0] && /[\s）)]/.test(full[0]) ? full[0] : ''
+      return `${prefix} ${zh} `
+    },
+  )
+  return withZhPos.replace(/[*＊]+/g, '').replace(/\s+/g, ' ').trim()
 }
 
 /** 估算单个字符在 TTS 朗读中的相对时长权重（标点包含自然停顿呼吸时长） */

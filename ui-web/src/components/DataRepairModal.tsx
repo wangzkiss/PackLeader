@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { onHostLine, sendCmd } from '../bridge'
+import { onHostLine, postDataRepairShellMsg, sendCmd } from '../bridge'
 
 interface RepairBlock {
   meter_id: number | string
+  meter_name?: string
   point_code: string
   segment: number | string
   power_direct?: number | string
@@ -68,7 +69,7 @@ function statusMeta(st: string): { label: string; cls: string } {
   }
 }
 
-export function DataRepairModal({ onClose }: { onClose: () => void }) {
+export function DataRepairModal({ onClose, detached = false }: { onClose: () => void; detached?: boolean }) {
   const initRange = useMemo(defaultRange, [])
   const [instance, setInstance] = useState('数智能效saas现网-doris')
   const [db, setDb] = useState('chujiang_dm')
@@ -77,6 +78,7 @@ export function DataRepairModal({ onClose }: { onClose: () => void }) {
   const [endDate, setEndDate] = useState(initRange.end)
   const [meters, setMeters] = useState('')
   const [threshold, setThreshold] = useState('5.0')
+  const [pinned, setPinned] = useState(false)
 
   const [detecting, setDetecting] = useState(false)
   const [previewing, setPreviewing] = useState(false)
@@ -152,8 +154,12 @@ export function DataRepairModal({ onClose }: { onClose: () => void }) {
   }, [instance, db, startDate, endDate, meters, threshold])
 
   useEffect(() => {
+    if (detached) {
+      document.title = '数据补数预览工作台 - PackLeader'
+      postDataRepairShellMsg({ t: 'data-repair-ready' })
+    }
     void sendCmd({ cmd: 'data-repair-dbs', requestId: `rep-dbs-${Date.now()}` })
-  }, [])
+  }, [detached])
 
   useEffect(() => {
     const off = onHostLine((line) => {
@@ -248,9 +254,18 @@ export function DataRepairModal({ onClose }: { onClose: () => void }) {
     return { fakeUsage, realUsage, fakeDelta: a, dropPct }
   }, [selectedBlock])
 
-  return (
-    <div className="settings-mask" onClick={onClose}>
-      <div className="rep-modal" onClick={(e) => e.stopPropagation()}>
+  const togglePin = () => {
+    const next = !pinned
+    setPinned(next)
+    postDataRepairShellMsg({ t: 'data-repair-pin', pinned: next })
+  }
+
+  const minimizeToTray = () => {
+    postDataRepairShellMsg({ t: 'data-repair-tray' })
+  }
+
+  const panelContent = (
+    <div className={detached ? 'rep-modal rep-modal-detached' : 'rep-modal'} onClick={(e) => e.stopPropagation()}>
         <div className="rep-head">
           <div className="rep-head-left">
             <span className="rep-head-ico" aria-hidden>
@@ -263,9 +278,40 @@ export function DataRepairModal({ onClose }: { onClose: () => void }) {
             <span className="rep-title">数据补数预览工作台</span>
             <span className="rep-pill">R01_ZERO_DROP · 只读走 Archery · 写库走工单</span>
           </div>
-          <button type="button" className="rep-close" onClick={onClose} title="关闭 (ESC)">
-            ×
-          </button>
+          <div className="rep-head-actions">
+            {detached && (
+              <>
+                <button
+                  type="button"
+                  className={`rep-icon-btn${pinned ? ' active' : ''}`}
+                  onClick={togglePin}
+                  title={pinned ? '取消窗口置顶' : '窗口置顶'}
+                >
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                    <path
+                      d="M9.8 2.4 13.6 6.2l-1.4 1.4-1.1-.4-2.3 2.3.4 2.1-1.1 1.1-2.2-2.2-2.7 2.7-.8-.8 2.7-2.7-2.2-2.2 1.1-1.1 2.1.4 2.3-2.3-.4-1.1 1.4-1.4Z"
+                      stroke="currentColor"
+                      strokeWidth="1.25"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  className="rep-icon-btn"
+                  onClick={minimizeToTray}
+                  title="最小化到系统托盘"
+                >
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                    <path d="M3 10.5h10M8 3v5.5M5.5 6.5 8 9l2.5-2.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              </>
+            )}
+            <button type="button" className="rep-close" onClick={onClose} title={detached ? '关闭窗口' : '关闭 (ESC)'}>
+              ×
+            </button>
+          </div>
         </div>
 
         <div className="rep-toolbar">
@@ -344,18 +390,54 @@ export function DataRepairModal({ onClose }: { onClose: () => void }) {
               blocks.map((b) => {
                 const k = blockKey(b)
                 const meta = statusMeta(b.detect_status)
+                const meterName = String(b.meter_name ?? '').trim()
+                const copyTag = `meter:${k}`
+                const copyVal = meterName || String(b.meter_id)
                 return (
-                  <button
+                  <div
                     key={k}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     className={`rep-block-card${selectedKey === k ? ' active' : ''}`}
                     onClick={() => loadPreview(b)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        loadPreview(b)
+                      }
+                    }}
                   >
                     <div className="rep-block-top">
                       <strong>
                         表计 {b.meter_id} · seg{b.segment}
                       </strong>
                       <span className={`rep-badge ${meta.cls}`}>{meta.label}</span>
+                    </div>
+                    <div className="rep-block-meter-row">
+                      <span className="rep-block-meter-name" title={meterName || `表计 ${b.meter_id}`}>
+                        {meterName || '(未命名表计)'}
+                      </span>
+                      <button
+                        type="button"
+                        className={`rep-copy-ico${copied === copyTag ? ' copied' : ''}`}
+                        title={copied === copyTag ? '已复制' : `复制表计名称：${copyVal}`}
+                        aria-label={`复制表计名称 ${copyVal}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void copyText(copyTag, copyVal)
+                        }}
+                      >
+                        {copied === copyTag ? (
+                          <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                            <path d="M3.2 8.4 6.5 11.7 13 4.8" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                        ) : (
+                          <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                            <rect x="5.5" y="5.5" width="7.5" height="8.5" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
+                            <path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H4A1.5 1.5 0 0 0 2.5 3.5v6A1.5 1.5 0 0 0 4 11h1.5" stroke="currentColor" strokeWidth="1.3" />
+                          </svg>
+                        )}
+                      </button>
                     </div>
                     <div className="rep-block-code">{b.point_code}</div>
                     <div className="rep-block-meta">
@@ -374,7 +456,7 @@ export function DataRepairModal({ onClose }: { onClose: () => void }) {
                         </span>
                       )}
                     </div>
-                  </button>
+                  </div>
                 )
               })
             )}
@@ -538,6 +620,15 @@ export function DataRepairModal({ onClose }: { onClose: () => void }) {
           </div>
         </div>
       </div>
+  )
+
+  if (detached) {
+    return <div className="rep-detached-root">{panelContent}</div>
+  }
+
+  return (
+    <div className="settings-mask" onClick={onClose}>
+      {panelContent}
     </div>
   )
 }

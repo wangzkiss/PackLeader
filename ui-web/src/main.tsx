@@ -1,8 +1,9 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
+import { DataRepairModal } from './components/DataRepairModal'
 import { DetachedViewerApp } from './components/DetachedViewerApp'
-import { reportUiLog } from './bridge'
+import { postDataRepairShellMsg, reportUiLog } from './bridge'
 import { initFonts } from './font'
 import { initUiTelemetry } from './telemetry'
 import { initAppearance } from './theme'
@@ -80,13 +81,19 @@ class UiErrorBoundary extends Component<{ children: ReactNode }, BoundaryState> 
   }
 }
 
-const isViewerMode = new URLSearchParams(window.location.search).get('mode') === 'viewer'
+const pageMode = new URLSearchParams(window.location.search).get('mode')
 
 initAppearance()
 initFonts()
 initUiTelemetry()
 createRoot(document.getElementById('root')!).render(
   <UiErrorBoundary>
-    {isViewerMode ? <DetachedViewerApp /> : <App />}
+    {pageMode === 'viewer' ? (
+      <DetachedViewerApp />
+    ) : pageMode === 'data-repair' ? (
+      <DataRepairModal detached onClose={() => postDataRepairShellMsg({ t: 'data-repair-close' })} />
+    ) : (
+      <App />
+    )}
   </UiErrorBoundary>,
 )

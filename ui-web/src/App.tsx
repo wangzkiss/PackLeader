@@ -10,6 +10,7 @@ import {
   notifyWebReady,
   onHostLine,
   onShellMessage,
+  openDetachedDataRepair,
   openDetachedViewer,
   openWebPlugin,
   pasteImage,
@@ -1438,7 +1439,9 @@ export default function App() {
         }
         onDataRepair={
           state.skills.some((sk) => (sk.id === 'data-repair' || sk.id === 'archery') && sk.enabled)
-            ? () => setDataRepairOpen(true)
+            ? () => {
+                if (!openDetachedDataRepair()) setDataRepairOpen(true)
+              }
             : undefined
         }
         onProxy={

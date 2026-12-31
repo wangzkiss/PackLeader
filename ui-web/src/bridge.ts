@@ -336,6 +336,27 @@ export function postViewerShellMsg(msg: Record<string, unknown>): void {
   }
 }
 
+/** 在桌面壳中打开或恢复独立可移动的「数据补数预览工作台」窗口（返回 true 表示已由原生窗口接管） */
+export function openDetachedDataRepair(): boolean {
+  if (!wv) return false
+  wv.postMessage(JSON.stringify({ t: 'data-repair-window', action: 'open' }))
+  return true
+}
+
+/** 关闭独立「数据补数预览工作台」窗口 */
+export function closeDetachedDataRepair(): void {
+  if (wv) {
+    wv.postMessage(JSON.stringify({ t: 'data-repair-window', action: 'close' }))
+  }
+}
+
+/** 独立「数据补数预览工作台」窗口向桌面壳发送控制消息 */
+export function postDataRepairShellMsg(msg: Record<string, unknown>): void {
+  if (wv) {
+    wv.postMessage(JSON.stringify(msg))
+  }
+}
+
 export interface LastPlaybackRecord {
   kind: 'book' | 'novel'
   bookId?: string

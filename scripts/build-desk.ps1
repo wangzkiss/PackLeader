@@ -51,6 +51,7 @@ $refArgs = $refs | ForEach-Object { if ($_.Contains('\')) { "/r:`"$_`"" } else {
 
 $src = Join-Path $root 'build\desk.cs'
 $viewerSrc = Join-Path $root 'build\desk-viewer.cs'
+$dataRepairSrc = Join-Path $root 'build\desk-data-repair.cs'
 $pluginSrc = Join-Path $root 'build\web-plugin.cs'
 $lyricSrc = Join-Path $root 'build\desktop-lyric.cs'
 $exe = Join-Path $out 'PackLeaderDesk.exe'
@@ -74,6 +75,7 @@ if (Test-Path $icon) { $cscArgs += "/win32icon:$icon" }
 $cscArgs += $refArgs
 $cscArgs += $src
 if (Test-Path $viewerSrc) { $cscArgs += $viewerSrc }
+if (Test-Path $dataRepairSrc) { $cscArgs += $dataRepairSrc }
 if (Test-Path $pluginSrc) { $cscArgs += $pluginSrc }
 if (Test-Path $lyricSrc) { $cscArgs += $lyricSrc }
 $cscArgs += $asmInfo

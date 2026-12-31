@@ -18,6 +18,7 @@
 -- ============================================================================
 SELECT
     x.meter_id,
+    IFNULL(m.meter_name, '') AS meter_name,
     x.point_code,
     x.segment,
     x.power_direct,
@@ -108,5 +109,11 @@ FROM (
         GROUP BY g.meter_id, g.point_code, g.segment, g.power_direct, g.g
     ) b
 ) x
+LEFT JOIN (
+    SELECT id, MAX(name) AS meter_name
+    FROM dim_eo_m_meter
+    WHERE deleted = 0
+    GROUP BY id
+) m ON x.meter_id = m.id
 WHERE x.block_rows > 0
 ORDER BY x.meter_id, x.point_code, x.segment, x.block_start;

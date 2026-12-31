@@ -156,6 +156,7 @@ namespace PackLeader
         private WebView2 _web;
         private CoreWebView2Environment _webEnv;
         private DetachedViewerForm _viewerWin;
+        private DataRepairForm _dataRepairWin;
         private string _cwd;
         private Process _host;
         private StreamWriter _hostIn;
@@ -727,6 +728,11 @@ namespace PackLeader
                     string combined = "PackLeader · " + st + " (单击恢复播放器)";
                     _tray.Text = combined.Length <= 60 ? combined : combined.Substring(0, 60);
                 }
+                else if (_dataRepairWin != null && !_dataRepairWin.IsDisposed && _dataRepairWin.IsMinimizedToTray)
+                {
+                    string combined = "PackLeader · 数据补数工作台已最小化";
+                    _tray.Text = combined.Length <= 60 ? combined : combined.Substring(0, 60);
+                }
                 else
                 {
                     _tray.Text = baseTitle;
@@ -787,12 +793,19 @@ namespace PackLeader
             ToolStripSeparator playerSep = new ToolStripSeparator();
 
             ToolStripMenuItem openItem = MakeTrayItem("打开主窗口", delegate { Restore(); });
+            ToolStripMenuItem dataRepairItem = MakeTrayItem("打开数据补数工作台", delegate { ToggleOrOpenDataRepairFromTray(); });
             ToolStripMenuItem settingsItem = MakeTrayItem("设置", delegate { OpenSettingsFromTray(); });
             ToolStripMenuItem autostartItem = MakeTrayItem("开机自动启动", null);
             autostartItem.Click += delegate
             {
                 bool next = !IsAutostartEnabled();
                 ToggleAutostart(next);
+                bool hasDataRepair = _dataRepairWin != null && !_dataRepairWin.IsDisposed;
+                dataRepairItem.Text = hasDataRepair
+                    ? ((_dataRepairWin.IsMinimizedToTray || !_dataRepairWin.Visible)
+                        ? "显示数据补数工作台（已最小化）"
+                        : "隐藏数据补数工作台到托盘")
+                    : "打开数据补数工作台";
                 autostartItem.Checked = IsAutostartEnabled();
             };
             ToolStripMenuItem logsItem = MakeTrayItem("打开日志目录", delegate { OpenLogsFolder(); });
@@ -809,6 +822,7 @@ namespace PackLeader
             menu.Items.Add(playerStopItem);
             menu.Items.Add(playerSep);
             menu.Items.Add(openItem);
+            menu.Items.Add(dataRepairItem);
             menu.Items.Add(settingsItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(autostartItem);
@@ -835,6 +849,12 @@ namespace PackLeader
                         ? "解锁独立桌面歌词（当前已穿透）"
                         : (_miniPlayer.ShowLyricEnabled ? "隐藏独立桌面歌词" : "显示独立桌面歌词");
                 }
+                bool hasDataRepair = _dataRepairWin != null && !_dataRepairWin.IsDisposed;
+                dataRepairItem.Text = hasDataRepair
+                    ? ((_dataRepairWin.IsMinimizedToTray || !_dataRepairWin.Visible)
+                        ? "显示数据补数工作台（已最小化）"
+                        : "隐藏数据补数工作台到托盘")
+                    : "打开数据补数工作台";
                 autostartItem.Checked = IsAutostartEnabled();
                 try
                 {
@@ -1264,6 +1284,7 @@ namespace PackLeader
                 if (t == "player-cmd") { HandlePlayerCmd(line); return; }
                 if (t == "player-stop") { HandlePlayerStop(); return; }
                 if (t == "detached-viewer") { HandleDetachedViewerMessage(line); return; }
+                if (t == "data-repair-window") { HandleDataRepairWindowMessage(line); return; }
                 if (t == "web-plugin") { HandleWebPluginMessage(line); return; }
                 if (t == "perf") { ReadPerf(line); return; }
                 if (t == "ui-log") { Perf.WriteUiLog(line); return; }
@@ -1399,6 +1420,11 @@ namespace PackLeader
                         || line.IndexOf("\"type\":\"file-changed\"", StringComparison.Ordinal) >= 0))
                 {
                     _viewerWin.PostJson(json);
+                }
+                if (_dataRepairWin != null && !_dataRepairWin.IsDisposed && _dataRepairWin.IsReady
+                    && line.IndexOf("\"type\":\"data-repair-", StringComparison.Ordinal) >= 0)
+                {
+                    _dataRepairWin.PostJson(json);
                 }
                 // 页面收到的第一条 host 数据：正常情况下它该早于（或紧跟）web-ready，
                 // 否则就是「窗口出来了、内容还在等后端」的空态
@@ -2425,6 +2451,71 @@ namespace PackLeader
             catch { }
         }
 
+        private void HandleDataRepairWindowMessage(string json)
+        {
+            if (_closing) return;
+            string action = JsonField(json, "action");
+            if (action == "close")
+            {
+                try
+                {
+                    if (_dataRepairWin != null && !_dataRepairWin.IsDisposed) _dataRepairWin.Close();
+                }
+                catch { }
+                return;
+            }
+            if (action == "tray")
+            {
+                if (_dataRepairWin != null && !_dataRepairWin.IsDisposed) _dataRepairWin.MinimizeToTray();
+                return;
+            }
+            OpenOrRestoreDataRepairWindow();
+        }
+
+        private void OpenOrRestoreDataRepairWindow()
+        {
+            if (_closing || _webEnv == null) return;
+            if (_dataRepairWin == null || _dataRepairWin.IsDisposed)
+            {
+                _dataRepairWin = new DataRepairForm(
+                    _webEnv,
+                    _opt.Web,
+                    Icon,
+                    delegate(string hostCmd) { WriteHostLine(hostCmd); },
+                    delegate { UpdateTrayText(); },
+                    delegate
+                    {
+                        _dataRepairWin = null;
+                        UpdateTrayText();
+                    }
+                );
+                _dataRepairWin.Show();
+                _dataRepairWin.Activate();
+            }
+            else
+            {
+                _dataRepairWin.RestoreFromTray();
+            }
+            UpdateTrayText();
+        }
+
+        private void ToggleOrOpenDataRepairFromTray()
+        {
+            if (_dataRepairWin == null || _dataRepairWin.IsDisposed)
+            {
+                OpenOrRestoreDataRepairWindow();
+                return;
+            }
+            if (_dataRepairWin.IsMinimizedToTray || !_dataRepairWin.Visible)
+            {
+                _dataRepairWin.RestoreFromTray();
+            }
+            else
+            {
+                _dataRepairWin.MinimizeToTray();
+            }
+        }
+
         private void OnClosing(object sender, FormClosingEventArgs e)
         {
             SaveWindowBounds();
@@ -2438,6 +2529,7 @@ namespace PackLeader
             try { if (_saveBoundsTimer != null) { _saveBoundsTimer.Stop(); _saveBoundsTimer.Dispose(); _saveBoundsTimer = null; } } catch { }
             try { if (_playerPollTimer != null) { _playerPollTimer.Stop(); _playerPollTimer.Dispose(); _playerPollTimer = null; } } catch { }
             try { if (_viewerWin != null && !_viewerWin.IsDisposed) _viewerWin.Close(); } catch { }
+            try { if (_dataRepairWin != null && !_dataRepairWin.IsDisposed) _dataRepairWin.Close(); } catch { }
             try { if (_miniPlayer != null && !_miniPlayer.IsDisposed) _miniPlayer.Close(); } catch { }
             try { if (_hostIn != null) _hostIn.Close(); } catch { }
             try

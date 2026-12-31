@@ -43,6 +43,13 @@ function stripSqlComments(sql: string): string {
     .trim()
 }
 
+function cleanDbName(raw: unknown, fallback: string): string {
+  const s = String(raw ?? '')
+    .replace(/^\s*[-*•]\s*/, '')
+    .trim()
+  return s || fallback
+}
+
 function sanitizeDateTime(raw: unknown, fallback: string): string {
   const s = String(raw ?? '').trim()
   if (!s) return fallback
@@ -199,7 +206,7 @@ export async function handleDataRepairCommand(
         const raw = await runArcheryCli(dataDir, getSkillState('archery'), ['dbs', instance])
         const dbs = raw
           .split(/\r?\n/)
-          .map((l) => l.trim())
+          .map((l) => l.replace(/^\s*[-*•]\s*/, '').trim())
           .filter((l) => l && !l.startsWith('共 ') && !l.startsWith('['))
         send({
           type: 'data-repair-dbs',
@@ -227,7 +234,7 @@ export async function handleDataRepairCommand(
 
     case 'data-repair-detect': {
       const instance = String(cmd.instance ?? '').trim() || defInstance
-      const db = String(cmd.db ?? '').trim() || defDb
+      const db = cleanDbName(cmd.db, defDb)
       const threshold = Number(cmd.threshold ?? defThreshold) || defThreshold
       try {
         const startTime = sanitizeDateTime(cmd.startTime, '')
@@ -278,7 +285,7 @@ export async function handleDataRepairCommand(
 
     case 'data-repair-preview': {
       const instance = String(cmd.instance ?? '').trim() || defInstance
-      const db = String(cmd.db ?? '').trim() || defDb
+      const db = cleanDbName(cmd.db, defDb)
       const threshold = Number(cmd.threshold ?? defThreshold) || defThreshold
       const ruleId = String(cmd.ruleId ?? 'R01_ZERO_DROP').trim() || 'R01_ZERO_DROP'
       try {

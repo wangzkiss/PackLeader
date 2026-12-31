@@ -2208,13 +2208,13 @@ namespace PackLeader
             catch (Exception ex) { Log("open-immersive: " + ex.Message); }
         }
 
-        private static string ProxyRuntimeDir()
+        private static string[] ProxySignalDirs()
         {
-            return Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "PackLeader",
-                "proxy"
-            );
+            return new string[]
+            {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".packleader", "proxy"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PackLeader", "proxy"),
+            };
         }
 
         private void ConsumeOpenProxySignal()
@@ -2222,10 +2222,20 @@ namespace PackLeader
             try
             {
                 if (_closing || _webEnv == null) return;
-                string sigFile = Path.Combine(ProxyRuntimeDir(), "open-proxy.sig");
-                if (!File.Exists(sigFile)) return;
-                try { File.Delete(sigFile); } catch { }
-                OpenOrRestoreProxyWindow();
+                bool triggered = false;
+                foreach (string dir in ProxySignalDirs())
+                {
+                    string sigFile = Path.Combine(dir, "open-proxy.sig");
+                    if (File.Exists(sigFile))
+                    {
+                        try { File.Delete(sigFile); } catch { }
+                        triggered = true;
+                    }
+                }
+                if (triggered)
+                {
+                    OpenOrRestoreProxyWindow();
+                }
             }
             catch (Exception ex) { Log("open-proxy: " + ex.Message); }
         }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { windowAction } from '../bridge'
 import logoUrl from '../assets/logo.png'
+import type { Toast } from '../store'
 import type { WebPluginItem } from '../webPlugins'
 
 const UpdateIcon = ({ spinning }: { spinning?: boolean }) => (
@@ -22,11 +23,94 @@ const UpdateIcon = ({ spinning }: { spinning?: boolean }) => (
   </svg>
 )
 
+const ToastIcon = ({ kind }: { kind: Toast['kind'] }) => {
+  if (kind === 'success') {
+    return (
+      <span className="tb-toast-icon" aria-hidden>
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+          <path
+            d="M3.5 8.4 6.6 11.4 12.6 4.8"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </span>
+    )
+  }
+  if (kind === 'error') {
+    return (
+      <span className="tb-toast-icon" aria-hidden>
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+          <path
+            d="M8 4.2v4.3M8 11.4v.4"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
+        </svg>
+      </span>
+    )
+  }
+  return (
+    <span className="tb-toast-icon" aria-hidden>
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+        <path
+          d="M8 7v4.5M8 4.5v.3"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
+      </svg>
+    </span>
+  )
+}
+
+function TitleBarToast({ toast, onDismiss }: { toast: Toast; onDismiss?: (id: number) => void }) {
+  const [leaving, setLeaving] = useState(false)
+  const onDismissRef = useRef(onDismiss)
+  onDismissRef.current = onDismiss
+
+  useEffect(() => {
+    setLeaving(false)
+    const stayMs = 1600
+    const fadeMs = 220
+    let removeTimer = 0
+    const fadeTimer = window.setTimeout(() => {
+      setLeaving(true)
+      removeTimer = window.setTimeout(() => {
+        onDismissRef.current?.(toast.id)
+      }, fadeMs)
+    }, stayMs)
+    return () => {
+      window.clearTimeout(fadeTimer)
+      if (removeTimer) window.clearTimeout(removeTimer)
+    }
+  }, [toast.id])
+
+  return (
+    <button
+      type="button"
+      className={`tb-toast is-${toast.kind}${leaving ? ' is-leaving' : ''}`}
+      title={toast.text}
+      onClick={() => onDismissRef.current?.(toast.id)}
+      role="status"
+      aria-live="polite"
+    >
+      <ToastIcon kind={toast.kind} />
+      <span className="tb-toast-text">{toast.text}</span>
+    </button>
+  )
+}
+
 export function TitleBar({
   title,
   version,
   nodeVersion,
   connected,
+  toast,
+  onDismissToast,
   hasUpdate,
   updateVersion,
   updateBusy,
@@ -49,6 +133,8 @@ export function TitleBar({
   version?: string
   nodeVersion?: string
   connected: boolean
+  toast?: Toast | null
+  onDismissToast?: (id: number) => void
   hasUpdate?: boolean
   updateVersion?: string
   updateBusy?: boolean
@@ -130,6 +216,11 @@ export function TitleBar({
         <span className="title-text">{title || '新对话'}</span>
       </div>
       <div className="win-actions">
+        {toast && (
+          <div className="tb-toast-slot">
+            <TitleBarToast key={toast.id} toast={toast} onDismiss={onDismissToast} />
+          </div>
+        )}
         <button className="win-btn gear-btn" title="用量记录查询看板" onClick={onUsage}>
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
             <path

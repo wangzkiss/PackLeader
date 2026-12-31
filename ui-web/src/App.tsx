@@ -70,28 +70,6 @@ const fmt = (n: number): string => {
   return String(n)
 }
 
-function ToastStack({ toasts, drop }: { toasts: { id: number; kind: 'info' | 'error'; text: string }[]; drop: (id: number) => void }) {
-  return (
-    <div className="toasts">
-      {toasts.map((t) => (
-        <ToastItem key={t.id} t={t} drop={drop} />
-      ))}
-    </div>
-  )
-}
-
-function ToastItem({ t, drop }: { t: { id: number; kind: string; text: string }; drop: (id: number) => void }) {
-  useEffect(() => {
-    const timer = window.setTimeout(() => drop(t.id), t.kind === 'error' ? 6000 : 3000)
-    return () => window.clearTimeout(timer)
-  }, [t.id, t.kind, drop])
-  return (
-    <div className={`toast ${t.kind}`} onClick={() => drop(t.id)}>
-      {t.text}
-    </div>
-  )
-}
-
 /** 底部运行状态条：把 1 秒读秒定时器隔离到叶子组件，避免每秒触发整个 App 根组件与所有卡片重渲染 */
 const ThinkStrip = memo(function ThinkStripView({
   verb,
@@ -1407,6 +1385,8 @@ export default function App() {
         version={state.version}
         nodeVersion={state.nodeVersion}
         connected={state.connected}
+        toast={state.toasts[state.toasts.length - 1] ?? null}
+        onDismissToast={(id) => dispatch({ type: 'drop-toast', id })}
         hasUpdate={state.update.status === 'available' || state.update.status === 'ready'}
         updateVersion={state.update.latest?.version}
         updateBusy={
@@ -2078,8 +2058,6 @@ export default function App() {
           <img src={fileUrls[preview]} alt={preview} onClick={(e) => e.stopPropagation()} />
         </div>
       )}
-
-      <ToastStack toasts={state.toasts} drop={(id) => dispatch({ type: 'drop-toast', id })} />
     </div>
   )
 }

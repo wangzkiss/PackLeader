@@ -36,7 +36,7 @@ export interface SettingsForm {
 
 export interface Toast {
   id: number
-  kind: 'info' | 'error'
+  kind: 'success' | 'info' | 'error'
   text: string
 }
 
@@ -301,7 +301,7 @@ export type Action =
 let toastId = 0
 const toast = (s: State, kind: Toast['kind'], text: string): State => ({
   ...s,
-  toasts: [...s.toasts.slice(-4), { id: ++toastId, kind, text }],
+  toasts: [{ id: ++toastId, kind, text }],
 })
 
 const toolOf = (s: LiveTurn | null): ToolRow[] => s?.tools ?? []
@@ -961,7 +961,7 @@ const applyEvent = (s: State, e: HostEvent): State => {
         configSavedNonce: s.configSavedNonce + 1,
         lastConfigRequestId: typeof e.requestId === 'number' ? e.requestId : s.lastConfigRequestId,
       }
-      return e.silent === true ? updated : toast(updated, 'info', e.saved ? '设置已保存' : '设置已生效')
+      return e.silent === true ? updated : toast(updated, 'success', e.saved ? '设置已保存' : '设置已生效')
     }
     case 'codex-status': {
       const installing = e.installing === undefined ? s.codexStatus.installing : Boolean(e.installing)
@@ -986,19 +986,19 @@ const applyEvent = (s: State, e: HostEvent): State => {
         },
       }
       if (e.justInstalled === true) {
-        return toast(updated, 'info', `Codex CLI 安装完成（${version || '已就绪'}）`)
+        return toast(updated, 'success', `Codex CLI 安装完成（${version || '已就绪'}）`)
       }
       return updated
     }
     case 'skills': {
       const skills = (Array.isArray(e.skills) ? e.skills : s.skills) as SkillItem[]
-      return e.saved ? toast({ ...next, skills }, 'info', '技能配置已保存') : { ...next, skills }
+      return e.saved ? toast({ ...next, skills }, 'success', '技能配置已保存') : { ...next, skills }
     }
     case 'mcp': {
       const mcpServers = (Array.isArray(e.servers) ? e.servers : s.mcpServers) as McpServerStatus[]
       const mcpConfigJson = typeof e.configJson === 'string' ? e.configJson : s.mcpConfigJson
       const updated = { ...next, mcpServers, mcpConfigJson }
-      return e.saved ? toast(updated, 'info', 'MCP 配置已保存并重新连接') : updated
+      return e.saved ? toast(updated, 'success', 'MCP 配置已保存并重新连接') : updated
     }
     case 'jobs': {
       const jobs = (Array.isArray(e.jobs) ? e.jobs : s.jobs) as JobItem[]
@@ -1034,7 +1034,10 @@ const applyEvent = (s: State, e: HostEvent): State => {
         const live = next.live
         withLive = { ...next, live: { ...live, notices: [...(live.notices ?? []), { text, at: Date.now() }] } }
       }
-      return toast(withLive, 'info', text)
+      const noticeKind: Toast['kind'] = /已保存|已生效|已添加|已完成|已复制|已开启|已关闭|已重置|已删除|已清空|成功/.test(text)
+        ? 'success'
+        : 'info'
+      return toast(withLive, noticeKind, text)
     }
     case 'error': {
       const prefix =

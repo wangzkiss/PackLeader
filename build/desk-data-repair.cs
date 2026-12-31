@@ -8,11 +8,15 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace PackLeader
 {
-    /** 独立「数据补数预览工作台」窗口：原生 WinForms 顶级窗口，可与主窗口并存、自由移动、置顶；最小化与关闭均隐藏到系统托盘，再次呼出秒开并保留现场 */
+    /** 独立「数据补数预览工作台」窗口：无边框原生 WinForms 顶级窗口，合并单行标题栏、支持拖拽与 8 方向缩放、置顶，最小化与关闭均隐藏到系统托盘 */
     internal sealed class DataRepairForm : Form
     {
         private const int WM_SYSCOMMAND = 0x0112;
         private const int SC_MINIMIZE = 0xF020;
+        private const int WM_NCLBUTTONDOWN = 0x00A1;
+        private const int HTCAPTION = 2;
+        private const int HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13,
+            HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
         private const int SW_RESTORE = 9;
         private const int SW_SHOW = 5;
 
@@ -45,18 +49,21 @@ namespace PackLeader
             _onClosed = onClosed;
 
             Text = "数据补数预览工作台 - PackLeader";
-            Width = 1160;
+            FormBorderStyle = FormBorderStyle.None;
+            Width = 1180;
             Height = 760;
-            MinimumSize = new Size(760, 520);
+            MinimumSize = new Size(820, 540);
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(0x10, 0x12, 0x19);
+            BackColor = Color.FromArgb(0x0D, 0x11, 0x17);
             ForeColor = Color.FromArgb(0xE8, 0xEA, 0xEE);
             AutoScaleMode = AutoScaleMode.Dpi;
+            DoubleBuffered = true;
+            Padding = new Padding(0);
             if (icon != null) Icon = icon;
 
             _web = new WebView2();
             _web.Dock = DockStyle.Fill;
-            _web.DefaultBackgroundColor = Color.FromArgb(0x10, 0x12, 0x19);
+            _web.DefaultBackgroundColor = Color.FromArgb(0x0D, 0x11, 0x17);
             Controls.Add(_web);
 
             FormClosing += delegate(object s, FormClosingEventArgs e)
@@ -83,6 +90,8 @@ namespace PackLeader
             {
                 int dark = 1;
                 DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
+                int round = 2; // DWMWCP_ROUND
+                DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));
             }
             catch { }
             InitWeb();
@@ -90,7 +99,6 @@ namespace PackLeader
 
         protected override void WndProc(ref Message m)
         {
-            // 在进入 Win32 最小化状态前直接拦截，避免窗体被移到 (-32000,-32000) 或残留任务栏缩略图
             if (m.Msg == WM_SYSCOMMAND && (((int)m.WParam) & 0xFFF0) == SC_MINIMIZE)
             {
                 MinimizeToTray();
@@ -119,14 +127,12 @@ namespace PackLeader
             {
                 try { ShowWindow(Handle, SW_SHOW); } catch { }
             }
-            // 防御：若因外部原因坐标落到屏幕外（例如 -32000），自动拉回主屏居中
             if (Left < -10000 || Top < -10000)
             {
                 Rectangle wa = Screen.PrimaryScreen.WorkingArea;
                 Left = wa.Left + Math.Max(0, (wa.Width - Width) / 2);
                 Top = wa.Top + Math.Max(0, (wa.Height - Height) / 2);
             }
-            // 短暂置顶再还原，确保能穿透其它前台窗口拉到最前
             if (!_pinned)
             {
                 TopMost = true;
@@ -234,9 +240,59 @@ namespace PackLeader
                     TopMost = _pinned;
                     return;
                 }
+                if (t == "data-repair-drag")
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        try
+                        {
+                            ReleaseCapture();
+                            SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
+                        }
+                        catch { }
+                    });
+                    return;
+                }
+                if (t == "data-repair-maximize")
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        WindowState = WindowState == FormWindowState.Maximized
+                            ? FormWindowState.Normal
+                            : FormWindowState.Maximized;
+                        PostJson("{\"t\":\"data-repair-maximized\",\"maximized\":" + (WindowState == FormWindowState.Maximized ? "true" : "false") + "}");
+                    });
+                    return;
+                }
+                if (t == "data-repair-resize")
+                {
+                    string edge = ExtractField(line, "edge");
+                    BeginInvoke((Action)delegate
+                    {
+                        if (WindowState == FormWindowState.Maximized) return;
+                        int ht = 0;
+                        if (edge == "left") ht = HTLEFT;
+                        else if (edge == "right") ht = HTRIGHT;
+                        else if (edge == "top") ht = HTTOP;
+                        else if (edge == "bottom") ht = HTBOTTOM;
+                        else if (edge == "topleft") ht = HTTOPLEFT;
+                        else if (edge == "topright") ht = HTTOPRIGHT;
+                        else if (edge == "bottomleft") ht = HTBOTTOMLEFT;
+                        else if (edge == "bottomright") ht = HTBOTTOMRIGHT;
+                        if (ht != 0)
+                        {
+                            try
+                            {
+                                ReleaseCapture();
+                                SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)ht, IntPtr.Zero);
+                            }
+                            catch { }
+                        }
+                    });
+                    return;
+                }
                 if (t == "data-repair-tray" || t == "data-repair-close")
                 {
-                    // 异步切出 WebView2 COM 回调再隐藏窗口，避免回调重入导致渲染表面异常
                     BeginInvoke((Action)delegate { MinimizeToTray(); });
                     return;
                 }
@@ -296,5 +352,11 @@ namespace PackLeader
 
         [DllImport("user32.dll")]
         private static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ReleaseCapture();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
     }
 }

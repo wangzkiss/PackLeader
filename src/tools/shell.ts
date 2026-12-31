@@ -140,7 +140,9 @@ function specFor(file: string): ShellSpec {
       label: 'PowerShell 7',
       legacy: false,
       prefix: PS_UTF8,
-      args: (c) => ['-NoProfile', '-NonInteractive', '-Command', PS_UTF8 + c],
+      // -ExecutionPolicy Bypass 只对本次子进程生效：否则默认 Restricted 下 npm test 会因为
+      // 找到 npm.ps1 而被「禁止运行脚本」拦掉（Windows 上 npm / pnpm 等都有 .ps1 shim）
+      args: (c) => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PS_UTF8 + c],
     }
   }
   return {
@@ -148,7 +150,7 @@ function specFor(file: string): ShellSpec {
     label: inferLegacy(file) ? 'Windows PowerShell 5.1' : basename(file),
     legacy: inferLegacy(file),
     prefix: PS51_UTF8,
-    args: (c) => ['-NoProfile', '-NonInteractive', '-Command', PS51_UTF8 + c],
+    args: (c) => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PS51_UTF8 + c],
   }
 }
 

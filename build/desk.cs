@@ -591,7 +591,6 @@ namespace PackLeader
         }
 
         private NotifyIcon _tray;
-        private System.Windows.Forms.Timer _trayClickTimer;
         private bool _pendingOpenSettings;
         private bool _wasMaximizedBeforeHide;
         private MiniPlayerForm _miniPlayer;
@@ -755,42 +754,56 @@ namespace PackLeader
             catch { }
         }
 
+        /** 主程序托盘左键单击：优先恢复最小化到托盘的迷你播放器 / 数据补数工作台；
+         *  独立播放器正在朗读时直接进入沉浸式阅读界面，否则恢复主窗口。 */
+        private void OnTrayLeftClick()
+        {
+            try
+            {
+                if (_miniPlayer != null && !_miniPlayer.IsDisposed &&
+                    _miniPlayer.IsSessionActive && _miniPlayer.IsMinimizedToTray)
+                {
+                    _miniPlayer.RestoreFromTray();
+                    return;
+                }
+                if (_dataRepairWin != null && !_dataRepairWin.IsDisposed && _dataRepairWin.IsMinimizedToTray)
+                {
+                    _dataRepairWin.RestoreFromTray();
+                    return;
+                }
+                if (TryOpenImmersiveReaderFromTray()) return;
+                Restore();
+            }
+            catch (Exception ex) { Log("tray-click: " + ex.Message); }
+        }
+
+        /** 独立朗读播放器在跑时，写 open-immersive.sig 并恢复主窗口，由轮询消费后进入沉浸式阅读界面 */
+        private bool TryOpenImmersiveReaderFromTray()
+        {
+            try
+            {
+                if (Process.GetProcessesByName("PackLeaderPlayer").Length == 0) return false;
+                string sigPath = Path.Combine(PlayerRuntimeDir(), "open-immersive.sig");
+                Directory.CreateDirectory(PlayerRuntimeDir());
+                File.WriteAllText(sigPath, DateTime.UtcNow.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture), Encoding.UTF8);
+                Restore();
+                return true;
+            }
+            catch { return false; }
+        }
+
         private void CreateTray()
         {
             _tray = new NotifyIcon();
             _tray.Icon = Icon ?? SystemIcons.Application;
             _tray.Text = TrayTitle();
             _tray.Visible = true;
-            _trayClickTimer = new System.Windows.Forms.Timer();
-            _trayClickTimer.Interval = Math.Max(180, Math.Min(280, SystemInformation.DoubleClickTime));
-            _trayClickTimer.Tick += delegate
-            {
-                _trayClickTimer.Stop();
-                if (_miniPlayer != null && !_miniPlayer.IsDisposed &&
-                    _miniPlayer.IsSessionActive && _miniPlayer.IsMinimizedToTray)
-                {
-                    _miniPlayer.RestoreFromTray();
-                }
-                else if (_dataRepairWin != null && !_dataRepairWin.IsDisposed && _dataRepairWin.IsMinimizedToTray)
-                {
-                    _dataRepairWin.RestoreFromTray();
-                }
-                else
-                {
-                    Restore();
-                }
-            };
-
+            // 托盘单击立即响应（不再等双击超时）；双击行为已取消：事件里的 Clicks==2 直接忽略，
+            // 避免一次双击触发两次单击动作。
             _tray.MouseClick += delegate(object s, MouseEventArgs e)
             {
                 if (e.Button != MouseButtons.Left || e.Clicks != 1) return;
-                _trayClickTimer.Stop();
-                _trayClickTimer.Start();
-            };
-            _tray.DoubleClick += delegate
-            {
-                if (_trayClickTimer != null) _trayClickTimer.Stop();
-                Restore();
+                OnTrayLeftClick();
             };
 
             ContextMenuStrip menu = new ContextMenuStrip();
@@ -2678,7 +2691,7 @@ namespace PackLeader
                 return;
             }
             _closing = true;
-            try { if (_trayClickTimer != null) { _trayClickTimer.Stop(); _trayClickTimer.Dispose(); _trayClickTimer = null; } } catch { }
+
             try { if (_saveBoundsTimer != null) { _saveBoundsTimer.Stop(); _saveBoundsTimer.Dispose(); _saveBoundsTimer = null; } } catch { }
             try { if (_playerPollTimer != null) { _playerPollTimer.Stop(); _playerPollTimer.Dispose(); _playerPollTimer = null; } } catch { }
             try { if (_viewerWin != null && !_viewerWin.IsDisposed) _viewerWin.Close(); } catch { }

@@ -67,7 +67,6 @@ namespace PackLeaderProxyTray
         private ContextMenuStrip _menu;
         private Font _menuFont;
         private System.Windows.Forms.Timer _pollTimer;
-        private System.Windows.Forms.Timer _trayClickTimer;
 
         private ToolStripMenuItem _hdrItem;
         private ToolStripMenuItem _ruleItem;
@@ -195,27 +194,14 @@ namespace PackLeaderProxyTray
                 catch { }
             };
 
-            _trayClickTimer = new System.Windows.Forms.Timer();
-            _trayClickTimer.Interval = Math.Max(180, Math.Min(280, SystemInformation.DoubleClickTime));
-            _trayClickTimer.Tick += delegate
-            {
-                _trayClickTimer.Stop();
-                OpenProxyWindow();
-            };
-
+            // 单击立即打开网络代理界面；双击行为已取消（Clicks==2 忽略，避免一次双击触发两次）
             _tray = new NotifyIcon();
             _tray.Icon = _tunMode ? _iconTun : _iconNormal;
             _tray.ContextMenuStrip = _menu;
             _tray.MouseClick += delegate(object s, MouseEventArgs ev)
             {
                 if (ev.Button != MouseButtons.Left || ev.Clicks != 1) return;
-                _trayClickTimer.Stop();
-                _trayClickTimer.Start();
-            };
-            _tray.DoubleClick += delegate
-            {
-                if (_trayClickTimer != null) _trayClickTimer.Stop();
-                LaunchOrActivateMainApp(false);
+                OpenProxyWindow();
             };
             _tray.Visible = true;
         }
@@ -561,7 +547,6 @@ namespace PackLeaderProxyTray
         private void ExitCleanly()
         {
             try { if (_pollTimer != null) _pollTimer.Stop(); } catch { }
-            try { if (_trayClickTimer != null) { _trayClickTimer.Stop(); _trayClickTimer.Dispose(); _trayClickTimer = null; } } catch { }
             try { if (_tray != null) _tray.Visible = false; } catch { }
             ExitThread();
         }

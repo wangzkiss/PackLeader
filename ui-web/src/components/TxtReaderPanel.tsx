@@ -514,10 +514,11 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
           const merged = listReaderVoices(st.sapiVoices)
           setVoices(merged)
           if (!voiceId || !merged.some((v) => v.id === voiceId)) {
-            const first = merged[0]
-            if (first) {
-              setVoiceId(first.id)
-              pickedVoice = first
+            // 默认音色优先级：本机自然语音 → 系统离线语音 → 在线语音（不能用 merged[0]，listReaderVoices 把在线语音排在前面）
+            const picked = pickDefaultVoice(merged)
+            if (picked) {
+              setVoiceId(picked.id)
+              pickedVoice = picked
             }
           }
           setTtsNotice('')
@@ -530,10 +531,10 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
             setSapiVoices(ins.sapiVoices)
             const merged = listReaderVoices(ins.sapiVoices)
             setVoices(merged)
-            const first = merged[0]
-            if (first) {
-              setVoiceId(first.id)
-              pickedVoice = first
+            const picked = pickDefaultVoice(merged)
+            if (picked) {
+              setVoiceId(picked.id)
+              pickedVoice = picked
             }
             setTtsNotice('已启用 Win11 离线自然语音')
           } else {

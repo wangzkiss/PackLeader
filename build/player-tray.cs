@@ -103,8 +103,8 @@ namespace PackLeader
         public int ParaIdx = 0;
         public int TotalParas = 0;
         public double Rate = 1.0;
-        public string VoiceId = "zh-CN-YunxiNeural";
-        public string VoiceEngine = "edge";
+        public string VoiceId = "";
+        public string VoiceEngine = "";
         public string DataDir = "";
         public string AppExe = "";
         public bool StartInTray = true;
@@ -135,7 +135,7 @@ namespace PackLeader
         private Icon _iconPlay;
         private Icon[] _iconPlayFrames;
         private Icon _iconPause;
-        private int _trayAnimTick = 0;
+        private int _trayAnimBaseTick = 0;
         private int _trayAnimFrame = 0;
 
         private ToolStripMenuItem _hdrItem;
@@ -145,7 +145,6 @@ namespace PackLeader
 
         private System.Windows.Forms.Timer _uiTimer;
         private System.Windows.Forms.Timer _sigTimer;
-        private System.Windows.Forms.Timer _trayClickTimer;
 
         // 播放状态
         private int _runId = 0;
@@ -236,6 +235,7 @@ namespace PackLeader
             _paraIdx = Math.Max(0, Math.Min(_session.ParaIdx, _session.Paragraphs.Count - 1));
             _showLyric = _session.ShowLyric;
             _inTray = _session.StartInTray;
+            EnsureDefaultVoice();
 
             _iconPlayFrames = new Icon[8];
             for (int f = 0; f < _iconPlayFrames.Length; f++)
@@ -519,17 +519,18 @@ namespace PackLeader
                 Icon want;
                 if (_playing && !_paused && _iconPlayFrames != null && _iconPlayFrames.Length > 0)
                 {
-                    _trayAnimTick++;
-                    if (_trayAnimTick >= 3)
-                    {
-                        _trayAnimTick = 0;
-                        _trayAnimFrame = (_trayAnimFrame + 1) % _iconPlayFrames.Length;
-                    }
+                    // 与迷你播放控件声波动画同节奏（_animTimer 110ms 一帧）：按真实时间推进托盘图标帧
+                    int nowTick = Environment.TickCount;
+                    if (_trayAnimBaseTick == 0) _trayAnimBaseTick = nowTick;
+                    int elapsed = unchecked(nowTick - _trayAnimBaseTick) & 0x7FFFFFFF;
+                    int frame = (elapsed / 110) % _iconPlayFrames.Length;
+                    _trayAnimFrame = frame;
                     want = _iconPlayFrames[_trayAnimFrame];
                 }
                 else
                 {
-                    _trayAnimTick = 0;
+                    _trayAnimBaseTick = 0;
+                    _trayAnimFrame = 0;
                     want = _iconPause;
                 }
                 if (_tray.Icon != want) _tray.Icon = want;
@@ -1727,6 +1728,44 @@ namespace PackLeader
             catch { }
         }
 
+        /** 首次朗读/会话未指定音色时，默认音色按 本机自然语音 → 系统离线语音 → 在线语音 的顺序挑选 */
+        private void EnsureDefaultVoice()
+        {
+            if (_session == null) return;
+            string vid = (_session.VoiceId ?? "").Trim();
+            if (vid.Length > 0)
+            {
+                if (string.IsNullOrWhiteSpace(_session.VoiceEngine))
+                {
+                    _session.VoiceEngine = vid.StartsWith("cloud:", StringComparison.OrdinalIgnoreCase)
+                        ? "cloud"
+                        : (vid.StartsWith("edge:", StringComparison.OrdinalIgnoreCase) ? "edge" : "sapi");
+                }
+                return;
+            }
+            List<VoiceOptionItem> opts = ResolveVoiceOptions(_session);
+            VoiceOptionItem pick = null;
+            for (int i = 0; i < opts.Count && pick == null; i++)
+            {
+                if (string.Equals(opts[i].Group, "neural", StringComparison.OrdinalIgnoreCase)) pick = opts[i];
+            }
+            for (int i = 0; i < opts.Count && pick == null; i++)
+            {
+                if (string.Equals(opts[i].Group, "offline", StringComparison.OrdinalIgnoreCase)) pick = opts[i];
+            }
+            for (int i = 0; i < opts.Count && pick == null; i++)
+            {
+                if (string.Equals(opts[i].Group, "cloud", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(opts[i].Group, "online", StringComparison.OrdinalIgnoreCase)) pick = opts[i];
+            }
+            if (pick == null && opts.Count > 0) pick = opts[0];
+            if (pick != null)
+            {
+                _session.VoiceId = pick.Id;
+                _session.VoiceEngine = string.Equals(pick.Group, "cloud", StringComparison.OrdinalIgnoreCase) ? "cloud" : "sapi";
+            }
+        }
+
         private List<VoiceOptionItem> ResolveVoiceOptions(PlayerSession sess)
         {
             List<VoiceOptionItem> list = new List<VoiceOptionItem>();
@@ -2047,33 +2086,21 @@ namespace PackLeader
                 catch { }
             };
 
-            _trayClickTimer = new System.Windows.Forms.Timer();
-            _trayClickTimer.Interval = Math.Max(180, Math.Min(280, SystemInformation.DoubleClickTime));
-            _trayClickTimer.Tick += delegate
-            {
-                _trayClickTimer.Stop();
-                if (_miniForm != null && !_miniForm.IsDisposed)
-                {
-                    if (_miniForm.Visible) { _inTray = true; _miniForm.Hide(); }
-                    else { _inTray = false; _miniForm.ShowInactive(); }
-                }
-            };
-
             _tray = new NotifyIcon();
             _tray.Icon = _iconPlay;
             _tray.Text = "PackLeader 独立朗读播放器";
             _tray.ContextMenuStrip = _menu;
             _tray.Visible = true;
+            // 单击立即显示迷你播放控件（双击行为已取消：Clicks==2 直接忽略，避免一次双击触发两次）
             _tray.MouseClick += delegate(object s, MouseEventArgs ev)
             {
                 if (ev.Button != MouseButtons.Left || ev.Clicks != 1) return;
-                _trayClickTimer.Stop();
-                _trayClickTimer.Start();
-            };
-            _tray.DoubleClick += delegate
-            {
-                if (_trayClickTimer != null) _trayClickTimer.Stop();
-                OpenImmersiveReader();
+                if (_miniForm != null && !_miniForm.IsDisposed)
+                {
+                    _inTray = false;
+                    _miniForm.ShowInactive();
+                    try { _miniForm.BringToFront(); } catch { }
+                }
             };
         }
 
@@ -2107,7 +2134,7 @@ namespace PackLeader
             StopAudioOnly();
             try { if (_uiTimer != null) { _uiTimer.Stop(); _uiTimer.Dispose(); _uiTimer = null; } } catch { }
             try { if (_sigTimer != null) { _sigTimer.Stop(); _sigTimer.Dispose(); _sigTimer = null; } } catch { }
-            try { if (_trayClickTimer != null) { _trayClickTimer.Stop(); _trayClickTimer.Dispose(); _trayClickTimer = null; } } catch { }
+
             try { if (_lyricForm != null && !_lyricForm.IsDisposed) { _lyricForm.Close(); _lyricForm.Dispose(); } } catch { }
             try { if (_miniForm != null && !_miniForm.IsDisposed) { _miniForm.Close(); _miniForm.Dispose(); } } catch { }
             _sapiStopping = true;
@@ -2285,8 +2312,8 @@ namespace PackLeader
                 s.ParaIdx = Math.Max(0, ReadJsonInt(raw, "paraIdx", 0));
                 s.TotalParas = Math.Max(0, ReadJsonInt(raw, "totalParas", 0));
                 s.Rate = Math.Max(0.5, Math.Min(3.0, ReadJsonDouble(raw, "rate", 1.0)));
-                s.VoiceId = ReadJsonStr(raw, "voiceId", "zh-CN-YunxiNeural");
-                s.VoiceEngine = ReadJsonStr(raw, "voiceEngine", "edge");
+                s.VoiceId = ReadJsonStr(raw, "voiceId", "");
+                s.VoiceEngine = ReadJsonStr(raw, "voiceEngine", "");
                 s.DataDir = ReadJsonStr(raw, "dataDir", "");
                 s.AppExe = ReadJsonStr(raw, "appExe", "");
                 s.StartInTray = ReadJsonBool(raw, "startInTray", true);

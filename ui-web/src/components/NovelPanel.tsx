@@ -3704,6 +3704,48 @@ export function NovelPanel({
                             </button>
                             {ttsMenu === 'voice' && (
                               <div className="novel-tts-popover voice-pop">
+                                {neuralVoices.length > 0 && (
+                                  <div className="novel-tts-group">
+                                    <div className="novel-tts-group-head">
+                                      <span>本机自然语音（离线）</span>
+                                    </div>
+                                    {neuralVoices.map((v) => {
+                                      const on = activeVoice?.id === v.id
+                                      return (
+                                        <button
+                                          key={v.id}
+                                          type="button"
+                                          className={`novel-tts-opt${on ? ' active' : ''}`}
+                                          onClick={() => handleVoiceChange(v.id)}
+                                        >
+                                          <span className="novel-tts-opt-text">{v.label}</span>
+                                          {on && <span className="novel-tts-check">✓</span>}
+                                        </button>
+                                      )
+                                    })}
+                                  </div>
+                                )}
+                                {offlineVoices.length > 0 && (
+                                  <div className="novel-tts-group">
+                                    <div className="novel-tts-group-head">
+                                      <span>系统离线语音（断网可用）</span>
+                                    </div>
+                                    {offlineVoices.map((v) => {
+                                      const on = activeVoice?.id === v.id
+                                      return (
+                                        <button
+                                          key={v.id}
+                                          type="button"
+                                          className={`novel-tts-opt${on ? ' active' : ''}`}
+                                          onClick={() => handleVoiceChange(v.id)}
+                                        >
+                                          <span className="novel-tts-opt-text">{v.label}</span>
+                                          {on && <span className="novel-tts-check">✓</span>}
+                                        </button>
+                                      )
+                                    })}
+                                  </div>
+                                )}
                                 {cloudVoicesList.length > 0 && (() => {
                                   const activeProv = cloudTtsConfig.providers?.find(
                                     (p) => p.id === cloudTtsConfig.activeProvider,
@@ -3756,48 +3798,6 @@ export function NovelPanel({
                                     </div>
                                   )
                                 })()}
-                                {neuralVoices.length > 0 && (
-                                  <div className="novel-tts-group">
-                                    <div className="novel-tts-group-head">
-                                      <span>本机自然语音（离线）</span>
-                                    </div>
-                                    {neuralVoices.map((v) => {
-                                      const on = activeVoice?.id === v.id
-                                      return (
-                                        <button
-                                          key={v.id}
-                                          type="button"
-                                          className={`novel-tts-opt${on ? ' active' : ''}`}
-                                          onClick={() => handleVoiceChange(v.id)}
-                                        >
-                                          <span className="novel-tts-opt-text">{v.label}</span>
-                                          {on && <span className="novel-tts-check">✓</span>}
-                                        </button>
-                                      )
-                                    })}
-                                  </div>
-                                )}
-                                {offlineVoices.length > 0 && (
-                                  <div className="novel-tts-group">
-                                    <div className="novel-tts-group-head">
-                                      <span>系统离线语音（断网可用）</span>
-                                    </div>
-                                    {offlineVoices.map((v) => {
-                                      const on = activeVoice?.id === v.id
-                                      return (
-                                        <button
-                                          key={v.id}
-                                          type="button"
-                                          className={`novel-tts-opt${on ? ' active' : ''}`}
-                                          onClick={() => handleVoiceChange(v.id)}
-                                        >
-                                          <span className="novel-tts-opt-text">{v.label}</span>
-                                          {on && <span className="novel-tts-check">✓</span>}
-                                        </button>
-                                      )
-                                    })}
-                                  </div>
-                                )}
                                 {otherVoices.length > 0 && (
                                   <div className="novel-tts-group">
                                     <div className="novel-tts-group-head">

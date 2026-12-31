@@ -1149,6 +1149,7 @@ namespace PackLeader
                 if (!IsMarkdownFile(opened))
                 {
                     Restore();
+                    ConsumeOpenImmersiveSignal();
                 }
             }
             if (m.Msg == WM_NCHITTEST && m.Result == (IntPtr)HTCLIENT)
@@ -1241,6 +1242,8 @@ namespace PackLeader
                     }
                     ConsumePendingOpenFile();
                     FlushPendingOpenFile();
+                    EnsurePlayerPollTimer();
+                    ConsumeOpenImmersiveSignal();
                     return;
                 }
                 if (t == "register-file-assoc") { HandleRegisterFileAssoc(); return; }
@@ -2130,17 +2133,44 @@ namespace PackLeader
             catch (Exception ex) { Log("player-stop: " + ex.Message); }
         }
 
+        private readonly object _playerCmdLock = new object();
+
         private void HandlePlayerCmd(string json)
         {
             try
             {
                 string cmd = JsonField(json, "cmd");
                 if (string.IsNullOrEmpty(cmd)) return;
+                // 清洗换行符，防止单条指令被拆成多行
+                string line = cmd.Replace("\r", " ").Replace("\n", " ").Trim();
+                if (string.IsNullOrEmpty(line)) return;
                 string dir = PlayerRuntimeDir();
                 Directory.CreateDirectory(dir);
-                File.WriteAllText(Path.Combine(dir, "cmd.sig"), cmd, Encoding.UTF8);
+                // 追加写入队列文件（每行一条指令），避免 120ms 轮询窗口内快速连点互相覆盖丢指令
+                lock (_playerCmdLock)
+                {
+                    File.AppendAllText(Path.Combine(dir, "cmd.queue"), line + "\n", Encoding.UTF8);
+                }
             }
             catch (Exception ex) { Log("player-cmd: " + ex.Message); }
+        }
+
+        private void ConsumeOpenImmersiveSignal()
+        {
+            try
+            {
+                if (!_webReady || _web == null || _web.CoreWebView2 == null) return;
+                string dir = PlayerRuntimeDir();
+                string sigFile = Path.Combine(dir, "open-immersive.sig");
+                if (!File.Exists(sigFile)) return;
+                try { File.Delete(sigFile); } catch { }
+                Restore();
+                string progFile = Path.Combine(dir, "last-playback.json");
+                string raw = File.Exists(progFile) ? File.ReadAllText(progFile, Encoding.UTF8).Trim() : "";
+                string recJson = raw.StartsWith("{") ? raw : "null";
+                _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"player-open-immersive\",\"record\":" + recJson + "}");
+            }
+            catch (Exception ex) { Log("open-immersive: " + ex.Message); }
         }
 
         private void EnsurePlayerPollTimer()
@@ -2153,6 +2183,7 @@ namespace PackLeader
                 if (_closing || _web == null || _web.CoreWebView2 == null) return;
                 try
                 {
+                    ConsumeOpenImmersiveSignal();
                     bool running = Process.GetProcessesByName("PackLeaderPlayer").Length > 0;
                     string file = Path.Combine(PlayerRuntimeDir(), "last-playback.json");
                     long ticks = File.Exists(file) ? File.GetLastWriteTimeUtc(file).Ticks : 0;

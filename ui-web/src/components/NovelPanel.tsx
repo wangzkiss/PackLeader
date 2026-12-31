@@ -103,6 +103,7 @@ interface Props {
   actionFeedback?: { kind: 'ok' | 'warn' | 'err'; text: string } | null
   actionBusy?: boolean
   minimized?: boolean
+  immersiveLaunch?: { record: LastPlaybackRecord | null; seq: number } | null
   onMinimize?: () => void
   onRestore?: () => void
   onRefresh: () => void
@@ -274,6 +275,7 @@ export function NovelPanel({
   actionFeedback,
   actionBusy,
   minimized = false,
+  immersiveLaunch = null,
   onMinimize,
   onRestore,
   onRefresh,
@@ -331,6 +333,19 @@ export function NovelPanel({
   const pendingResumeRef = useRef<{
     bookId: string | null
     novelDir?: string
+    chapterNum: number
+    paraIdx: number
+  } | null>(null)
+  const pendingImmersiveSeqRef = useRef<number>(0)
+  const pendingImmersiveViewRef = useRef<{
+    kind: 'book' | 'novel'
+    bookId: string | null
+    novelDir?: string
+    chapterNum: number
+    paraIdx: number
+  } | null>(null)
+  const pendingImmersiveScrollRef = useRef<{
+    bookId: string | null
     chapterNum: number
     paraIdx: number
   } | null>(null)
@@ -507,6 +522,10 @@ export function NovelPanel({
   const [sleepLeftSec, setSleepLeftSec] = useState<number>(0)
   const sleepModeRef = useRef<SleepMode>('off')
   sleepModeRef.current = sleepMode
+  const sleepEndAtRef = useRef<number | null>(null)
+  sleepEndAtRef.current = sleepEndAt
+  const pausedVoiceChangedRef = useRef(false)
+  const pausedDuringLoadingRef = useRef(false)
 
   // ---------- S3 / MinIO 云同步状态 ----------
   const [syncConfig, setSyncConfig] = useState<CloudSyncConfigView>(DEFAULT_SYNC_CONFIG)
@@ -1045,14 +1064,19 @@ export function NovelPanel({
 
   const changeSleepMode = useCallback((mode: SleepMode) => {
     setSleepMode(mode)
+    let nextEnd = 0
     if (mode === 'off' || mode === 'chapter') {
       setSleepEndAt(null)
       setSleepLeftSec(0)
     } else {
       const mins = Number(mode)
       const end = Date.now() + mins * 60_000
+      nextEnd = end
       setSleepEndAt(end)
       setSleepLeftSec(mins * 60)
+    }
+    if (hasWebView()) {
+      sendStandalonePlayerCmd(`sleep:${mode}:${nextEnd}`)
     }
   }, [])
 
@@ -1149,15 +1173,17 @@ export function NovelPanel({
   // 卸载/关窗时务必停止朗读
   useEffect(() => stopTts, [stopTts])
 
-  // 定时停止倒计时
+  // 定时停止倒计时（桌面端由独立进程 PackLeaderPlayer.exe 负责真实到点停止，此处仅同步 UI 倒计时显示）
   useEffect(() => {
     if (!sleepEndAt || ttsState === 'idle') return
     const timer = window.setInterval(() => {
       const left = Math.max(0, Math.ceil((sleepEndAt - Date.now()) / 1000))
       setSleepLeftSec(left)
       if (left <= 0) {
-        stopStandalonePlayer()
-        stopTts()
+        if (!hasWebView()) {
+          stopStandalonePlayer()
+          stopTts()
+        }
         setSleepMode('off')
         setSleepEndAt(null)
         setTtsNotice('定时停止已到，已自动停止朗读')
@@ -1538,10 +1564,17 @@ export function NovelPanel({
         }
         saveLastPlaybackShell(rec)
         lastHandoffAtRef.current = Date.now()
+        const voiceOptions = voices
+          .filter((v) => v.group !== 'cloud' || cloudTtsConfig.configured)
+          .map((v) => `${v.id}\t${v.group === 'cloud' ? 'cloud' : 'sapi'}\t${v.label}\t${v.group}`)
         handoffStandalonePlayer({
           ...rec,
           voiceEngine: engine,
           paragraphs: targetSource.paragraphs.map((p) => (p.kind === 'hr' ? '' : sanitizeTtsText(p.text))),
+          voiceOptions,
+          autoNext: ttsAutoNext,
+          sleepMode: sleepModeRef.current,
+          sleepEndAt: sleepEndAtRef.current ?? 0,
           startInTray: false,
           showLyric: miniShowLyric,
         })
@@ -1550,6 +1583,8 @@ export function NovelPanel({
 
       stopStandalonePlayer()
       stopTts()
+      pausedVoiceChangedRef.current = false
+      pausedDuringLoadingRef.current = false
       ttsSourceRef.current = targetSource
       setTtsSource(targetSource)
       const targetKey = `${targetSource.bookId ?? '__project__'}::${targetSource.chapterNum}`
@@ -1572,13 +1607,17 @@ export function NovelPanel({
             if (cand.kind === 'hr' || !isSpeakable(cand.text)) continue
             queued++
             if (prefetchMap.has(j)) continue
-            const p = requestBackendTts(sanitizeTtsText(cand.text), voiceName, ttsRateRef.current).then(({ dataUrl }) => {
+            const reqRate = ttsRateRef.current
+            const p = requestBackendTts(sanitizeTtsText(cand.text), voiceName, reqRate).then(({ dataUrl }) => {
               const audio = new Audio(dataUrl)
               audio.preload = 'auto'
-              // DeepSeek / 豆包等接口返回标准语速音频，通过 playbackRate 精确实时控制播放语速
+              // DeepSeek / 豆包等接口返回标准语速音频，通过 playbackRate 精确实时控制播放语速；其他引擎记录合成基准语速，调速时按相对倍率原地无缝变速
               if (voiceName.startsWith('cloud:') && (cloudTtsConfig.protocol === 'deepseek' || cloudTtsConfig.protocol === 'doubao')) {
                 audio.dataset.plRateMode = 'client'
+                audio.dataset.plBaseRate = '1'
                 audio.playbackRate = ttsRateRef.current
+              } else {
+                audio.dataset.plBaseRate = String(reqRate)
               }
               try {
                 audio.load()
@@ -1763,10 +1802,40 @@ export function NovelPanel({
         }
         lastHandoffAtRef.current = 0
         if (rec && typeof rec.paraIdx === 'number' && rec.bookTitle) {
-          const nextState = rec.paused ? 'paused' : rec.playing === false ? 'idle' : 'playing'
-          setTtsState(nextState)
+          if (typeof rec.paused === 'boolean' || typeof rec.playing === 'boolean' || typeof rec.loading === 'boolean') {
+            const nextState = rec.paused ? 'paused' : rec.loading ? 'loading' : rec.playing === false ? 'idle' : 'playing'
+            setTtsState(nextState)
+            if (nextState !== 'idle') setTtsOpen(true)
+          }
           setTtsParaIdx(rec.paraIdx)
-          if (nextState !== 'idle') setTtsOpen(true)
+          if (typeof rec.voiceId === 'string' && rec.voiceId.trim()) {
+            const vid = rec.voiceId.trim()
+            setVoiceId((prev) => {
+              if (prev === vid) return prev
+              try {
+                localStorage.setItem('pl.novel.ttsVoice', vid)
+              } catch {
+                /* ignore */
+              }
+              return vid
+            })
+          }
+          if (typeof rec.autoNext === 'boolean') {
+            setTtsAutoNext(rec.autoNext)
+          }
+          if (typeof rec.sleepMode === 'string') {
+            const sm = rec.sleepMode as SleepMode
+            if (sm === 'off' || sm === 'chapter' || sm === '15' || sm === '30' || sm === '60') {
+              setSleepMode(sm)
+              if (sm === 'off' || sm === 'chapter') {
+                setSleepEndAt(null)
+                setSleepLeftSec(0)
+              } else if (typeof rec.sleepEndAt === 'number' && rec.sleepEndAt > Date.now()) {
+                setSleepEndAt(rec.sleepEndAt)
+                setSleepLeftSec(Math.max(0, Math.ceil((rec.sleepEndAt - Date.now()) / 1000)))
+              }
+            }
+          }
           setLastPlayback(rec)
           try {
             localStorage.setItem('pl.novel.lastPlayback', JSON.stringify(rec))
@@ -1776,14 +1845,18 @@ export function NovelPanel({
           if (rec.kind === 'book' && rec.bookId && rec.chapterNum > 0) {
             saveBookProgress(rec.bookId, { lastChapter: rec.chapterNum, lastPara: rec.paraIdx })
           }
-          if (!ttsSourceRef.current || ttsSourceRef.current.chapterNum !== rec.chapterNum || ttsSourceRef.current.bookTitle !== rec.bookTitle) {
+          const sameTarget =
+            ttsSourceRef.current &&
+            ttsSourceRef.current.chapterNum === rec.chapterNum &&
+            ttsSourceRef.current.bookTitle === rec.bookTitle
+          if (!sameTarget) {
             const synthSrc = {
               bookId: rec.kind === 'book' ? (rec.bookId ?? null) : null,
               novelDir: rec.novelDir,
               bookTitle: rec.bookTitle,
               chapterNum: rec.chapterNum,
               chapterTitle: rec.chapterTitle || `第 ${rec.chapterNum} 章`,
-              paragraphs: ttsSourceRef.current?.paragraphs ?? [],
+              paragraphs: [],
             }
             ttsSourceRef.current = synthSrc
             setTtsSource(synthSrc)
@@ -1793,7 +1866,24 @@ export function NovelPanel({
     })
   }, [saveBookProgress])
 
-  // 朗读段落推进时节流保存正在朗读书籍/工程的段落进度（支持跨端云同步与下次恢复上次播放位置）
+  // 当阅读区正文加载就绪且与独立播放器当前章一致时，自动补全 ttsSource.paragraphs（修复重开面板或跨章连播后段落总数与歌词丢失）
+  useEffect(() => {
+    if (!parsed?.paragraphs?.length || !selectedChapter) return
+    const cur = ttsSourceRef.current
+    if (!cur) return
+    const sameBook = cur.bookId ? cur.bookId === activeBookId : !activeBookId
+    if (!sameBook || cur.chapterNum !== selectedChapter.num) return
+    if (cur.paragraphs.length === parsed.paragraphs.length) return
+    const hydrated = {
+      ...cur,
+      chapterTitle: selectedChapter.title || parsed.title || cur.chapterTitle,
+      paragraphs: parsed.paragraphs,
+    }
+    ttsSourceRef.current = hydrated
+    setTtsSource(hydrated)
+  }, [parsed, selectedChapter, activeBookId, ttsSource])
+
+  // 朗读段落推进时节流保存正在朗读书籍/工程的段落进度（桌面端由独立进程维护 last-playback.json，避免前端覆写冲掉 paused/playing 状态）
   useEffect(() => {
     if (!ttsSource || ttsParaIdx < 0 || !ttsSource.chapterNum) return
     const bid = ttsSource.bookId
@@ -1812,8 +1902,13 @@ export function NovelPanel({
       updatedAt: Date.now(),
     }
     const timer = window.setTimeout(() => {
-      persistLastPlayback(rec)
-      if (bid) saveBookProgress(bid, { lastChapter: chNum, lastPara: ttsParaIdx })
+      if (hasWebView()) {
+        // 桌面端仅同步书架云进度，不覆写独立播放器维护的 last-playback.json
+        if (bid) saveBookProgress(bid, { lastChapter: chNum, lastPara: ttsParaIdx })
+      } else {
+        persistLastPlayback(rec)
+        if (bid) saveBookProgress(bid, { lastChapter: chNum, lastPara: ttsParaIdx })
+      }
     }, 1200)
     return () => window.clearTimeout(timer)
   }, [ttsSource, ttsParaIdx, ttsRate, activeVoice?.id, voiceId, persistLastPlayback, saveBookProgress])
@@ -1860,6 +1955,84 @@ export function NovelPanel({
     autoStartNextRef.current = false
     startTtsFrom(0)
   }, [effectivePreview?.loading, effectivePreview?.chapter, parsed, selectedChapter, startTtsFrom])
+
+  // 独立播放器点击「⤢」进入沉浸式阅读界面：记录目标书/章/段（不打断正在播放的音频）
+  useEffect(() => {
+    if (!immersiveLaunch || immersiveLaunch.seq <= pendingImmersiveSeqRef.current) return
+    pendingImmersiveSeqRef.current = immersiveLaunch.seq
+    setShelfViewOpen(false)
+    setTab('chapters')
+    setShowRaw(false)
+    setImmersive(true)
+    setTtsOpen(true)
+    const rec = immersiveLaunch.record ?? lastPlayback
+    if (!rec || !rec.chapterNum) return
+    pendingImmersiveViewRef.current = {
+      kind: rec.kind === 'book' ? 'book' : 'novel',
+      bookId: rec.kind === 'book' ? (rec.bookId ?? null) : null,
+      novelDir: rec.novelDir,
+      chapterNum: rec.chapterNum,
+      paraIdx: Math.max(0, rec.paraIdx ?? 0),
+    }
+  }, [immersiveLaunch, lastPlayback])
+
+  // 当书架或工程元数据加载就绪后，切换到独立播放器正在朗读的书与章节
+  useEffect(() => {
+    const req = pendingImmersiveViewRef.current
+    if (!req) return
+    if (req.kind === 'book' && req.bookId) {
+      const book = books.find((b) => b.id === req.bookId)
+      if (!book) return
+      pendingImmersiveViewRef.current = null
+      setShelfViewOpen(false)
+      setTab('chapters')
+      setShowRaw(false)
+      setImmersive(true)
+      setActiveBookId(req.bookId)
+      const ch = book.chapters.find((c) => c.num === req.chapterNum) ?? book.chapters[0]
+      if (ch) {
+        setSelectedChapter({ num: ch.num, id: ch.id, title: ch.title, volume: 'txt', storyTime: '', status: 'committed', words: ch.chars, relPath: '' })
+        loadBookChapter(req.bookId, ch.num)
+        pendingImmersiveScrollRef.current = { bookId: req.bookId, chapterNum: ch.num, paraIdx: req.paraIdx }
+      }
+      return
+    }
+    if (req.kind === 'novel') {
+      if (req.novelDir && report?.novelDir && report.novelDir.toLowerCase() !== req.novelDir.toLowerCase()) {
+        onSelectProject?.(req.novelDir)
+        return
+      }
+      if (!report?.chapters?.length) return
+      pendingImmersiveViewRef.current = null
+      setShelfViewOpen(false)
+      setTab('chapters')
+      setShowRaw(false)
+      setImmersive(true)
+      setActiveBookId(null)
+      const ch = report.chapters.find((c) => c.num === req.chapterNum) ?? report.chapters[0]
+      if (ch) {
+        setSelectedChapter(ch)
+        onReadChapter(ch.num)
+        pendingImmersiveScrollRef.current = { bookId: null, chapterNum: ch.num, paraIdx: req.paraIdx }
+      }
+    }
+  }, [books, report?.novelDir, report?.chapters, loadBookChapter, onSelectProject, onReadChapter, immersiveLaunch])
+
+  // 沉浸式阅读目标章节正文加载完毕后，平滑滚动定位到当前正在朗读的段落
+  useEffect(() => {
+    const req = pendingImmersiveScrollRef.current
+    if (!req) return
+    if (req.bookId !== (activeBookId ?? null)) return
+    if (effectivePreview?.loading || !parsed || !selectedChapter) return
+    if (effectivePreview?.chapter !== req.chapterNum || selectedChapter.num !== req.chapterNum) return
+    pendingImmersiveScrollRef.current = null
+    const safeIdx = Math.max(0, Math.min(req.paraIdx, Math.max(0, parsed.paragraphs.length - 1)))
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        paraRefs.current.get(safeIdx)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      })
+    })
+  }, [activeBookId, effectivePreview?.loading, effectivePreview?.chapter, parsed, selectedChapter])
 
   // 一键恢复上次播放位置：目标书籍/章节加载完毕后自动定位段落并开始朗读
   useEffect(() => {
@@ -1937,8 +2110,15 @@ export function NovelPanel({
       return
     }
     if (hasWebView()) {
+      // 不做乐观翻转，等待独立播放器写回 player-state 后同步真实状态，避免进程已退出/启动中导致界面脱节
       sendStandalonePlayerCmd('toggle')
-      setTtsState((prev) => (prev === 'playing' ? 'paused' : 'playing'))
+      return
+    }
+    if (ttsState === 'loading') {
+      // 网页端缓冲中点击暂停：中止本次等待并进入 paused，点继续时从当前段恢复
+      ttsRunIdRef.current += 1
+      pausedDuringLoadingRef.current = true
+      setTtsState('paused')
       return
     }
     if (ttsState === 'playing') {
@@ -1968,6 +2148,12 @@ export function NovelPanel({
       return
     }
     if (ttsState === 'paused') {
+      if (pausedVoiceChangedRef.current || pausedDuringLoadingRef.current) {
+        pausedVoiceChangedRef.current = false
+        pausedDuringLoadingRef.current = false
+        startTtsFrom(Math.max(0, ttsParaIdx), { keepSource: true })
+        return
+      }
       if (ttsAudioRef.current) {
         void ttsAudioRef.current.play()
       } else {
@@ -1986,6 +2172,23 @@ export function NovelPanel({
       /* ignore */
     }
     if (ttsState === 'playing' || ttsState === 'paused' || ttsState === 'loading') {
+      const chosen = pickDefaultVoice(voices, nextId, { cloudConfigured: cloudTtsConfig.configured })
+      if (chosen?.group === 'cloud' && !cloudTtsConfig.configured) {
+        setTtsOpen(true)
+        setTtsNotice('尚未配置在线语音 API Key，请先填写服务商地址与 Key')
+        setTtsConfigModalOpen(true)
+        return
+      }
+      // 桌面壳模式下直接发 voice: 指令给独立播放器（重开面板/跨章后也生效，且天然保留 paused 状态不自动恢复）
+      if (hasWebView()) {
+        sendStandalonePlayerCmd(`voice:${nextId}`)
+        return
+      }
+      // 网页端暂停时切换音色：仅记住新音色，保持暂停不自动恢复，待点继续时生效
+      if (ttsState === 'paused') {
+        pausedVoiceChangedRef.current = true
+        return
+      }
       const idx = Math.max(0, ttsParaIdx)
       startTtsFrom(idx, { voiceId: nextId, keepSource: true })
     }
@@ -2001,16 +2204,18 @@ export function NovelPanel({
       /* ignore */
     }
     if (ttsState === 'playing' || ttsState === 'paused' || ttsState === 'loading') {
-      // 桌面壳模式下统一由独立进程 PackLeaderPlayer.exe 播放，实时同步语速
+      // 桌面壳模式下统一由独立进程 PackLeaderPlayer.exe 播放，实时原地变速
       if (hasWebView()) {
         sendStandalonePlayerCmd(`rate:${nextRate}`)
         return
       }
-      // DeepSeek 等前端控速音频：直接实时修改 playbackRate，0 延迟立刻生效且不断句
-      if (ttsAudioRef.current && ttsAudioRef.current.dataset.plRateMode === 'client') {
-        ttsAudioRef.current.playbackRate = nextRate
+      // 网页端后端音频（Cloud/SAPI/Edge）统一按基准语速实时计算 playbackRate，0 延迟原地无缝变速不断句
+      if (ttsAudioRef.current) {
+        const baseRate = Number(ttsAudioRef.current.dataset.plBaseRate || '1') || 1
+        ttsAudioRef.current.playbackRate = Math.max(0.5, Math.min(3.0, nextRate / baseRate))
         return
       }
+      if (ttsState === 'paused') return
       const idx = Math.max(0, ttsParaIdx)
       startTtsFrom(idx, { rate: nextRate, keepSource: true })
     }
@@ -2285,6 +2490,9 @@ export function NovelPanel({
       } catch {
         /* ignore */
       }
+      if (hasWebView()) {
+        sendStandalonePlayerCmd(`autonext:${next ? '1' : '0'}`)
+      }
       return next
     })
   }
@@ -2294,7 +2502,7 @@ export function NovelPanel({
   const offlineVoices = useMemo(() => voices.filter((v) => v.group === 'offline'), [voices])
   const otherVoices = useMemo(() => voices.filter((v) => v.group === 'other'), [voices])
 
-  const activeTtsParagraphs = ttsSource?.paragraphs ?? parsed?.paragraphs ?? []
+  const activeTtsParagraphs = (ttsSource?.paragraphs?.length ? ttsSource.paragraphs : null) ?? parsed?.paragraphs ?? []
   const totalParas = activeTtsParagraphs.length
   const ttsProgressPct =
     totalParas > 0 && ttsParaIdx >= 0 ? Math.min(100, Math.round(((ttsParaIdx + 1) / totalParas) * 100)) : 0
@@ -2424,6 +2632,9 @@ export function NovelPanel({
         ...rec,
         voiceEngine: engine,
         paragraphs: src.paragraphs.map((p) => (p.kind === 'hr' ? '' : sanitizeTtsText(p.text))),
+        autoNext: ttsAutoNext,
+        sleepMode: sleepModeRef.current,
+        sleepEndAt: sleepEndAtRef.current ?? 0,
         startInTray,
         showLyric: miniShowLyric,
       })
@@ -3796,7 +4007,18 @@ export function NovelPanel({
                                     · · ·
                                   </div>
                                 ) : item.kind === 'h' ? (
-                                  <h2 key={idx} className="novel-book-h2">
+                                  <h2
+                                    key={idx}
+                                    ref={(el) => {
+                                      if (el) paraRefs.current.set(idx, el)
+                                      else paraRefs.current.delete(idx)
+                                    }}
+                                    className={`novel-book-h2${isViewingTtsTarget && ttsParaIdx === idx ? ' speaking' : ''}${ttsOpen ? ' clickable' : ''}`}
+                                    title={ttsOpen ? '点击从本段开始朗读' : undefined}
+                                    onClick={() => {
+                                      if (ttsOpen) startTtsFrom(idx)
+                                    }}
+                                  >
                                     {item.text}
                                   </h2>
                                 ) : (

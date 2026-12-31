@@ -347,12 +347,22 @@ export interface LastPlaybackRecord {
   totalParas: number
   rate?: number
   voiceId?: string
+  playing?: boolean
+  paused?: boolean
+  loading?: boolean
+  autoNext?: boolean
+  sleepMode?: 'off' | 'chapter' | '15' | '30' | '60'
+  sleepEndAt?: number
   updatedAt: number
 }
 
 export interface StandalonePlayerHandoff extends LastPlaybackRecord {
   voiceEngine: 'cloud' | 'edge' | 'sapi'
   paragraphs: string[]
+  voiceOptions?: string[]
+  autoNext?: boolean
+  sleepMode?: 'off' | 'chapter' | '15' | '30' | '60'
+  sleepEndAt?: number
   startInTray?: boolean
   showLyric?: boolean
 }

@@ -18,6 +18,8 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, createHmac } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { basename, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
@@ -74,49 +76,142 @@ function loadConfig(flags: Record<string, string | boolean>): PublishConfig {
 const hmac = (key: Buffer | string, data: string): Buffer => createHmac('sha256', key).update(data).digest()
 const sha256Hex = (data: Buffer | string): string => createHash('sha256').update(data).digest('hex')
 
+const RETRYABLE_HTTP_STATUS = new Set([408, 429, 500, 502, 503, 504])
+
+function sendRawHttp(
+  url: URL,
+  method: 'GET' | 'HEAD' | 'PUT',
+  headers: Record<string, string>,
+  body: Buffer,
+  onProgress?: (sent: number, total: number) => void,
+): Promise<{ status: number; text: string }> {
+  return new Promise((resolveReq, rejectReq) => {
+    const isHttps = url.protocol === 'https:'
+    const reqFn = isHttps ? httpsRequest : httpRequest
+    const hasBody = method !== 'GET' && method !== 'HEAD'
+    const finalHeaders: Record<string, string> = {
+      ...headers,
+      connection: 'close',
+      ...(hasBody ? { 'content-length': String(body.length) } : {}),
+    }
+
+    const req = reqFn(
+      {
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port || (isHttps ? 443 : 80),
+        path: `${url.pathname}${url.search}`,
+        method,
+        headers: finalHeaders,
+        timeout: 120_000,
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (c: Buffer) => chunks.push(c))
+        res.on('end', () => {
+          resolveReq({
+            status: res.statusCode ?? 0,
+            text: Buffer.concat(chunks).toString('utf8'),
+          })
+        })
+        res.on('error', rejectReq)
+      },
+    )
+
+    req.on('timeout', () => {
+      req.destroy(new Error(`连接或传输超时（${url.host}${url.pathname}）`))
+    })
+    req.on('error', rejectReq)
+
+    if (!hasBody || body.length === 0) {
+      req.end()
+      return
+    }
+
+    // 64KB 分块写入，避免单次大 Buffer 阻塞写缓冲导致公网连接被对端重置，并实时回报进度
+    const CHUNK_SIZE = 64 * 1024
+    let offset = 0
+    const pump = () => {
+      while (offset < body.length) {
+        const end = Math.min(body.length, offset + CHUNK_SIZE)
+        const slice = body.subarray(offset, end)
+        offset = end
+        const ok = req.write(slice)
+        onProgress?.(offset, body.length)
+        if (!ok) {
+          req.once('drain', pump)
+          return
+        }
+      }
+      req.end()
+    }
+    pump()
+  })
+}
+
 async function s3Request(
   cfg: PublishConfig,
   method: 'GET' | 'HEAD' | 'PUT',
   objectPath: string,
   body: Buffer = Buffer.alloc(0),
   extraHeaders: Record<string, string> = {},
+  onProgress?: (sent: number, total: number) => void,
 ): Promise<{ status: number; text: string }> {
   const url = new URL(objectPath.startsWith('/') ? objectPath : `/${objectPath}`, cfg.endpoint)
-  const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '')
-  const dateStamp = amzDate.slice(0, 8)
   const payloadHash = sha256Hex(body)
-  const headers: Record<string, string> = {
-    host: url.host,
-    'x-amz-content-sha256': payloadHash,
-    'x-amz-date': amzDate,
-    ...extraHeaders,
-  }
-  const lowerMap = new Map<string, string>()
-  for (const [k, v] of Object.entries(headers)) lowerMap.set(k.toLowerCase(), v.trim())
-  const signedKeys = [...lowerMap.keys()].sort()
-  const canonicalHeaders = signedKeys.map((k) => `${k}:${lowerMap.get(k)}\n`).join('')
-  const signedHeaders = signedKeys.join(';')
-  // 规范化查询参数（按键排序）
   const qs = [...url.searchParams.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
     .join('&')
-  const canonicalReq = [method, url.pathname, qs, canonicalHeaders, signedHeaders, payloadHash].join('\n')
-  const scope = `${dateStamp}/${cfg.region}/s3/aws4_request`
-  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalReq)].join('\n')
-  const kDate = hmac(`AWS4${cfg.secretKey}`, dateStamp)
-  const kRegion = hmac(kDate, cfg.region)
-  const kService = hmac(kRegion, 's3')
-  const kSigning = hmac(kService, 'aws4_request')
-  const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex')
-  const auth = `AWS4-HMAC-SHA256 Credential=${cfg.accessKey}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
 
-  const res = await fetch(url, {
-    method,
-    headers: { ...headers, Authorization: auth },
-    body: method === 'GET' || method === 'HEAD' ? undefined : new Uint8Array(body),
-  })
-  return { status: res.status, text: await res.text() }
+  const maxAttempts = 6
+  let lastErr: unknown = null
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '')
+    const dateStamp = amzDate.slice(0, 8)
+    const headers: Record<string, string> = {
+      host: url.host,
+      'x-amz-content-sha256': payloadHash,
+      'x-amz-date': amzDate,
+      ...extraHeaders,
+    }
+    const lowerMap = new Map<string, string>()
+    for (const [k, v] of Object.entries(headers)) lowerMap.set(k.toLowerCase(), v.trim())
+    const signedKeys = [...lowerMap.keys()].sort()
+    const canonicalHeaders = signedKeys.map((k) => `${k}:${lowerMap.get(k)}\n`).join('')
+    const signedHeaders = signedKeys.join(';')
+    const canonicalReq = [method, url.pathname, qs, canonicalHeaders, signedHeaders, payloadHash].join('\n')
+    const scope = `${dateStamp}/${cfg.region}/s3/aws4_request`
+    const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalReq)].join('\n')
+    const kDate = hmac(`AWS4${cfg.secretKey}`, dateStamp)
+    const kRegion = hmac(kDate, cfg.region)
+    const kService = hmac(kRegion, 's3')
+    const kSigning = hmac(kService, 'aws4_request')
+    const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex')
+    const auth = `AWS4-HMAC-SHA256 Credential=${cfg.accessKey}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
+
+    try {
+      const res = await sendRawHttp(url, method, { ...headers, Authorization: auth }, body, onProgress)
+      if (RETRYABLE_HTTP_STATUS.has(res.status) && attempt < maxAttempts) {
+        console.warn(`  [重试 ${attempt}/${maxAttempts - 1}] ${method} ${url.pathname} 返回 HTTP ${res.status}，稍后重试...`)
+        await new Promise((r) => setTimeout(r, 1000 * attempt))
+        continue
+      }
+      return res
+    } catch (e) {
+      lastErr = e
+      const errObj = e as NodeJS.ErrnoException & { cause?: NodeJS.ErrnoException }
+      const detail = errObj?.code || errObj?.cause?.code || errObj?.cause?.message || errObj?.message || String(e)
+      if (attempt < maxAttempts) {
+        console.warn(`  [重试 ${attempt}/${maxAttempts - 1}] ${method} ${url.pathname} 传输异常（${detail}），${attempt}s 后重试...`)
+        await new Promise((r) => setTimeout(r, 1000 * attempt))
+        continue
+      }
+      throw new Error(`${method} ${url.href} 失败（${detail}）`)
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || 'S3 请求失败'))
 }
 
 async function ensurePublicBucket(cfg: PublishConfig): Promise<void> {
@@ -150,9 +245,24 @@ async function ensurePublicBucket(cfg: PublishConfig): Promise<void> {
 async function uploadFile(cfg: PublishConfig, key: string, filePath: string, contentType: string): Promise<{ size: number; sha256: string; url: string }> {
   const buf = readFileSync(filePath)
   const sha256 = sha256Hex(buf)
-  const res = await s3Request(cfg, 'PUT', `/${cfg.bucket}/${key}`, buf, {
-    'content-type': contentType,
-  })
+  let lastBucket = -1
+  const res = await s3Request(
+    cfg,
+    'PUT',
+    `/${cfg.bucket}/${key}`,
+    buf,
+    { 'content-type': contentType },
+    buf.length >= 1024 * 1024
+      ? (sent, total) => {
+          const pct = Math.floor((sent / total) * 100)
+          const bucket = Math.floor(pct / 25)
+          if (bucket > lastBucket && bucket > 0) {
+            lastBucket = bucket
+            console.log(`    已发送 ${pct}% (${(sent / 1024 / 1024).toFixed(2)} / ${(total / 1024 / 1024).toFixed(2)} MB)`)
+          }
+        }
+      : undefined,
+  )
   if (res.status >= 300) {
     throw new Error(`上传 ${key} 失败（HTTP ${res.status}）：${res.text}`)
   }
@@ -223,32 +333,45 @@ async function publishDeltaArtifacts(
   let uploadedBytes = 0
 
   if (!dryRun) {
-    const entries = [...uniqueBlobs.entries()]
-    let idx = 0
-    const concurrency = 4
-    await Promise.all(
-      Array.from({ length: Math.min(concurrency, entries.length) }, async () => {
-        while (idx < entries.length) {
-          const cur = entries[idx++]!
-          const [blobName, info] = cur
-          const key = `blobs/${blobName}`
-          const head = await s3Request(cfg, 'HEAD', `/${cfg.bucket}/${key}`)
-          if (head.status >= 200 && head.status < 300) {
-            reusedBlobs++
-            continue
-          }
-          const put = await s3Request(cfg, 'PUT', `/${cfg.bucket}/${key}`, info.buf, {
-            'content-type': info.gz ? 'application/gzip' : 'application/octet-stream',
-            'cache-control': 'public, max-age=31536000, immutable',
-          })
-          if (put.status >= 300) {
-            throw new Error(`上传增量对象 ${key} 失败（HTTP ${put.status}）：${put.text}`)
-          }
-          uploadedBlobs++
-          uploadedBytes += info.buf.length
+    // 优先用 1 次 GET 拉取远端已有 files-manifest.json，已记录的 blob 直接视为存在，省去上百次 HEAD 避免公网连接限流 ECONNRESET
+    const knownRemoteBlobs = new Set<string>()
+    try {
+      const prevDelta = await s3Request(cfg, 'GET', `/${cfg.bucket}/releases/${version}/files-manifest.json`)
+      if (prevDelta.status >= 200 && prevDelta.status < 300) {
+        const parsed = JSON.parse(prevDelta.text) as { files?: Record<string, { sha256?: string; gz?: boolean }> }
+        for (const f of Object.values(parsed.files ?? {})) {
+          if (f?.sha256) knownRemoteBlobs.add(f.gz ? `${f.sha256}.gz` : f.sha256)
         }
-      }),
-    )
+      }
+    } catch {
+      /* ignore */
+    }
+
+    // 刚传完安装包后稍作缓冲，再单并发串行上传新增增量对象，避免公网明文 HTTP 并发短连接触发对端/NAT 重置（ECONNRESET）
+    await new Promise((r) => setTimeout(r, 300))
+    const entries = [...uniqueBlobs.entries()]
+    for (const [blobName, info] of entries) {
+      if (knownRemoteBlobs.has(blobName)) {
+        reusedBlobs++
+        continue
+      }
+      const key = `blobs/${blobName}`
+      const head = await s3Request(cfg, 'HEAD', `/${cfg.bucket}/${key}`)
+      if (head.status >= 200 && head.status < 300) {
+        reusedBlobs++
+        continue
+      }
+      const put = await s3Request(cfg, 'PUT', `/${cfg.bucket}/${key}`, info.buf, {
+        'content-type': info.gz ? 'application/gzip' : 'application/octet-stream',
+        'cache-control': 'public, max-age=31536000, immutable',
+      })
+      if (put.status >= 300) {
+        throw new Error(`上传增量对象 ${key} 失败（HTTP ${put.status}）：${put.text}`)
+      }
+      uploadedBlobs++
+      uploadedBytes += info.buf.length
+      await new Promise((r) => setTimeout(r, 150))
+    }
   }
 
   const deltaManifest = {

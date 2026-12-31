@@ -76,7 +76,7 @@ export async function handleBookTtsCommand(
           patchTts.providers = cmd.providers
             .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
             .map((p) => {
-              const proto =
+              const proto: 'deepseek' | 'doubao' | 'openai' | undefined =
                 p.protocol === 'deepseek' || p.protocol === 'doubao' || p.protocol === 'openai'
                   ? p.protocol
                   : undefined

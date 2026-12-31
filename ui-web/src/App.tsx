@@ -13,6 +13,7 @@ import {
   openDetachedViewer,
   openWebPlugin,
   pasteImage,
+  type LastPlaybackRecord,
   pickFiles,
   pickKnowledge,
   queryWebPluginState,
@@ -124,6 +125,7 @@ export default function App() {
   const [usageOpen, setUsageOpen] = useState(false)
   const [novelOpen, setNovelOpen] = useState(false)
   const [novelMinimized, setNovelMinimized] = useState(false)
+  const [immersiveLaunch, setImmersiveLaunch] = useState<{ record: LastPlaybackRecord | null; seq: number } | null>(null)
   const [memoryOpen, setMemoryOpen] = useState(false)
   const [novelEnabled, setNovelEnabled] = useState(false)
   const [novelReport, setNovelReport] = useState<NovelStatusReport | null>(null)
@@ -443,6 +445,17 @@ export default function App() {
         openViewerFile(m.path.trim())
       } else if (m.t === 'detached-viewer-state') {
         setDetachedViewerOpen(Boolean(m.open))
+      } else if (m.t === 'player-open-immersive') {
+        const rec = (m.record as LastPlaybackRecord | null) ?? null
+        setNovelMinimized(false)
+        setNovelOpen(true)
+        setNovelLoading(true)
+        void sendCmd({
+          cmd: 'novel-status',
+          ...(rec?.kind === 'novel' && rec.novelDir ? { novelDir: rec.novelDir } : {}),
+          requestId: ++reqRef.current,
+        })
+        setImmersiveLaunch((prev) => ({ record: rec, seq: (prev?.seq ?? 0) + 1 }))
       } else if (m.t === 'detached-viewer-dock') {
         setDetachedViewerOpen(false)
         const dockPath = typeof m.path === 'string' ? m.path.trim() : ''
@@ -1998,6 +2011,7 @@ export default function App() {
             void sendCmd({ cmd: 'novel-export', format, requestId: ++reqRef.current })
           }}
           minimized={novelMinimized}
+          immersiveLaunch={immersiveLaunch}
           onMinimize={() => setNovelMinimized(true)}
           onRestore={() => setNovelMinimized(false)}
           onOpenSkills={() => setSkillsOpen(true)}

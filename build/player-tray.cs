@@ -66,6 +66,14 @@ namespace PackLeader
         }
     }
 
+    internal sealed class VoiceOptionItem
+    {
+        public string Id = "";
+        public string Engine = "sapi";
+        public string Label = "";
+        public string Group = "";
+    }
+
     internal sealed class PlayerSession
     {
         public string Kind = "book";
@@ -83,7 +91,11 @@ namespace PackLeader
         public string AppExe = "";
         public bool StartInTray = true;
         public bool ShowLyric = false;
+        public bool AutoNext = true;
+        public string SleepMode = "off";
+        public long SleepEndAtMs = 0;
         public List<string> Paragraphs = new List<string>();
+        public List<VoiceOptionItem> VoiceOptions = new List<VoiceOptionItem>();
     }
 
     internal sealed class StandalonePlayerContext : ApplicationContext
@@ -94,6 +106,7 @@ namespace PackLeader
         private readonly string _reloadSig;
         private readonly string _stopSig;
         private readonly string _cmdSig;
+        private readonly string _cmdQueue;
 
         private PlayerSession _session;
         private StandaloneMiniForm _miniForm;
@@ -118,6 +131,7 @@ namespace PackLeader
         private bool _playing = false;
         private bool _paused = false;
         private bool _loading = false;
+        private bool _chapterEnded = false;
         private bool _showLyric = false;
         private bool _inTray = true;
         private System.Windows.Media.MediaPlayer _mediaPlayer;
@@ -125,13 +139,32 @@ namespace PackLeader
         private bool _mediaActive = false;
         private bool _currentIsPaddedWav = false;
         private bool _currentClientRateMode = false;
+        private double _currentAudioBaseRate = 1.0;
+        private string _pausedReadyAudioPath = null;
+        private bool _pausedReadyClientRate = false;
+        private double _pausedReadyBaseRate = 1.0;
         private double _mediaLengthMs = 0;
         private string _currentParaText = "";
         private double _paraProgress = 0.0;
 
-        private SpeechSynthesizer _sapi;
-        private string _appliedSapiVoice = "";
-        private readonly object _sapiSynthLock = new object();
+        private sealed class SapiWorkItem
+        {
+            public string Text;
+            public string VoiceId;
+            public int SapiRate;
+            public string OutFile;
+            public readonly ManualResetEventSlim Done = new ManualResetEventSlim(false);
+            public string Result;
+        }
+
+        private readonly object _sapiQueueLock = new object();
+        private readonly LinkedList<SapiWorkItem> _sapiQueue = new LinkedList<SapiWorkItem>();
+        private readonly AutoResetEvent _sapiWake = new AutoResetEvent(false);
+        private Thread _sapiThread;
+        private volatile bool _sapiStopping = false;
+        private readonly object _inflightLock = new object();
+        private readonly HashSet<string> _inflightCacheFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private int _prefetchSeq = 0;
         private readonly object _sync = new object();
 
         [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
@@ -161,10 +194,12 @@ namespace PackLeader
             _reloadSig = Path.Combine(_playerDir, "reload.sig");
             _stopSig = Path.Combine(_playerDir, "stop.sig");
             _cmdSig = Path.Combine(_playerDir, "cmd.sig");
+            _cmdQueue = Path.Combine(_playerDir, "cmd.queue");
 
             try { if (File.Exists(_stopSig)) File.Delete(_stopSig); } catch { }
             try { if (File.Exists(_reloadSig)) File.Delete(_reloadSig); } catch { }
             try { if (File.Exists(_cmdSig)) File.Delete(_cmdSig); } catch { }
+            try { if (File.Exists(_cmdQueue)) File.Delete(_cmdQueue); } catch { }
 
             _session = LoadSession(_sessionFile);
             if (_session == null || _session.Paragraphs.Count == 0)
@@ -190,7 +225,7 @@ namespace PackLeader
                     if (_lyricForm != null && !_lyricForm.IsDisposed) _lyricForm.Hide();
                 }
             );
-            _miniForm = new StandaloneMiniForm(OnMiniAction, _session.Rate, _showLyric);
+            _miniForm = new StandaloneMiniForm(OnMiniAction, OnVoiceSelected, _session.Rate, _showLyric, ResolveVoiceOptions(_session), _session.VoiceId);
             // 提前在 UI 线程创建 HWND，确保隐藏在托盘时 InvokeOnUi 也能安全封送到 STA 主线程（避免 MCI/SAPI 跨线程异常与重复播报）
             IntPtr _ensureHandle = _miniForm.Handle;
             if (!_inTray)
@@ -220,6 +255,17 @@ namespace PackLeader
         {
             try
             {
+                // 定时关闭倒计时检查（后台关窗后依然在独立进程中生效）
+                if (_playing && _session != null && _session.SleepEndAtMs > 0
+                    && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= _session.SleepEndAtMs)
+                {
+                    _session.SleepMode = "off";
+                    _session.SleepEndAtMs = 0;
+                    StopAudioOnly();
+                    SaveProgressNow();
+                    ShutdownAndExit();
+                    return;
+                }
                 if (File.Exists(_stopSig))
                 {
                     try { File.Delete(_stopSig); } catch { }
@@ -229,6 +275,31 @@ namespace PackLeader
                     ShutdownAndExit();
                     return;
                 }
+                // 优先按序消费 cmd.queue（防快速连点互相覆盖丢指令）
+                if (File.Exists(_cmdQueue))
+                {
+                    string tmpQueue = _cmdQueue + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
+                    string[] lines = null;
+                    try
+                    {
+                        File.Move(_cmdQueue, tmpQueue);
+                        lines = File.ReadAllLines(tmpQueue, Encoding.UTF8);
+                        File.Delete(tmpQueue);
+                    }
+                    catch
+                    {
+                        try { if (File.Exists(tmpQueue)) File.Delete(tmpQueue); } catch { }
+                    }
+                    if (lines != null)
+                    {
+                        for (int i = 0; i < lines.Length; i++)
+                        {
+                            string line = (lines[i] ?? "").Trim();
+                            if (!string.IsNullOrEmpty(line)) ExecuteCommand(line);
+                        }
+                    }
+                }
+                // 兼容旧版单文件 cmd.sig
                 if (File.Exists(_cmdSig))
                 {
                     string cmd = "";
@@ -238,24 +309,7 @@ namespace PackLeader
                         File.Delete(_cmdSig);
                     }
                     catch { }
-                    if (!string.IsNullOrEmpty(cmd))
-                    {
-                        if (cmd == "toggle") TogglePlayPause();
-                        else if (cmd == "pause" && _playing && !_paused) TogglePlayPause();
-                        else if (cmd == "resume" && (!_playing || _paused)) TogglePlayPause();
-                        else if (cmd == "prev") OnMiniAction("prev", null);
-                        else if (cmd == "next") OnMiniAction("next", null);
-                        else if (cmd == "hide") OnMiniAction("tray", null);
-                        else if (cmd == "show") { _inTray = false; if (_miniForm != null && !_miniForm.IsDisposed) _miniForm.ShowInactive(); }
-                        else if (cmd.StartsWith("rate:", StringComparison.OrdinalIgnoreCase))
-                        {
-                            double nr;
-                            if (double.TryParse(cmd.Substring(5), NumberStyles.Float, CultureInfo.InvariantCulture, out nr))
-                            {
-                                OnMiniAction("rate", nr);
-                            }
-                        }
-                    }
+                    if (!string.IsNullOrEmpty(cmd)) ExecuteCommand(cmd);
                 }
                 if (File.Exists(_reloadSig))
                 {
@@ -272,6 +326,7 @@ namespace PackLeader
                         {
                             _miniForm.SetRate(_session.Rate);
                             _miniForm.SetShowLyric(_showLyric);
+                            _miniForm.SetVoices(ResolveVoiceOptions(_session), _session.VoiceId);
                             if (_inTray) _miniForm.Hide();
                             else _miniForm.ShowInactive();
                         }
@@ -285,6 +340,67 @@ namespace PackLeader
                 }
             }
             catch { }
+        }
+
+        private void ExecuteCommand(string cmd)
+        {
+            if (string.IsNullOrEmpty(cmd)) return;
+            if (cmd == "toggle") TogglePlayPause();
+            else if (cmd == "pause" && _playing && !_paused) TogglePlayPause();
+            else if (cmd == "resume" && (!_playing || _paused)) TogglePlayPause();
+            else if (cmd == "prev") OnMiniAction("prev", null);
+            else if (cmd == "next") OnMiniAction("next", null);
+            else if (cmd == "hide") OnMiniAction("tray", null);
+            else if (cmd == "show") { _inTray = false; if (_miniForm != null && !_miniForm.IsDisposed) _miniForm.ShowInactive(); }
+            else if (cmd.StartsWith("rate:", StringComparison.OrdinalIgnoreCase))
+            {
+                double nr;
+                if (double.TryParse(cmd.Substring(5), NumberStyles.Float, CultureInfo.InvariantCulture, out nr))
+                {
+                    OnMiniAction("rate", nr);
+                }
+            }
+            else if (cmd.StartsWith("voice:", StringComparison.OrdinalIgnoreCase))
+            {
+                string vid = cmd.Substring(6).Trim();
+                if (!string.IsNullOrEmpty(vid))
+                {
+                    string eng = vid.StartsWith("cloud:", StringComparison.OrdinalIgnoreCase)
+                        ? "cloud"
+                        : (vid.StartsWith("sapi:", StringComparison.OrdinalIgnoreCase) ? "sapi" : "edge");
+                    OnVoiceSelected(vid, eng);
+                }
+            }
+            else if (cmd.StartsWith("autonext:", StringComparison.OrdinalIgnoreCase) && _session != null)
+            {
+                string flag = cmd.Substring(9).Trim();
+                _session.AutoNext = flag == "1" || string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase);
+                SaveProgressNow();
+            }
+            else if (cmd.StartsWith("sleep:", StringComparison.OrdinalIgnoreCase) && _session != null)
+            {
+                string body = cmd.Substring(6).Trim();
+                string[] parts = body.Split(':');
+                string mode = parts.Length > 0 ? parts[0].Trim().ToLowerInvariant() : "off";
+                long endMs = 0;
+                if (parts.Length > 1) long.TryParse(parts[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out endMs);
+                if (mode == "off")
+                {
+                    _session.SleepMode = "off";
+                    _session.SleepEndAtMs = 0;
+                }
+                else if (mode == "chapter")
+                {
+                    _session.SleepMode = "chapter";
+                    _session.SleepEndAtMs = 0;
+                }
+                else
+                {
+                    _session.SleepMode = mode;
+                    _session.SleepEndAtMs = endMs > 0 ? endMs : 0;
+                }
+                SaveProgressNow();
+            }
         }
 
         private void OnUiTick(object sender, EventArgs e)
@@ -375,6 +491,8 @@ namespace PackLeader
             _paraIdx = Math.Max(0, Math.Min(idx, _session.Paragraphs.Count - 1));
             _playing = true;
             _paused = false;
+            _chapterEnded = false;
+            _pausedReadyAudioPath = null;
             _paraProgress = 0.0;
             PlayParagraphAsync(myRun, _paraIdx);
         }
@@ -395,8 +513,21 @@ namespace PackLeader
                 PlayParagraphAsync(expectedRun, _paraIdx, true);
                 return;
             }
-            // 本章播完：自动加载下一章连播
-            if (TryLoadAdjacentChapter(1))
+            // 「读完本章」定时停止：播完本章后自动停止，不再连播下一章
+            if (string.Equals(_session.SleepMode, "chapter", StringComparison.OrdinalIgnoreCase))
+            {
+                _session.SleepMode = "off";
+                _session.SleepEndAtMs = 0;
+                _playing = false;
+                _paused = false;
+                _loading = false;
+                _chapterEnded = true;
+                SaveProgressNow();
+                UpdateVisualState();
+                return;
+            }
+            // 仅当开启「自动连播下一章」时才加载下一章
+            if (_session.AutoNext && TryLoadAdjacentChapter(1))
             {
                 _paraIdx = 0;
                 _paraProgress = 0.0;
@@ -408,6 +539,7 @@ namespace PackLeader
                 _playing = false;
                 _paused = false;
                 _loading = false;
+                _chapterEnded = true;
                 SaveProgressNow();
                 UpdateVisualState();
             }
@@ -449,14 +581,16 @@ namespace PackLeader
             if (!string.IsNullOrEmpty(cachedHit))
             {
                 _loading = false;
-                if (PlayAudioFile(expectedRun, cachedHit, playSpeed, clientRateMode))
+                _currentAudioBaseRate = clientRateMode ? 1.0 : rate;
+                if (PlayAudioFile(expectedRun, cachedHit, playSpeed, clientRateMode, 0))
                 {
-                    SchedulePrefetch(idx, voice, rate, cacheDir, useCloud, useEdge, cloudCfg);
+                    SchedulePrefetch(expectedRun, idx, voice, rate, cacheDir, useCloud, useEdge, cloudCfg);
                     return;
                 }
             }
 
             _loading = true;
+            SaveProgressAsync();
             UpdateVisualState();
             Task.Run(delegate
             {
@@ -469,7 +603,7 @@ namespace PackLeader
                     {
                         // 在线语音暂不可用或断网时自动降级到本机 SAPI 离线 WAV 合成
                         usedClientRate = false;
-                        audioPath = SynthesizeSapiWav(text, voice, rate, cacheDir);
+                        audioPath = SynthesizeSapiWav(text, voice, rate, cacheDir, true);
                     }
                 }
                 else if (useEdge)
@@ -477,23 +611,41 @@ namespace PackLeader
                     audioPath = SynthesizeEdgeMp3(text, voice, rate, cacheDir);
                     if (string.IsNullOrEmpty(audioPath))
                     {
-                        audioPath = SynthesizeSapiWav(text, voice, rate, cacheDir);
+                        audioPath = SynthesizeSapiWav(text, voice, rate, cacheDir, true);
                     }
                 }
                 else
                 {
-                    audioPath = SynthesizeSapiWav(text, voice, rate, cacheDir);
+                    audioPath = SynthesizeSapiWav(text, voice, rate, cacheDir, true);
                 }
                 InvokeOnUi(delegate
                 {
-                    if (expectedRun != _runId || !_playing || _paused) return;
+                    if (expectedRun != _runId || !_playing) return;
                     _loading = false;
+                    // 合成期间若用户点了暂停：先复位 _loading 并保留已合成好的音频路径，恢复时直接开播不重复合成
+                    if (_paused)
+                    {
+                        if (!string.IsNullOrEmpty(audioPath) && File.Exists(audioPath))
+                        {
+                            _pausedReadyAudioPath = audioPath;
+                            _pausedReadyClientRate = usedClientRate;
+                            _pausedReadyBaseRate = usedClientRate ? 1.0 : rate;
+                        }
+                        SaveProgressNow();
+                        UpdateVisualState();
+                        return;
+                    }
                     if (!string.IsNullOrEmpty(audioPath) && File.Exists(audioPath))
                     {
-                        double sp = usedClientRate ? _session.Rate : 1.0;
-                        if (PlayAudioFile(expectedRun, audioPath, sp, usedClientRate))
+                        double baseRate = usedClientRate ? 1.0 : rate;
+                        _currentAudioBaseRate = baseRate;
+                        double sp = usedClientRate
+                            ? _session.Rate
+                            : Math.Max(0.5, Math.Min(3.0, _session.Rate / (baseRate > 0.01 ? baseRate : 1.0)));
+                        if (PlayAudioFile(expectedRun, audioPath, sp, usedClientRate, 0))
                         {
-                            SchedulePrefetch(idx, voice, _session.Rate, cacheDir, useCloud, useEdge, cloudCfg);
+                            SaveProgressAsync();
+                            SchedulePrefetch(expectedRun, idx, voice, _session.Rate, cacheDir, useCloud, useEdge, cloudCfg);
                             return;
                         }
                     }
@@ -502,27 +654,30 @@ namespace PackLeader
             });
         }
 
-        private void SchedulePrefetch(int curIdx, string voice, double rate, string cacheDir, bool useCloud, bool useEdge, CloudTtsConfig cloudCfg)
+        private void SchedulePrefetch(int expectedRun, int curIdx, string voice, double rate, string cacheDir, bool useCloud, bool useEdge, CloudTtsConfig cloudCfg)
         {
+            int mySeq = Interlocked.Increment(ref _prefetchSeq);
             Task.Run(delegate
             {
-                PrefetchOne(curIdx + 1, voice, rate, cacheDir, useCloud, useEdge, cloudCfg);
-                PrefetchOne(curIdx + 2, voice, rate, cacheDir, useCloud, useEdge, cloudCfg);
+                if (expectedRun != _runId || mySeq != _prefetchSeq || !_playing) return;
+                PrefetchOne(expectedRun, mySeq, curIdx + 1, voice, rate, cacheDir, useCloud, useEdge, cloudCfg);
+                if (expectedRun != _runId || mySeq != _prefetchSeq || !_playing) return;
+                PrefetchOne(expectedRun, mySeq, curIdx + 2, voice, rate, cacheDir, useCloud, useEdge, cloudCfg);
             });
         }
 
-        private void PrefetchOne(int nextIdx, string voice, double rate, string cacheDir, bool useCloud, bool useEdge, CloudTtsConfig cloudCfg)
+        private void PrefetchOne(int expectedRun, int mySeq, int nextIdx, string voice, double rate, string cacheDir, bool useCloud, bool useEdge, CloudTtsConfig cloudCfg)
         {
             try
             {
-                if (_session == null) return;
+                if (_session == null || expectedRun != _runId || mySeq != _prefetchSeq || !_playing) return;
                 while (nextIdx < _session.Paragraphs.Count && !IsSpeakable(_session.Paragraphs[nextIdx])) nextIdx++;
                 if (nextIdx >= _session.Paragraphs.Count) return;
                 string nextText = SanitizeText(_session.Paragraphs[nextIdx]);
                 if (!string.IsNullOrEmpty(FindCachedAudio(nextText, voice, rate, cacheDir, useCloud, useEdge, cloudCfg))) return;
                 if (useCloud) SynthesizeCloudAudio(nextText, voice, rate, cacheDir, cloudCfg);
                 else if (useEdge) SynthesizeEdgeMp3(nextText, voice, rate, cacheDir);
-                else SynthesizeSapiWav(nextText, voice, rate, cacheDir);
+                else SynthesizeSapiWav(nextText, voice, rate, cacheDir, false);
             }
             catch { }
         }
@@ -802,13 +957,17 @@ namespace PackLeader
                 }
                 try
                 {
-                    if (File.Exists(outFile)) File.Delete(outFile);
+                    if (File.Exists(outFile) && new FileInfo(outFile).Length > 128)
+                    {
+                        try { File.Delete(tmpFile); } catch { }
+                        return outFile;
+                    }
                     File.Move(tmpFile, outFile);
                     return outFile;
                 }
                 catch
                 {
-                    return tmpFile;
+                    return File.Exists(outFile) ? outFile : tmpFile;
                 }
             }
             catch
@@ -873,7 +1032,124 @@ namespace PackLeader
             catch { }
         }
 
-        private string SynthesizeSapiWav(string text, string voiceId, double rate, string cacheDir)
+        private void EnsureSapiWorkerStarted()
+        {
+            lock (_sapiQueueLock)
+            {
+                if (_sapiThread != null && _sapiThread.IsAlive) return;
+                _sapiStopping = false;
+                _sapiThread = new Thread(SapiWorkerLoop);
+                _sapiThread.IsBackground = true;
+                _sapiThread.Priority = ThreadPriority.BelowNormal;
+                _sapiThread.SetApartmentState(ApartmentState.STA);
+                _sapiThread.Name = "PackLeaderSapiStaWorker";
+                _sapiThread.Start();
+            }
+        }
+
+        /**
+         * 专用单 STA 线程串行驱动 SpeechSynthesizer（含 Win11 NaturalVoiceSAPIAdapter）：
+         *   1. 保证 COM STA 线程亲和性，杜绝跨 MTA 线程池调用自然语音引发的音频掉帧/截断；
+         *   2. 以 BelowNormal 优先级运行 ONNX 神经合成，避免抢占 WASAPI 音频播放线程导致中途丢声；
+         *   3. 绝不覆盖或删除已存在的缓存 WAV 文件，杜绝预取任务覆盖正在播放的音频文件。
+         */
+        private void SapiWorkerLoop()
+        {
+            SpeechSynthesizer synth = null;
+            string appliedVoice = "";
+            try
+            {
+                while (!_sapiStopping)
+                {
+                    SapiWorkItem item = null;
+                    lock (_sapiQueueLock)
+                    {
+                        if (_sapiQueue.Count > 0)
+                        {
+                            item = _sapiQueue.First.Value;
+                            _sapiQueue.RemoveFirst();
+                        }
+                    }
+                    if (item == null)
+                    {
+                        _sapiWake.WaitOne(500);
+                        continue;
+                    }
+                    string result = null;
+                    try
+                    {
+                        if (File.Exists(item.OutFile) && new FileInfo(item.OutFile).Length > 128)
+                        {
+                            result = item.OutFile;
+                        }
+                        else
+                        {
+                            if (synth == null) synth = new SpeechSynthesizer();
+                            if (!string.Equals(appliedVoice, item.VoiceId, StringComparison.OrdinalIgnoreCase))
+                            {
+                                SelectSapiVoice(synth, item.VoiceId);
+                                appliedVoice = item.VoiceId ?? "";
+                            }
+                            string tmpFile = item.OutFile + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp.wav";
+                            try
+                            {
+                                synth.Rate = item.SapiRate;
+                                synth.SetOutputToWaveFile(tmpFile);
+                                synth.Speak(item.Text);
+                                synth.SetOutputToNull();
+                                if (File.Exists(tmpFile) && new FileInfo(tmpFile).Length > 128)
+                                {
+                                    // 追加 220ms 标准 PCM 静音采样，确保最后一个音节完整播完再切句
+                                    AppendWavTrailingSilence(tmpFile, 220);
+                                    if (File.Exists(item.OutFile) && new FileInfo(item.OutFile).Length > 128)
+                                    {
+                                        try { File.Delete(tmpFile); } catch { }
+                                        result = item.OutFile;
+                                    }
+                                    else
+                                    {
+                                        try
+                                        {
+                                            File.Move(tmpFile, item.OutFile);
+                                            result = item.OutFile;
+                                        }
+                                        catch
+                                        {
+                                            result = File.Exists(item.OutFile) ? item.OutFile : tmpFile;
+                                        }
+                                    }
+                                }
+                                else
+                                {
+                                    try { if (File.Exists(tmpFile)) File.Delete(tmpFile); } catch { }
+                                }
+                            }
+                            catch
+                            {
+                                try { synth.SetOutputToNull(); } catch { }
+                                try { if (File.Exists(tmpFile)) File.Delete(tmpFile); } catch { }
+                                // COM 适配器异常时重建实例，避免状态污染后续合成
+                                try { synth.Dispose(); } catch { }
+                                synth = null;
+                                appliedVoice = "";
+                            }
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        item.Result = result;
+                        try { item.Done.Set(); } catch { }
+                    }
+                }
+            }
+            finally
+            {
+                try { if (synth != null) synth.Dispose(); } catch { }
+            }
+        }
+
+        private string SynthesizeSapiWav(string text, string voiceId, double rate, string cacheDir, bool highPriority)
         {
             try
             {
@@ -882,36 +1158,68 @@ namespace PackLeader
                 string outFile = Path.Combine(cacheDir, "standalone-sapi-v2-" + hash + ".wav");
                 if (File.Exists(outFile) && new FileInfo(outFile).Length > 128) return outFile;
 
-                string tmpFile = outFile + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp.wav";
-                lock (_sapiSynthLock)
+                // 同一缓存文件去重，避免预取与主播放重复合成同一句
+                bool owned = false;
+                lock (_inflightLock)
                 {
-                    if (_sapi == null) _sapi = new SpeechSynthesizer();
-                    if (!string.Equals(_appliedSapiVoice, voiceId, StringComparison.OrdinalIgnoreCase))
+                    if (!_inflightCacheFiles.Contains(outFile))
                     {
-                        SelectSapiVoice(_sapi, voiceId);
-                        _appliedSapiVoice = voiceId ?? "";
-                    }
-                    _sapi.Rate = sapiRate;
-                    _sapi.SetOutputToWaveFile(tmpFile);
-                    _sapi.Speak(text);
-                    _sapi.SetOutputToNull();
-                }
-                if (File.Exists(tmpFile) && new FileInfo(tmpFile).Length > 128)
-                {
-                    // 追加 220ms 标准 PCM 静音采样，确保最后一个音节完整播完再切句
-                    AppendWavTrailingSilence(tmpFile, 220);
-                    try
-                    {
-                        if (File.Exists(outFile)) File.Delete(outFile);
-                        File.Move(tmpFile, outFile);
-                        return outFile;
-                    }
-                    catch
-                    {
-                        return tmpFile;
+                        _inflightCacheFiles.Add(outFile);
+                        owned = true;
                     }
                 }
-                try { if (File.Exists(tmpFile)) File.Delete(tmpFile); } catch { }
+                if (!owned)
+                {
+                    if (!highPriority) return null;
+                    for (int w = 0; w < 160; w++)
+                    {
+                        if (File.Exists(outFile) && new FileInfo(outFile).Length > 128) return outFile;
+                        lock (_inflightLock)
+                        {
+                            if (!_inflightCacheFiles.Contains(outFile)) break;
+                        }
+                        Thread.Sleep(50);
+                    }
+                    if (File.Exists(outFile) && new FileInfo(outFile).Length > 128) return outFile;
+                    lock (_inflightLock)
+                    {
+                        if (_inflightCacheFiles.Contains(outFile)) return null;
+                        _inflightCacheFiles.Add(outFile);
+                        owned = true;
+                    }
+                }
+
+                try
+                {
+                    EnsureSapiWorkerStarted();
+                    SapiWorkItem item = new SapiWorkItem
+                    {
+                        Text = text,
+                        VoiceId = voiceId ?? "",
+                        SapiRate = sapiRate,
+                        OutFile = outFile,
+                    };
+                    lock (_sapiQueueLock)
+                    {
+                        if (highPriority) _sapiQueue.AddFirst(item);
+                        else _sapiQueue.AddLast(item);
+                    }
+                    _sapiWake.Set();
+                    bool signaled = item.Done.Wait(25000);
+                    string res = item.Result;
+                    if (signaled)
+                    {
+                        try { item.Done.Dispose(); } catch { }
+                    }
+                    return res;
+                }
+                finally
+                {
+                    if (owned)
+                    {
+                        lock (_inflightLock) { _inflightCacheFiles.Remove(outFile); }
+                    }
+                }
             }
             catch { }
             return null;
@@ -958,13 +1266,17 @@ namespace PackLeader
                     {
                         try
                         {
-                            if (File.Exists(outFile)) File.Delete(outFile);
+                            if (File.Exists(outFile) && new FileInfo(outFile).Length > 128)
+                            {
+                                try { File.Delete(tmpFile); } catch { }
+                                return outFile;
+                            }
                             File.Move(tmpFile, outFile);
                             return outFile;
                         }
                         catch
                         {
-                            return tmpFile;
+                            return File.Exists(outFile) ? outFile : tmpFile;
                         }
                     }
                 }
@@ -976,10 +1288,11 @@ namespace PackLeader
 
         /**
          * 使用现代 Windows Media Foundation / WASAPI 引擎（System.Windows.Media.MediaPlayer）播放 WAV / MP3：
-         *   - 彻底告别旧版 WinMM mciwave.dll 提前 200ms 报 stopped 并 waveOutReset 掐断尾音的缺陷；
-         *   - 自然播完切换下一句时，旧实例延迟 300ms 再 Close()，绝不在驱动混音缓冲未排空时强拆音频流。
+         *   - 等 MediaOpened 音频管线完全就绪后再启动 Play()，避免冷启动或高负载时吞掉句首/中途掉帧；
+         *   - 自然播完切换下一句时，旧实例延迟 350ms 再 Close()，绝不在驱动混音缓冲未排空时强拆音频流；
+         *   - 若偶发瞬时文件锁导致 MediaFailed，自动原地重试一次，不静默跳过整段文字。
          */
-        private bool PlayAudioFile(int expectedRun, string audioPath, double speedRatio = 1.0, bool clientRateMode = false)
+        private bool PlayAudioFile(int expectedRun, string audioPath, double speedRatio = 1.0, bool clientRateMode = false, int retryCount = 0)
         {
             try
             {
@@ -992,23 +1305,52 @@ namespace PackLeader
                 _mediaLengthMs = 0;
                 _mediaPlayer = mp;
                 _mediaActive = true;
+                bool startedPlay = false;
+
+                System.Windows.Forms.Timer openFallbackTimer = new System.Windows.Forms.Timer();
+                openFallbackTimer.Interval = 1500;
+                openFallbackTimer.Tick += delegate
+                {
+                    openFallbackTimer.Stop();
+                    openFallbackTimer.Dispose();
+                    if (!startedPlay && _mediaPlayer == mp && expectedRun == _runId && _playing && !_paused)
+                    {
+                        startedPlay = true;
+                        try
+                        {
+                            if (Math.Abs(clampedSpeed - 1.0) > 0.001) mp.SpeedRatio = clampedSpeed;
+                            mp.Play();
+                        }
+                        catch { }
+                    }
+                };
 
                 mp.MediaOpened += delegate
                 {
-                    if (_mediaPlayer != mp) return;
-                    if (mp.NaturalDuration.HasTimeSpan)
+                    InvokeOnUi(delegate
                     {
-                        _mediaLengthMs = mp.NaturalDuration.TimeSpan.TotalMilliseconds;
-                    }
-                    if (Math.Abs(clampedSpeed - 1.0) > 0.001)
-                    {
-                        try { mp.SpeedRatio = clampedSpeed; } catch { }
-                    }
+                        try { openFallbackTimer.Stop(); openFallbackTimer.Dispose(); } catch { }
+                        if (_mediaPlayer != mp || expectedRun != _runId) return;
+                        if (mp.NaturalDuration.HasTimeSpan)
+                        {
+                            _mediaLengthMs = mp.NaturalDuration.TimeSpan.TotalMilliseconds;
+                        }
+                        if (Math.Abs(clampedSpeed - 1.0) > 0.001)
+                        {
+                            try { mp.SpeedRatio = clampedSpeed; } catch { }
+                        }
+                        if (!startedPlay && _playing && !_paused)
+                        {
+                            startedPlay = true;
+                            try { mp.Play(); } catch { }
+                        }
+                    });
                 };
                 mp.MediaEnded += delegate
                 {
                     InvokeOnUi(delegate
                     {
+                        try { openFallbackTimer.Stop(); openFallbackTimer.Dispose(); } catch { }
                         if (_mediaPlayer != mp || expectedRun != _runId) return;
                         _mediaActive = false;
                         _paraProgress = 1.0;
@@ -1024,18 +1366,33 @@ namespace PackLeader
                 {
                     InvokeOnUi(delegate
                     {
+                        try { openFallbackTimer.Stop(); openFallbackTimer.Dispose(); } catch { }
                         if (_mediaPlayer != mp || expectedRun != _runId) return;
                         _mediaActive = false;
                         RetireCurrentMediaPlayer(false);
                         if (_playing && !_paused)
                         {
+                            if (retryCount < 1 && File.Exists(audioPath))
+                            {
+                                System.Windows.Forms.Timer rt = new System.Windows.Forms.Timer();
+                                rt.Interval = 140;
+                                rt.Tick += delegate
+                                {
+                                    rt.Stop();
+                                    rt.Dispose();
+                                    if (expectedRun != _runId || !_playing || _paused) return;
+                                    PlayAudioFile(expectedRun, audioPath, speedRatio, clientRateMode, retryCount + 1);
+                                };
+                                rt.Start();
+                                return;
+                            }
                             AdvanceNextParagraph(expectedRun);
                         }
                     });
                 };
 
                 mp.Open(new Uri(Path.GetFullPath(audioPath)));
-                mp.Play();
+                openFallbackTimer.Start();
                 return true;
             }
             catch
@@ -1059,7 +1416,7 @@ namespace PackLeader
             }
             _retiringPlayers.Add(old);
             System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
-            t.Interval = 300;
+            t.Interval = 350;
             t.Tick += delegate
             {
                 t.Stop();
@@ -1117,7 +1474,8 @@ namespace PackLeader
         {
             if (!_playing)
             {
-                StartFrom(_paraIdx);
+                // 播完章末后再次点击播放：从本章首段重新开始，而非只重播最后一段后立刻停止
+                StartFrom(_chapterEnded ? 0 : _paraIdx);
                 return;
             }
             if (!_paused)
@@ -1129,8 +1487,34 @@ namespace PackLeader
             else
             {
                 _paused = false;
-                if (_mediaActive && _mediaPlayer != null) { try { _mediaPlayer.Play(); } catch { } }
-                else StartFrom(_paraIdx);
+                if (_mediaActive && _mediaPlayer != null)
+                {
+                    try { _mediaPlayer.Play(); } catch { }
+                }
+                else if (!string.IsNullOrEmpty(_pausedReadyAudioPath) && File.Exists(_pausedReadyAudioPath))
+                {
+                    // 复用合成中暂停保留下来的已合成音频，避免重复合成与重复计费
+                    string readyPath = _pausedReadyAudioPath;
+                    bool readyClient = _pausedReadyClientRate;
+                    double readyBase = _pausedReadyBaseRate > 0.01 ? _pausedReadyBaseRate : 1.0;
+                    _pausedReadyAudioPath = null;
+                    _currentAudioBaseRate = readyBase;
+                    double sp = readyClient
+                        ? _session.Rate
+                        : Math.Max(0.5, Math.Min(3.0, _session.Rate / readyBase));
+                    if (!PlayAudioFile(_runId, readyPath, sp, readyClient, 0))
+                    {
+                        StartFrom(_paraIdx);
+                    }
+                }
+                else if (_loading)
+                {
+                    // 当前段落仍在合成中，只需取消暂停标记，待合成回调回来后自动开播（不重复触发合成）
+                }
+                else
+                {
+                    StartFrom(_paraIdx);
+                }
                 SaveProgressNow();
             }
             UpdateVisualState();
@@ -1142,6 +1526,7 @@ namespace PackLeader
             _playing = false;
             _paused = false;
             _loading = false;
+            _pausedReadyAudioPath = null;
             RetireCurrentMediaPlayer(false);
             foreach (System.Windows.Media.MediaPlayer rp in _retiringPlayers.ToArray())
             {
@@ -1273,11 +1658,117 @@ namespace PackLeader
                 sb.Append("\"voiceId\":").Append(QuoteJson(_session.VoiceId)).Append(',');
                 sb.Append("\"playing\":").Append((_playing && !_paused) ? "true" : "false").Append(',');
                 sb.Append("\"paused\":").Append((_playing && _paused) ? "true" : "false").Append(',');
+                sb.Append("\"loading\":").Append((_playing && !_paused && _loading) ? "true" : "false").Append(',');
+                sb.Append("\"autoNext\":").Append(_session.AutoNext ? "true" : "false").Append(',');
+                sb.Append("\"sleepMode\":").Append(QuoteJson(_session.SleepMode ?? "off")).Append(',');
+                sb.Append("\"sleepEndAt\":").Append(_session.SleepEndAtMs.ToString(CultureInfo.InvariantCulture)).Append(',');
                 sb.Append("\"updatedAt\":").Append(nowMs.ToString(CultureInfo.InvariantCulture));
                 sb.Append('}');
                 File.WriteAllText(_progressFile, sb.ToString(), Encoding.UTF8);
             }
             catch { }
+        }
+
+        private List<VoiceOptionItem> ResolveVoiceOptions(PlayerSession sess)
+        {
+            List<VoiceOptionItem> list = new List<VoiceOptionItem>();
+            if (sess != null && sess.VoiceOptions != null && sess.VoiceOptions.Count > 0)
+            {
+                list.AddRange(sess.VoiceOptions);
+            }
+            else
+            {
+                // 兜底自动探测本机 SAPI5 / Win11 离线音色
+                try
+                {
+                    using (SpeechSynthesizer synth = new SpeechSynthesizer())
+                    {
+                        foreach (InstalledVoice iv in synth.GetInstalledVoices())
+                        {
+                            if (!iv.Enabled) continue;
+                            string name = iv.VoiceInfo.Name;
+                            string lang = iv.VoiceInfo.Culture != null ? iv.VoiceInfo.Culture.Name : "";
+                            if (!lang.StartsWith("zh", StringComparison.OrdinalIgnoreCase) && !lang.StartsWith("en", StringComparison.OrdinalIgnoreCase)) continue;
+                            string shortName = name.Replace("Microsoft ", "").Trim();
+                            bool isNatural = name.IndexOf("Natural", StringComparison.OrdinalIgnoreCase) >= 0
+                                || (iv.VoiceInfo.Description ?? "").IndexOf("Natural", StringComparison.OrdinalIgnoreCase) >= 0;
+                            list.Add(new VoiceOptionItem
+                            {
+                                Id = "sapi:" + name,
+                                Engine = "sapi",
+                                Label = shortName + "（离线）",
+                                Group = isNatural ? "neural" : "offline",
+                            });
+                        }
+                    }
+                }
+                catch { }
+            }
+            // 确保当前正在使用的音色一定出现在菜单里
+            if (sess != null && !string.IsNullOrWhiteSpace(sess.VoiceId))
+            {
+                bool found = false;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (string.Equals(list[i].Id, sess.VoiceId, StringComparison.OrdinalIgnoreCase)) { found = true; break; }
+                }
+                if (!found)
+                {
+                    string lbl = sess.VoiceId;
+                    if (lbl.StartsWith("sapi:", StringComparison.OrdinalIgnoreCase)) lbl = lbl.Substring(5).Replace("Microsoft ", "").Trim() + "（离线）";
+                    else if (lbl.StartsWith("cloud:", StringComparison.OrdinalIgnoreCase)) lbl = lbl.Substring(6).Trim() + "（在线）";
+                    list.Insert(0, new VoiceOptionItem
+                    {
+                        Id = sess.VoiceId,
+                        Engine = sess.VoiceEngine,
+                        Label = lbl,
+                        Group = InferVoiceGroup(sess.VoiceId, sess.VoiceEngine, lbl),
+                    });
+                }
+            }
+            return list;
+        }
+
+        private static string InferVoiceGroup(string id, string engine, string label)
+        {
+            if (string.Equals(engine, "cloud", StringComparison.OrdinalIgnoreCase)
+                || (id ?? "").StartsWith("cloud:", StringComparison.OrdinalIgnoreCase))
+            {
+                return "cloud";
+            }
+            if ((label ?? "").IndexOf('✨') >= 0
+                || ((id ?? "").StartsWith("sapi:", StringComparison.OrdinalIgnoreCase)
+                    && (id ?? "").IndexOf("Desktop", StringComparison.OrdinalIgnoreCase) < 0))
+            {
+                return "neural";
+            }
+            return "offline";
+        }
+
+        private void OnVoiceSelected(string voiceId, string engine)
+        {
+            if (_session == null || string.IsNullOrWhiteSpace(voiceId)) return;
+            _session.VoiceId = voiceId.Trim();
+            _session.VoiceEngine = !string.IsNullOrWhiteSpace(engine)
+                ? engine.Trim()
+                : (_session.VoiceId.StartsWith("cloud:", StringComparison.OrdinalIgnoreCase) ? "cloud" : "sapi");
+            if (_miniForm != null && !_miniForm.IsDisposed)
+            {
+                _miniForm.SetVoices(ResolveVoiceOptions(_session), _session.VoiceId);
+            }
+            _pausedReadyAudioPath = null;
+            SaveProgressNow();
+            if (_playing && !_paused)
+            {
+                StartFrom(_paraIdx);
+            }
+            else
+            {
+                // 暂停状态下切音色：保留暂停态不自动恢复，但释放旧音色暂停中的媒体句柄，待用户点继续时用新音色从当前段开播
+                RetireCurrentMediaPlayer(false);
+                _mediaActive = false;
+                UpdateVisualState();
+            }
         }
 
         private void OnMiniAction(string action, double? rate)
@@ -1295,19 +1786,18 @@ namespace PackLeader
             {
                 _session.Rate = Math.Max(0.5, Math.Min(3.0, rate.Value));
                 SaveProgressNow();
-                if (_playing && !_paused)
+                if (_mediaActive && _mediaPlayer != null)
                 {
-                    if (_currentClientRateMode && _mediaActive && _mediaPlayer != null)
-                    {
-                        try { _mediaPlayer.SpeedRatio = _session.Rate; } catch { }
-                        UpdateVisualState();
-                    }
-                    else
-                    {
-                        StartFrom(_paraIdx);
-                    }
+                    // 统一支持当前段原地无缝变速（Cloud/SAPI/Edge 均按相对倍率实时调整 SpeedRatio，不断句、不从头重播）
+                    double baseRate = _currentClientRateMode ? 1.0 : (_currentAudioBaseRate > 0.01 ? _currentAudioBaseRate : 1.0);
+                    double targetSpeed = Math.Max(0.5, Math.Min(3.0, _session.Rate / baseRate));
+                    try { _mediaPlayer.SpeedRatio = targetSpeed; } catch { }
+                    UpdateVisualState();
                 }
-                else UpdateVisualState();
+                else
+                {
+                    UpdateVisualState();
+                }
             }
             else if (action == "lyric")
             {
@@ -1333,13 +1823,26 @@ namespace PackLeader
             }
             else if (action == "restore")
             {
-                OpenMainApp();
+                OpenImmersiveReader();
             }
             else if (action == "close")
             {
                 SaveProgressNow();
                 ShutdownAndExit();
             }
+        }
+
+        /** 唤醒主程序并直接进入当前朗读内容的沉浸式阅读界面 */
+        private void OpenImmersiveReader()
+        {
+            try
+            {
+                SaveProgressNow();
+                string sigPath = Path.Combine(_playerDir, "open-immersive.sig");
+                File.WriteAllText(sigPath, DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture), Encoding.UTF8);
+            }
+            catch { }
+            OpenMainApp();
         }
 
         private void OpenMainApp()
@@ -1401,6 +1904,7 @@ namespace PackLeader
             ToolStripMenuItem prevItem = MakeItem("上一章", delegate { if (TryLoadAdjacentChapter(-1)) StartFrom(0); });
             ToolStripMenuItem nextItem = MakeItem("下一章", delegate { if (TryLoadAdjacentChapter(1)) StartFrom(0); });
             _lyricItem = MakeItem("显示独立桌面歌词", delegate { OnMiniAction("lyric", null); });
+            ToolStripMenuItem openImmersiveItem = MakeItem("进入沉浸式阅读界面", delegate { OpenImmersiveReader(); });
             ToolStripMenuItem openAppItem = MakeItem("打开 PackLeader 主程序", delegate { OpenMainApp(); });
             ToolStripMenuItem exitItem = MakeItem("停止并退出独立播放器", delegate { SaveProgressNow(); ShutdownAndExit(); });
             exitItem.ForeColor = Color.FromArgb(0xF8, 0x71, 0x71);
@@ -1413,6 +1917,7 @@ namespace PackLeader
             _menu.Items.Add(nextItem);
             _menu.Items.Add(_lyricItem);
             _menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add(openImmersiveItem);
             _menu.Items.Add(openAppItem);
             _menu.Items.Add(exitItem);
 
@@ -1440,7 +1945,7 @@ namespace PackLeader
                     else { _inTray = false; _miniForm.ShowInactive(); }
                 }
             };
-            _tray.DoubleClick += delegate { OpenMainApp(); };
+            _tray.DoubleClick += delegate { OpenImmersiveReader(); };
         }
 
         private ToolStripMenuItem MakeItem(string text, EventHandler onClick)
@@ -1474,7 +1979,10 @@ namespace PackLeader
             try { if (_sigTimer != null) { _sigTimer.Stop(); _sigTimer.Dispose(); _sigTimer = null; } } catch { }
             try { if (_lyricForm != null && !_lyricForm.IsDisposed) { _lyricForm.Close(); _lyricForm.Dispose(); } } catch { }
             try { if (_miniForm != null && !_miniForm.IsDisposed) { _miniForm.Close(); _miniForm.Dispose(); } } catch { }
-            try { if (_sapi != null) { _sapi.Dispose(); _sapi = null; } } catch { }
+            _sapiStopping = true;
+            try { _sapiWake.Set(); } catch { }
+            try { if (_sapiThread != null && _sapiThread.IsAlive) _sapiThread.Join(800); } catch { }
+            try { _sapiWake.Dispose(); } catch { }
             try { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); _tray = null; } } catch { }
             try { if (_menu != null) _menu.Dispose(); } catch { }
             try { if (_menuFont != null) _menuFont.Dispose(); } catch { }
@@ -1606,7 +2114,23 @@ namespace PackLeader
                 s.AppExe = ReadJsonStr(raw, "appExe", "");
                 s.StartInTray = ReadJsonBool(raw, "startInTray", true);
                 s.ShowLyric = ReadJsonBool(raw, "showLyric", false);
+                s.AutoNext = ReadJsonBool(raw, "autoNext", true);
+                s.SleepMode = ReadJsonStr(raw, "sleepMode", "off");
+                s.SleepEndAtMs = Math.Max(0, ReadJsonLong(raw, "sleepEndAt", 0));
                 s.Paragraphs = ReadJsonStringArray(raw, "paragraphs");
+                List<string> rawVoices = ReadJsonStringArray(raw, "voiceOptions");
+                foreach (string rv in rawVoices)
+                {
+                    if (string.IsNullOrWhiteSpace(rv)) continue;
+                    string[] parts = rv.Split('\t');
+                    if (parts.Length >= 3)
+                    {
+                        string grp = parts.Length >= 4 && !string.IsNullOrWhiteSpace(parts[3])
+                            ? parts[3].Trim().ToLowerInvariant()
+                            : InferVoiceGroup(parts[0], parts[1], parts[2]);
+                        s.VoiceOptions.Add(new VoiceOptionItem { Id = parts[0], Engine = parts[1], Label = parts[2], Group = grp });
+                    }
+                }
                 return s;
             }
             catch
@@ -1757,6 +2281,21 @@ namespace PackLeader
             return int.TryParse(json.Substring(i, end - i), NumberStyles.Integer, CultureInfo.InvariantCulture, out v) ? v : defVal;
         }
 
+        private static long ReadJsonLong(string json, string key, long defVal)
+        {
+            string pat = "\"" + key + "\"";
+            int idx = json.IndexOf(pat, StringComparison.Ordinal);
+            if (idx < 0) return defVal;
+            int col = json.IndexOf(':', idx + pat.Length);
+            if (col < 0) return defVal;
+            int i = col + 1;
+            while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+            int end = i;
+            while (end < json.Length && (char.IsDigit(json[end]) || json[end] == '-')) end++;
+            long v;
+            return long.TryParse(json.Substring(i, end - i), NumberStyles.Integer, CultureInfo.InvariantCulture, out v) ? v : defVal;
+        }
+
         private static double ReadJsonDouble(string json, string key, double defVal)
         {
             string pat = "\"" + key + "\"";
@@ -1898,42 +2437,51 @@ namespace PackLeader
     internal sealed class StandaloneMiniForm : Form
     {
         private readonly Action<string, double?> _onAction;
+        private readonly Action<string, string> _onVoiceSelected;
         private string _status = "播放中";
         private bool _playing = true;
         private bool _loading = false;
         private double _progress = 0;
         private double _rate = 1.0;
         private bool _showLyric = false;
+        private List<VoiceOptionItem> _voices = new List<VoiceOptionItem>();
+        private string _currentVoiceId = "";
         private int _hoverBtn = -1;
         private bool _rateMenuOpen = false;
+        private bool _voiceMenuOpen = false;
         private bool _dragging = false;
         private Point _dragStart;
         private Point _winStart;
         private int _eqTick = 0;
         private System.Windows.Forms.Timer _animTimer;
         private ContextMenuStrip _rateMenu;
+        private ContextMenuStrip _voiceMenu;
         private Font _rateMenuFont;
-        private readonly Rectangle[] _btns = new Rectangle[8];
-        private static readonly string[] BtnActs = new string[] { "prev", "toggle", "next", "rate", "lyric", "tray", "restore", "close" };
+        private readonly Rectangle[] _btns = new Rectangle[9];
+        private static readonly string[] BtnActs = new string[] { "prev", "toggle", "next", "rate", "voice", "lyric", "tray", "restore", "close" };
         private static readonly double[] Rates = new double[] { 0.8, 1.0, 1.2, 1.4, 1.6, 1.8 };
 
-        public StandaloneMiniForm(Action<string, double?> onAction, double rate, bool showLyric)
+        public StandaloneMiniForm(Action<string, double?> onAction, Action<string, string> onVoiceSelected, double rate, bool showLyric, List<VoiceOptionItem> voices, string currentVoiceId)
         {
             _onAction = onAction;
+            _onVoiceSelected = onVoiceSelected;
             _rate = rate;
             _showLyric = showLyric;
+            _voices = voices ?? new List<VoiceOptionItem>();
+            _currentVoiceId = currentVoiceId ?? "";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             TopMost = true;
             ShowInTaskbar = false;
             DoubleBuffered = true;
-            ClientSize = new Size(492, 54);
+            ClientSize = new Size(532, 54);
             BackColor = Color.FromArgb(0x14, 0x19, 0x24);
             Cursor = UiCursors.Grab;
             ApplyRoundedRegion();
             LoadPos();
             LayoutButtons();
             BuildRateMenu();
+            BuildVoiceMenu();
 
             _animTimer = new System.Windows.Forms.Timer();
             _animTimer.Interval = 110;
@@ -1951,6 +2499,13 @@ namespace PackLeader
 
         public void SetRate(double r) { _rate = r; Invalidate(); }
         public void SetShowLyric(bool v) { _showLyric = v; Invalidate(); }
+        public void SetVoices(List<VoiceOptionItem> voices, string currentVoiceId)
+        {
+            _voices = voices ?? new List<VoiceOptionItem>();
+            _currentVoiceId = currentVoiceId ?? "";
+            RebuildVoiceMenuItems();
+            Invalidate();
+        }
 
         public void UpdateState(string status, bool playing, bool loading, double progress, double rate, bool showLyric)
         {
@@ -1983,14 +2538,29 @@ namespace PackLeader
             return gp;
         }
 
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        private static void ApplyRoundedMenuCorners(ContextMenuStrip menu)
+        {
+            if (menu == null) return;
+            try
+            {
+                int round = 2; // DWMWCP_ROUND
+                DwmSetWindowAttribute(menu.Handle, 33, ref round, sizeof(int));
+            }
+            catch { }
+        }
+
         private void BuildRateMenu()
         {
             _rateMenuFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
             _rateMenu = new ContextMenuStrip();
             _rateMenu.Font = _rateMenuFont;
             _rateMenu.ShowImageMargin = false;
+            _rateMenu.ShowCheckMargin = false;
             _rateMenu.Padding = new Padding(5, 6, 5, 6);
-            _rateMenu.BackColor = Color.FromArgb(0x1A, 0x21, 0x30);
+            _rateMenu.BackColor = Color.FromArgb(0x18, 0x1E, 0x2B);
             _rateMenu.ForeColor = Color.FromArgb(0xE2, 0xE8, 0xF0);
             _rateMenu.Renderer = new RateMenuRenderer();
             foreach (double r in Rates)
@@ -2013,6 +2583,7 @@ namespace PackLeader
             {
                 _rateMenuOpen = true;
                 Invalidate();
+                ApplyRoundedMenuCorners(_rateMenu);
                 foreach (ToolStripItem ti in _rateMenu.Items)
                 {
                     ToolStripMenuItem mi = ti as ToolStripMenuItem;
@@ -2058,7 +2629,7 @@ namespace PackLeader
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 Rectangle r = new Rectangle(0, 0, e.AffectedBounds.Width, e.AffectedBounds.Height);
-                using (SolidBrush bg = new SolidBrush(Color.FromArgb(0x1A, 0x21, 0x30)))
+                using (SolidBrush bg = new SolidBrush(Color.FromArgb(0x18, 0x1E, 0x2B)))
                 {
                     g.FillRectangle(bg, r);
                 }
@@ -2069,7 +2640,7 @@ namespace PackLeader
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 Rectangle r = new Rectangle(0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
-                using (Pen p = new Pen(Color.FromArgb(0x36, 0x42, 0x58), 1f))
+                using (Pen p = new Pen(Color.FromArgb(0x30, 0x3B, 0x52), 1f))
                 {
                     g.DrawRectangle(p, r);
                 }
@@ -2084,8 +2655,8 @@ namespace PackLeader
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 Rectangle r = new Rectangle(4, 2, e.Item.Width - 8, e.Item.Height - 4);
                 Color fill = e.Item.Selected
-                    ? Color.FromArgb(0x31, 0x3E, 0x56)
-                    : Color.FromArgb(0x28, 0x34, 0x4A);
+                    ? Color.FromArgb(0x2F, 0x3D, 0x56)
+                    : Color.FromArgb(0x25, 0x33, 0x4A);
                 using (GraphicsPath gp = RoundRect(r, 7))
                 using (SolidBrush br = new SolidBrush(fill))
                 {
@@ -2097,6 +2668,7 @@ namespace PackLeader
             {
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
                 ToolStripMenuItem mi = e.Item as ToolStripMenuItem;
                 bool isCur = (mi != null && mi.Checked);
                 if (isCur)
@@ -2110,7 +2682,7 @@ namespace PackLeader
                 }
                 using (Font f = new Font("Microsoft YaHei UI", 9.5f, isCur ? FontStyle.Bold : FontStyle.Regular))
                 using (SolidBrush tb = new SolidBrush(isCur ? Color.FromArgb(0xF8, 0xFA, 0xFC) : Color.FromArgb(0xD8, 0xE2, 0xF2)))
-                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
+                using (StringFormat sf = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter })
                 {
                     g.DrawString(e.Text, f, tb, new RectangleF(34, 0, e.Item.Width - 38, e.Item.Height), sf);
                 }
@@ -2119,10 +2691,333 @@ namespace PackLeader
 
         private sealed class RateColorTable : ProfessionalColorTable
         {
-            public override Color ToolStripDropDownBackground { get { return Color.FromArgb(0x1A, 0x21, 0x30); } }
-            public override Color MenuBorder { get { return Color.FromArgb(0x36, 0x42, 0x58); } }
-            public override Color MenuItemSelected { get { return Color.FromArgb(0x31, 0x3E, 0x56); } }
+            public override Color ToolStripDropDownBackground { get { return Color.FromArgb(0x18, 0x1E, 0x2B); } }
+            public override Color MenuBorder { get { return Color.FromArgb(0x30, 0x3B, 0x52); } }
+            public override Color MenuItemSelected { get { return Color.FromArgb(0x2F, 0x3D, 0x56); } }
             public override Color MenuItemBorder { get { return Color.Transparent; } }
+        }
+
+        /** 音色选择下拉菜单专属渲染器：分组标题 + 矢量云朵/星光图标 + 单行防折行 + 右侧蓝色勾选 */
+        private sealed class VoiceMenuRenderer : ToolStripProfessionalRenderer
+        {
+            public VoiceMenuRenderer() : base(new RateColorTable()) { }
+
+            protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle r = new Rectangle(0, 0, e.AffectedBounds.Width, e.AffectedBounds.Height);
+                using (SolidBrush bg = new SolidBrush(Color.FromArgb(0x17, 0x1D, 0x28)))
+                {
+                    g.FillRectangle(bg, r);
+                }
+            }
+
+            protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle r = new Rectangle(0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
+                using (Pen p = new Pen(Color.FromArgb(0x30, 0x3B, 0x50), 1f))
+                {
+                    g.DrawRectangle(p, r);
+                }
+            }
+
+            protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                int y = e.Item.Height / 2;
+                using (Pen p = new Pen(Color.FromArgb(0x28, 0x32, 0x44), 1f))
+                {
+                    g.DrawLine(p, 10, y, e.Item.Width - 10, y);
+                }
+            }
+
+            protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+            {
+                ToolStripMenuItem mi = e.Item as ToolStripMenuItem;
+                if (mi == null || !mi.Enabled) return;
+                bool active = mi.Checked;
+                if (!e.Item.Selected && !active) return;
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle r = new Rectangle(4, 2, e.Item.Width - 8, e.Item.Height - 4);
+                Color fill = e.Item.Selected
+                    ? Color.FromArgb(0x2E, 0x3E, 0x58)
+                    : Color.FromArgb(0x23, 0x32, 0x49);
+                using (GraphicsPath gp = RoundRect(r, 8))
+                using (SolidBrush br = new SolidBrush(fill))
+                {
+                    g.FillPath(br, gp);
+                }
+                if (active)
+                {
+                    using (GraphicsPath gp = RoundRect(r, 8))
+                    using (Pen bd = new Pen(Color.FromArgb(0x3B, 0x52, 0x76), 1f))
+                    {
+                        g.DrawPath(bd, gp);
+                    }
+                }
+            }
+
+            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                ToolStripMenuItem mi = e.Item as ToolStripMenuItem;
+                if (mi == null) return;
+
+                // 分组标题行
+                if (string.Equals(mi.Tag as string, "__header__", StringComparison.Ordinal))
+                {
+                    using (Font hf = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Regular))
+                    using (SolidBrush hb = new SolidBrush(Color.FromArgb(0x88, 0x94, 0xA8)))
+                    using (StringFormat hsf = new StringFormat(StringFormatFlags.NoWrap)
+                    {
+                        Alignment = StringAlignment.Near,
+                        LineAlignment = StringAlignment.Center,
+                        Trimming = StringTrimming.EllipsisCharacter,
+                    })
+                    {
+                        g.DrawString(e.Text, hf, hb, new RectangleF(12, 0, e.Item.Width - 24, e.Item.Height), hsf);
+                    }
+                    return;
+                }
+
+                VoiceOptionItem opt = mi.Tag as VoiceOptionItem;
+                bool isCur = mi.Checked;
+                int cy = e.Item.Height / 2;
+                int textLeft = 14;
+                string grp = opt != null ? (opt.Group ?? "") : "";
+
+                if (string.Equals(grp, "cloud", StringComparison.OrdinalIgnoreCase))
+                {
+                    DrawCloudBadge(g, 13, cy);
+                    textLeft = 36;
+                }
+                else if (string.Equals(grp, "neural", StringComparison.OrdinalIgnoreCase))
+                {
+                    DrawSparkleBadge(g, 13, cy);
+                    textLeft = 36;
+                }
+
+                int rightPad = isCur ? 34 : 14;
+                string display = CleanVoiceDisplayLabel(e.Text);
+                using (Font f = new Font("Microsoft YaHei UI", 9.3f, isCur ? FontStyle.Bold : FontStyle.Regular))
+                using (SolidBrush tb = new SolidBrush(isCur ? Color.FromArgb(0xF8, 0xFA, 0xFC) : Color.FromArgb(0xDC, 0xE5, 0xF2)))
+                using (StringFormat sf = new StringFormat(StringFormatFlags.NoWrap)
+                {
+                    Alignment = StringAlignment.Near,
+                    LineAlignment = StringAlignment.Center,
+                    Trimming = StringTrimming.EllipsisCharacter,
+                })
+                {
+                    float w = Math.Max(20f, e.Item.Width - textLeft - rightPad);
+                    g.DrawString(display, f, tb, new RectangleF(textLeft, 0, w, e.Item.Height), sf);
+                }
+
+                if (isCur)
+                {
+                    int rx = e.Item.Width - 25;
+                    using (Pen cp = new Pen(Color.FromArgb(0x60, 0xA5, 0xFA), 1.85f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    {
+                        g.DrawLine(cp, rx, cy, rx + 4, cy + 4);
+                        g.DrawLine(cp, rx + 4, cy + 4, rx + 11, cy - 4);
+                    }
+                }
+            }
+
+            private static string CleanVoiceDisplayLabel(string raw)
+            {
+                if (string.IsNullOrEmpty(raw)) return "";
+                // 去除 GDI+ 无法正确渲染的 Emoji 变体选择符与前缀图标符号，改由矢量图形绘制
+                string s = raw.Replace("\uFE0F", "").Replace("\u2601", "").Replace("\u2728", "");
+                return s.Trim();
+            }
+
+            private static void DrawCloudBadge(Graphics g, int x, int cy)
+            {
+                using (SolidBrush br = new SolidBrush(Color.FromArgb(0xDC, 0xE8, 0xFA)))
+                {
+                    g.FillEllipse(br, x + 0, cy - 2, 8, 7);
+                    g.FillEllipse(br, x + 4, cy - 6, 9, 9);
+                    g.FillEllipse(br, x + 10, cy - 3, 7, 7);
+                    g.FillRectangle(br, x + 3, cy + 1, 11, 4);
+                }
+            }
+
+            private static void DrawSparkleBadge(Graphics g, int x, int cy)
+            {
+                // 主四角星（暖琥珀金，还原网页下拉风格）
+                float mx = x + 9f;
+                float my = cy + 0.5f;
+                PointF[] bigStar = new PointF[]
+                {
+                    new PointF(mx, my - 6.5f),
+                    new PointF(mx + 1.8f, my - 1.8f),
+                    new PointF(mx + 6.5f, my),
+                    new PointF(mx + 1.8f, my + 1.8f),
+                    new PointF(mx, my + 6.5f),
+                    new PointF(mx - 1.8f, my + 1.8f),
+                    new PointF(mx - 6.5f, my),
+                    new PointF(mx - 1.8f, my - 1.8f),
+                };
+                using (SolidBrush sb1 = new SolidBrush(Color.FromArgb(0xFB, 0xBF, 0x24)))
+                {
+                    g.FillPolygon(sb1, bigStar);
+                }
+                // 左上小星光点缀
+                float sx = x + 3f;
+                float sy = cy - 4.5f;
+                PointF[] smallStar = new PointF[]
+                {
+                    new PointF(sx, sy - 2.6f),
+                    new PointF(sx + 0.8f, sy - 0.8f),
+                    new PointF(sx + 2.6f, sy),
+                    new PointF(sx + 0.8f, sy + 0.8f),
+                    new PointF(sx, sy + 2.6f),
+                    new PointF(sx - 0.8f, sy + 0.8f),
+                    new PointF(sx - 2.6f, sy),
+                    new PointF(sx - 0.8f, sy - 0.8f),
+                };
+                using (SolidBrush sb2 = new SolidBrush(Color.FromArgb(0xF5, 0x9E, 0x0B)))
+                {
+                    g.FillPolygon(sb2, smallStar);
+                }
+            }
+        }
+
+        private void BuildVoiceMenu()
+        {
+            if (_rateMenuFont == null) _rateMenuFont = new Font("Microsoft YaHei UI", 9.3f, FontStyle.Regular);
+            _voiceMenu = new ContextMenuStrip();
+            _voiceMenu.Font = _rateMenuFont;
+            _voiceMenu.ShowImageMargin = false;
+            _voiceMenu.ShowCheckMargin = false;
+            _voiceMenu.Padding = new Padding(6, 7, 6, 7);
+            _voiceMenu.BackColor = Color.FromArgb(0x17, 0x1D, 0x28);
+            _voiceMenu.ForeColor = Color.FromArgb(0xE2, 0xE8, 0xF0);
+            _voiceMenu.MaximumSize = new Size(312, 430);
+            _voiceMenu.Renderer = new VoiceMenuRenderer();
+            _voiceMenu.Opening += delegate
+            {
+                _voiceMenuOpen = true;
+                Invalidate();
+                RebuildVoiceMenuItems();
+                ApplyRoundedMenuCorners(_voiceMenu);
+            };
+            _voiceMenu.Closed += delegate
+            {
+                _voiceMenuOpen = false;
+                Invalidate();
+            };
+            RebuildVoiceMenuItems();
+        }
+
+        private void AddVoiceSection(string title, List<VoiceOptionItem> items, bool addTopSep)
+        {
+            if (items == null || items.Count == 0) return;
+            const int itemW = 286;
+            if (addTopSep)
+            {
+                ToolStripSeparator sep = new ToolStripSeparator();
+                sep.AutoSize = false;
+                sep.Size = new Size(itemW, 9);
+                _voiceMenu.Items.Add(sep);
+            }
+            ToolStripMenuItem hdr = new ToolStripMenuItem(title);
+            hdr.Tag = "__header__";
+            hdr.Enabled = false;
+            hdr.AutoSize = false;
+            hdr.Size = new Size(itemW, 25);
+            _voiceMenu.Items.Add(hdr);
+
+            foreach (VoiceOptionItem v in items)
+            {
+                VoiceOptionItem opt = v;
+                bool isCur = string.Equals(opt.Id, _currentVoiceId, StringComparison.OrdinalIgnoreCase);
+                string text = string.IsNullOrWhiteSpace(opt.Label) ? opt.Id : opt.Label;
+                ToolStripMenuItem item = new ToolStripMenuItem(text);
+                item.Tag = opt;
+                item.Checked = isCur;
+                item.AutoSize = false;
+                item.Size = new Size(itemW, 34);
+                item.ForeColor = isCur ? Color.FromArgb(0xF8, 0xFA, 0xFC) : Color.FromArgb(0xDC, 0xE5, 0xF2);
+                item.Click += delegate
+                {
+                    _currentVoiceId = opt.Id;
+                    Invalidate();
+                    if (_onVoiceSelected != null) _onVoiceSelected(opt.Id, opt.Engine);
+                };
+                _voiceMenu.Items.Add(item);
+            }
+        }
+
+        private void RebuildVoiceMenuItems()
+        {
+            if (_voiceMenu == null) return;
+            _voiceMenu.Items.Clear();
+            if (_voices == null || _voices.Count == 0)
+            {
+                ToolStripMenuItem empty = new ToolStripMenuItem("暂无可切换音色");
+                empty.Tag = "__header__";
+                empty.Enabled = false;
+                empty.AutoSize = false;
+                empty.Size = new Size(260, 32);
+                _voiceMenu.Items.Add(empty);
+                return;
+            }
+            List<VoiceOptionItem> cloudList = new List<VoiceOptionItem>();
+            List<VoiceOptionItem> neuralList = new List<VoiceOptionItem>();
+            List<VoiceOptionItem> offlineList = new List<VoiceOptionItem>();
+            foreach (VoiceOptionItem v in _voices)
+            {
+                string grp = (v.Group ?? "").Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(grp))
+                {
+                    if (string.Equals(v.Engine, "cloud", StringComparison.OrdinalIgnoreCase) || (v.Id ?? "").StartsWith("cloud:", StringComparison.OrdinalIgnoreCase))
+                        grp = "cloud";
+                    else if ((v.Label ?? "").IndexOf('✨') >= 0 || ((v.Id ?? "").StartsWith("sapi:", StringComparison.OrdinalIgnoreCase) && (v.Id ?? "").IndexOf("Desktop", StringComparison.OrdinalIgnoreCase) < 0))
+                        grp = "neural";
+                    else
+                        grp = "offline";
+                    v.Group = grp;
+                }
+                if (grp == "cloud") cloudList.Add(v);
+                else if (grp == "neural") neuralList.Add(v);
+                else offlineList.Add(v);
+            }
+
+            bool hasPrev = false;
+            if (cloudList.Count > 0) { AddVoiceSection("在线语音", cloudList, false); hasPrev = true; }
+            if (neuralList.Count > 0) { AddVoiceSection("本机自然语音（离线）", neuralList, hasPrev); hasPrev = true; }
+            if (offlineList.Count > 0) { AddVoiceSection("系统离线语音（断网可用）", offlineList, hasPrev); }
+        }
+
+        private void ShowVoiceDropdown()
+        {
+            if (_voiceMenu == null) BuildVoiceMenu();
+            RebuildVoiceMenuItems();
+            Rectangle btn = _btns[4];
+            int exactH = 16;
+            foreach (ToolStripItem ti in _voiceMenu.Items) exactH += ti.Height;
+            int estH = Math.Min(430, Math.Max(48, exactH));
+            int menuW = 300;
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            Point screenBelow = PointToScreen(new Point(btn.Left, btn.Bottom + 6));
+            int sx = Math.Min(screenBelow.X, wa.Right - menuW - 8);
+            if (sx < wa.Left + 8) sx = wa.Left + 8;
+            if (screenBelow.Y + estH > wa.Bottom)
+            {
+                Point screenAbove = PointToScreen(new Point(btn.Left, btn.Top - estH - 6));
+                _voiceMenu.Show(new Point(sx, Math.Max(wa.Top + 8, screenAbove.Y)));
+            }
+            else
+            {
+                _voiceMenu.Show(new Point(sx, screenBelow.Y));
+            }
         }
 
         private void LayoutButtons()
@@ -2134,10 +3029,11 @@ namespace PackLeader
             _btns[1] = new Rectangle(x, y, 32, h); x += 36;      // 播放/暂停圆形发光按钮
             _btns[2] = new Rectangle(x, y, 26, h); x += 32;      // > 下一章
             _btns[3] = new Rectangle(x, y, 64, h); x += 72;      // 1.0x ▾ 倍速胶囊
-            _btns[4] = new Rectangle(x, y, 32, h); x += 38;      // 桌面歌词按钮
-            _btns[5] = new Rectangle(x, y, 32, h); x += 40;      // 隐藏到托盘按钮
-            _btns[6] = new Rectangle(x, y, 28, h); x += 30;      // 打开主程序
-            _btns[7] = new Rectangle(x, y, 28, h);               // 关闭
+            _btns[4] = new Rectangle(x, y, 34, h); x += 40;      // 音色图标下拉按钮
+            _btns[5] = new Rectangle(x, y, 32, h); x += 38;      // 桌面歌词按钮
+            _btns[6] = new Rectangle(x, y, 32, h); x += 40;      // 隐藏到托盘按钮
+            _btns[7] = new Rectangle(x, y, 28, h); x += 30;      // 进入沉浸式阅读界面
+            _btns[8] = new Rectangle(x, y, 28, h);               // 关闭
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -2324,6 +3220,38 @@ namespace PackLeader
 
                 if (i == 4)
                 {
+                    // 音色切换图标按钮：高清麦克风/声纹图标 + 下拉激活态蓝框
+                    bool activeVoiceBtn = hov || _voiceMenuOpen;
+                    using (GraphicsPath rp = RoundRect(r, 8))
+                    using (SolidBrush br = new SolidBrush(activeVoiceBtn ? Color.FromArgb(0x22, 0x31, 0x4A) : Color.FromArgb(0x1C, 0x23, 0x32)))
+                    using (Pen bd = new Pen(activeVoiceBtn ? Color.FromArgb(0x38, 0xBD, 0xF8) : Color.FromArgb(0x2E, 0x38, 0x4B), activeVoiceBtn ? 1.35f : 1f))
+                    {
+                        g.FillPath(br, rp);
+                        g.DrawPath(bd, rp);
+                    }
+                    Color vFg = activeVoiceBtn ? Color.FromArgb(0x7D, 0xD3, 0xFC) : Color.FromArgb(0xB8, 0xC6, 0xDA);
+                    int mx = cx - 2;
+                    using (Pen p = new Pen(vFg, 1.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    using (GraphicsPath mic = RoundRect(new Rectangle(mx - 3, cy - 7, 6, 9), 3))
+                    {
+                        g.DrawPath(p, mic);
+                        // 麦克风 U 型支架与底座
+                        g.DrawArc(p, mx - 6, cy - 3, 12, 9, 0, 180);
+                        g.DrawLine(p, mx, cy + 6, mx, cy + 8);
+                        g.DrawLine(p, mx - 3, cy + 8, mx + 3, cy + 8);
+                    }
+                    // 右侧小下拉三角提示可展开选择
+                    using (SolidBrush ab = new SolidBrush(activeVoiceBtn ? Color.FromArgb(0x7D, 0xD3, 0xFC) : Color.FromArgb(0x94, 0xA3, 0xB8)))
+                    {
+                        int ax = r.Right - 7;
+                        int ay = cy - 1;
+                        g.FillPolygon(ab, new Point[] { new Point(ax - 2, ay), new Point(ax + 3, ay), new Point(ax, ay + 3) });
+                    }
+                    continue;
+                }
+
+                if (i == 5)
+                {
                     // 独立桌面歌词按钮：开启时琥珀金发光边框 + 聊天气泡字幕图标
                     using (GraphicsPath rp = RoundRect(r, 8))
                     {
@@ -2350,7 +3278,7 @@ namespace PackLeader
                     continue;
                 }
 
-                if (i == 5)
+                if (i == 6)
                 {
                     // 隐藏到托盘卡片按钮
                     using (GraphicsPath rp = RoundRect(r, 8))
@@ -2370,17 +3298,17 @@ namespace PackLeader
                     continue;
                 }
 
-                // 其余轻量图标按钮（0: 上一章, 2: 下一章, 6: 打开主程序, 7: 关闭）
+                // 其余轻量图标按钮（0: 上一章, 2: 下一章, 7: 进入沉浸式阅读界面, 8: 关闭）
                 if (hov)
                 {
                     using (GraphicsPath rp = RoundRect(r, 7))
-                    using (SolidBrush br = new SolidBrush(i == 7 ? Color.FromArgb(0x5A, 0x22, 0x28) : Color.FromArgb(0x26, 0x30, 0x42)))
+                    using (SolidBrush br = new SolidBrush(i == 8 ? Color.FromArgb(0x5A, 0x22, 0x28) : Color.FromArgb(0x26, 0x30, 0x42)))
                     {
                         g.FillPath(br, rp);
                     }
                 }
                 Color fg = hov
-                    ? (i == 7 ? Color.FromArgb(0xFC, 0xA5, 0xA5) : Color.FromArgb(0xF8, 0xFA, 0xFC))
+                    ? (i == 8 ? Color.FromArgb(0xFC, 0xA5, 0xA5) : Color.FromArgb(0xF8, 0xFA, 0xFC))
                     : Color.FromArgb(0x94, 0xA3, 0xB8);
                 if (i == 0)
                 {
@@ -2398,7 +3326,7 @@ namespace PackLeader
                         g.DrawLine(p, cx + 2, cy, cx - 2, cy + 4);
                     }
                 }
-                else if (i == 6)
+                else if (i == 7)
                 {
                     using (Pen p = new Pen(fg, 1.45f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     {
@@ -2409,7 +3337,7 @@ namespace PackLeader
                         g.DrawLine(p, cx - 1, cy + 4, cx - 4, cy + 4);
                     }
                 }
-                else if (i == 7)
+                else if (i == 8)
                 {
                     using (Pen p = new Pen(fg, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     {
@@ -2486,6 +3414,10 @@ namespace PackLeader
                 {
                     ShowRateDropdown();
                 }
+                else if (act == "voice")
+                {
+                    ShowVoiceDropdown();
+                }
                 else
                 {
                     _onAction(act, null);
@@ -2558,6 +3490,7 @@ namespace PackLeader
             {
                 try { if (_animTimer != null) { _animTimer.Stop(); _animTimer.Dispose(); } } catch { }
                 try { if (_rateMenu != null) _rateMenu.Dispose(); } catch { }
+                try { if (_voiceMenu != null) _voiceMenu.Dispose(); } catch { }
                 try { if (_rateMenuFont != null) _rateMenuFont.Dispose(); } catch { }
             }
             base.Dispose(disposing);

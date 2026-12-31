@@ -798,11 +798,13 @@ namespace PackLeader
             _tray.Icon = Icon ?? SystemIcons.Application;
             _tray.Text = TrayTitle();
             _tray.Visible = true;
-            // 托盘单击立即响应（不再等双击超时）；双击行为已取消：事件里的 Clicks==2 直接忽略，
-            // 避免一次双击触发两次单击动作。
+            // 托盘单击立即响应（不再等双击超时）。注意 NotifyIcon 的 MouseClick 事件里
+            // MouseEventArgs.Clicks 恒为 0（WinForms 在 WmMouseUp 里传的是 new MouseEventArgs(button, 0, 0, 0, 0)），
+            // 绝不能写 e.Clicks == 1 的过滤；双击时 WinForms 会用自己的 _doubleClick 抑制第二次 MouseClick，
+            // 所以双击的净效果就是只触发一次单击。
             _tray.MouseClick += delegate(object s, MouseEventArgs e)
             {
-                if (e.Button != MouseButtons.Left || e.Clicks != 1) return;
+                if (e.Button != MouseButtons.Left) return;
                 OnTrayLeftClick();
             };
 

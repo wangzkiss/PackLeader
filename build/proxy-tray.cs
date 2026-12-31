@@ -194,13 +194,15 @@ namespace PackLeaderProxyTray
                 catch { }
             };
 
-            // 单击立即打开网络代理界面；双击行为已取消（Clicks==2 忽略，避免一次双击触发两次）
+            // 单击立即打开网络代理界面。注意 NotifyIcon 的 MouseClick 里 MouseEventArgs.Clicks 恒为 0
+            // （WinForms 在 WmMouseUp 里构造 MouseEventArgs 时固定传 0），不能按 Clicks==1 过滤；
+            // 双击时 WinForms 用自己的 _doubleClick 抑制第二次 MouseClick，双击即等于一次单击。
             _tray = new NotifyIcon();
             _tray.Icon = _tunMode ? _iconTun : _iconNormal;
             _tray.ContextMenuStrip = _menu;
             _tray.MouseClick += delegate(object s, MouseEventArgs ev)
             {
-                if (ev.Button != MouseButtons.Left || ev.Clicks != 1) return;
+                if (ev.Button != MouseButtons.Left) return;
                 OpenProxyWindow();
             };
             _tray.Visible = true;

@@ -67,6 +67,7 @@ namespace PackLeaderProxyTray
         private ContextMenuStrip _menu;
         private Font _menuFont;
         private System.Windows.Forms.Timer _pollTimer;
+        private System.Windows.Forms.Timer _trayClickTimer;
 
         private ToolStripMenuItem _hdrItem;
         private ToolStripMenuItem _ruleItem;
@@ -194,15 +195,27 @@ namespace PackLeaderProxyTray
                 catch { }
             };
 
+            _trayClickTimer = new System.Windows.Forms.Timer();
+            _trayClickTimer.Interval = Math.Max(180, Math.Min(280, SystemInformation.DoubleClickTime));
+            _trayClickTimer.Tick += delegate
+            {
+                _trayClickTimer.Stop();
+                OpenProxyWindow();
+            };
+
             _tray = new NotifyIcon();
             _tray.Icon = _tunMode ? _iconTun : _iconNormal;
             _tray.ContextMenuStrip = _menu;
             _tray.MouseClick += delegate(object s, MouseEventArgs ev)
             {
-                if (ev.Button == MouseButtons.Left)
-                {
-                    OpenProxyWindow();
-                }
+                if (ev.Button != MouseButtons.Left || ev.Clicks != 1) return;
+                _trayClickTimer.Stop();
+                _trayClickTimer.Start();
+            };
+            _tray.DoubleClick += delegate
+            {
+                if (_trayClickTimer != null) _trayClickTimer.Stop();
+                LaunchOrActivateMainApp(false);
             };
             _tray.Visible = true;
         }
@@ -306,15 +319,60 @@ namespace PackLeaderProxyTray
             catch { }
         }
 
-        private void OpenProxyWindow()
+        private static IntPtr ReadDeskHwnd()
         {
             try
             {
+                string p = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "PackLeader",
+                    "desk-hwnd.txt");
+                if (!File.Exists(p)) return IntPtr.Zero;
+                long v;
+                if (!long.TryParse(File.ReadAllText(p, Encoding.ASCII).Trim(), out v) || v == 0) return IntPtr.Zero;
+                IntPtr h = new IntPtr(v);
+                return IsWindow(h) ? h : IntPtr.Zero;
+            }
+            catch { return IntPtr.Zero; }
+        }
+
+        private string ResolveMainAppExe()
+        {
+            if (!string.IsNullOrEmpty(_appExe) && File.Exists(_appExe)) return _appExe;
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string[] candidates = new string[]
+            {
+                Path.Combine(localApp, "Programs", "PackLeader", "PackLeader.exe"),
+                Path.Combine(localApp, "Programs", "PackLeader", "desk", "PackLeaderDesk.exe"),
+            };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (File.Exists(candidates[i])) return candidates[i];
+            }
+            return null;
+        }
+
+        private void OpenProxyWindow()
+        {
+            string stamp = DateTime.UtcNow.Ticks.ToString();
+            // 同时写到当前 _proxyDir 与固定目录 %LOCALAPPDATA%\PackLeader\proxy\，防止自定义 --data-dir 漏收信号
+            try
+            {
                 Directory.CreateDirectory(_proxyDir);
-                File.WriteAllText(
-                    Path.Combine(_proxyDir, "open-proxy.sig"),
-                    DateTime.UtcNow.Ticks.ToString(),
-                    Encoding.UTF8);
+                File.WriteAllText(Path.Combine(_proxyDir, "open-proxy.sig"), stamp, Encoding.UTF8);
+            }
+            catch { }
+            try
+            {
+                string fixedDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "PackLeader",
+                    "proxy");
+                if (!string.Equals(fixedDir, _proxyDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    Directory.CreateDirectory(fixedDir);
+                    File.WriteAllText(Path.Combine(fixedDir, "open-proxy.sig"), stamp, Encoding.UTF8);
+                }
             }
             catch { }
             LaunchOrActivateMainApp(true);
@@ -326,12 +384,22 @@ namespace PackLeaderProxyTray
             {
                 // 若主程序已在运行：
                 //   - forProxyOnly=true 时仅靠 open-proxy.sig 唤醒独立网络代理窗口（避免把隐藏在托盘的主窗口也一并抢焦点拉出）；
-                //   - forProxyOnly=false 时直接激活显示主窗口。
+                //   - forProxyOnly=false 时优先通过 desk-hwnd.txt 直接唤醒并置前隐藏的主窗口。
+                uint actMsg = RegisterWindowMessage("PackLeaderActivate");
+                IntPtr deskHwnd = ReadDeskHwnd();
+                if (deskHwnd != IntPtr.Zero)
+                {
+                    if (forProxyOnly) return;
+                    try { ShowWindow(deskHwnd, 9); } catch { } // SW_RESTORE
+                    try { SetForegroundWindow(deskHwnd); } catch { }
+                    try { PostMessage(deskHwnd, actMsg, IntPtr.Zero, IntPtr.Zero); } catch { }
+                    return;
+                }
                 Process[] desks = Process.GetProcessesByName("PackLeaderDesk");
                 if (desks != null && desks.Length > 0)
                 {
                     if (forProxyOnly) return;
-                    PostMessage(HWND_BROADCAST, RegisterWindowMessage("PackLeaderActivate"), IntPtr.Zero, IntPtr.Zero);
+                    PostMessage(HWND_BROADCAST, actMsg, IntPtr.Zero, IntPtr.Zero);
                     foreach (Process p in desks)
                     {
                         if (p.MainWindowHandle != IntPtr.Zero)
@@ -344,12 +412,13 @@ namespace PackLeaderProxyTray
                     return;
                 }
 
-                if (!string.IsNullOrEmpty(_appExe) && File.Exists(_appExe))
+                string exe = ResolveMainAppExe();
+                if (!string.IsNullOrEmpty(exe))
                 {
-                    Process.Start(new ProcessStartInfo(_appExe)
+                    Process.Start(new ProcessStartInfo(exe)
                     {
                         Arguments = forProxyOnly ? "--tray" : "",
-                        WorkingDirectory = Path.GetDirectoryName(_appExe) ?? "",
+                        WorkingDirectory = Path.GetDirectoryName(exe) ?? "",
                         UseShellExecute = true,
                     });
                 }
@@ -492,6 +561,7 @@ namespace PackLeaderProxyTray
         private void ExitCleanly()
         {
             try { if (_pollTimer != null) _pollTimer.Stop(); } catch { }
+            try { if (_trayClickTimer != null) { _trayClickTimer.Stop(); _trayClickTimer.Dispose(); _trayClickTimer = null; } } catch { }
             try { if (_tray != null) _tray.Visible = false; } catch { }
             ExitThread();
         }
@@ -645,6 +715,9 @@ namespace PackLeaderProxyTray
 
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern uint RegisterWindowMessage(string name);

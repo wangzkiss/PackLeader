@@ -127,6 +127,7 @@ namespace PackLeader
 
         private System.Windows.Forms.Timer _uiTimer;
         private System.Windows.Forms.Timer _sigTimer;
+        private System.Windows.Forms.Timer _trayClickTimer;
 
         // 播放状态
         private int _runId = 0;
@@ -184,6 +185,9 @@ namespace PackLeader
 
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
 
         private static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
 
@@ -1881,16 +1885,61 @@ namespace PackLeader
             OpenMainApp();
         }
 
+        private static IntPtr ReadDeskHwnd()
+        {
+            try
+            {
+                string p = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "PackLeader",
+                    "desk-hwnd.txt");
+                if (!File.Exists(p)) return IntPtr.Zero;
+                long v;
+                if (!long.TryParse(File.ReadAllText(p, Encoding.ASCII).Trim(), out v) || v == 0) return IntPtr.Zero;
+                IntPtr h = new IntPtr(v);
+                return IsWindow(h) ? h : IntPtr.Zero;
+            }
+            catch { return IntPtr.Zero; }
+        }
+
+        private string ResolveMainAppExe()
+        {
+            if (_session != null && !string.IsNullOrWhiteSpace(_session.AppExe) && File.Exists(_session.AppExe))
+            {
+                return _session.AppExe;
+            }
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string[] candidates = new string[]
+            {
+                Path.Combine(localApp, "Programs", "PackLeader", "PackLeader.exe"),
+                Path.Combine(localApp, "Programs", "PackLeader", "desk", "PackLeaderDesk.exe"),
+            };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (File.Exists(candidates[i])) return candidates[i];
+            }
+            return null;
+        }
+
         private void OpenMainApp()
         {
             try
             {
                 SaveProgressNow();
-                // 优先唤醒已运行的 PackLeaderDesk 实例（包括隐藏在托盘里的实例），避免启动重复主进程
+                uint actMsg = RegisterWindowMessage("PackLeaderActivate");
+                // 优先通过 desk-hwnd.txt 拿到隐藏主窗口的真实 HWND（Process.MainWindowHandle 在 Hide() 后为 0）
+                IntPtr deskHwnd = ReadDeskHwnd();
+                if (deskHwnd != IntPtr.Zero)
+                {
+                    try { ShowWindow(deskHwnd, 9); } catch { } // SW_RESTORE
+                    try { SetForegroundWindow(deskHwnd); } catch { }
+                    try { PostMessage(deskHwnd, actMsg, IntPtr.Zero, IntPtr.Zero); } catch { }
+                    return;
+                }
                 Process[] desks = Process.GetProcessesByName("PackLeaderDesk");
                 if (desks != null && desks.Length > 0)
                 {
-                    PostMessage(HWND_BROADCAST, RegisterWindowMessage("PackLeaderActivate"), IntPtr.Zero, IntPtr.Zero);
+                    PostMessage(HWND_BROADCAST, actMsg, IntPtr.Zero, IntPtr.Zero);
                     foreach (Process p in desks)
                     {
                         try
@@ -1906,11 +1955,12 @@ namespace PackLeader
                     }
                     return;
                 }
-                if (!string.IsNullOrWhiteSpace(_session.AppExe) && File.Exists(_session.AppExe))
+                string exe = ResolveMainAppExe();
+                if (!string.IsNullOrEmpty(exe))
                 {
-                    Process.Start(new ProcessStartInfo(_session.AppExe)
+                    Process.Start(new ProcessStartInfo(exe)
                     {
-                        WorkingDirectory = Path.GetDirectoryName(_session.AppExe) ?? "",
+                        WorkingDirectory = Path.GetDirectoryName(exe) ?? "",
                         UseShellExecute = true,
                     });
                 }
@@ -1979,6 +2029,18 @@ namespace PackLeader
                 catch { }
             };
 
+            _trayClickTimer = new System.Windows.Forms.Timer();
+            _trayClickTimer.Interval = Math.Max(180, Math.Min(280, SystemInformation.DoubleClickTime));
+            _trayClickTimer.Tick += delegate
+            {
+                _trayClickTimer.Stop();
+                if (_miniForm != null && !_miniForm.IsDisposed)
+                {
+                    if (_miniForm.Visible) { _inTray = true; _miniForm.Hide(); }
+                    else { _inTray = false; _miniForm.ShowInactive(); }
+                }
+            };
+
             _tray = new NotifyIcon();
             _tray.Icon = _iconPlay;
             _tray.Text = "PackLeader 独立朗读播放器";
@@ -1986,13 +2048,15 @@ namespace PackLeader
             _tray.Visible = true;
             _tray.MouseClick += delegate(object s, MouseEventArgs ev)
             {
-                if (ev.Button == MouseButtons.Left && _miniForm != null && !_miniForm.IsDisposed)
-                {
-                    if (_miniForm.Visible) { _inTray = true; _miniForm.Hide(); }
-                    else { _inTray = false; _miniForm.ShowInactive(); }
-                }
+                if (ev.Button != MouseButtons.Left || ev.Clicks != 1) return;
+                _trayClickTimer.Stop();
+                _trayClickTimer.Start();
             };
-            _tray.DoubleClick += delegate { OpenImmersiveReader(); };
+            _tray.DoubleClick += delegate
+            {
+                if (_trayClickTimer != null) _trayClickTimer.Stop();
+                OpenImmersiveReader();
+            };
         }
 
         private ToolStripMenuItem MakeItem(string text, EventHandler onClick)
@@ -2025,6 +2089,7 @@ namespace PackLeader
             StopAudioOnly();
             try { if (_uiTimer != null) { _uiTimer.Stop(); _uiTimer.Dispose(); _uiTimer = null; } } catch { }
             try { if (_sigTimer != null) { _sigTimer.Stop(); _sigTimer.Dispose(); _sigTimer = null; } } catch { }
+            try { if (_trayClickTimer != null) { _trayClickTimer.Stop(); _trayClickTimer.Dispose(); _trayClickTimer = null; } } catch { }
             try { if (_lyricForm != null && !_lyricForm.IsDisposed) { _lyricForm.Close(); _lyricForm.Dispose(); } } catch { }
             try { if (_miniForm != null && !_miniForm.IsDisposed) { _miniForm.Close(); _miniForm.Dispose(); } } catch { }
             _sapiStopping = true;

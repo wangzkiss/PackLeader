@@ -591,6 +591,9 @@ namespace PackLeader
         }
 
         private NotifyIcon _tray;
+        private System.Windows.Forms.Timer _trayClickTimer;
+        private bool _pendingOpenSettings;
+        private bool _wasMaximizedBeforeHide;
         private MiniPlayerForm _miniPlayer;
         private bool _exiting;
         private System.Windows.Forms.Timer _resTimer;
@@ -692,8 +695,13 @@ namespace PackLeader
 
         private void OpenSettingsFromTray()
         {
+            if (!_webReady || _web == null || _web.CoreWebView2 == null)
+            {
+                _pendingOpenSettings = true;
+                Restore();
+                return;
+            }
             Restore();
-            if (_web == null || _web.CoreWebView2 == null) return;
             try { _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"open-settings\"}"); } catch { }
         }
 
@@ -731,8 +739,13 @@ namespace PackLeader
                 }
                 else if (_dataRepairWin != null && !_dataRepairWin.IsDisposed && _dataRepairWin.IsMinimizedToTray)
                 {
-                    string combined = "PackLeader · 数据补数工作台已最小化";
+                    string combined = "PackLeader · 数据补数工作台已最小化 (单击恢复)";
                     _tray.Text = combined.Length <= 60 ? combined : combined.Substring(0, 60);
+                }
+                else if (!Visible)
+                {
+                    string combined = baseTitle + " (单击打开主窗口)";
+                    _tray.Text = combined.Length <= 63 ? combined : combined.Substring(0, 63);
                 }
                 else
                 {
@@ -748,16 +761,37 @@ namespace PackLeader
             _tray.Icon = Icon ?? SystemIcons.Application;
             _tray.Text = TrayTitle();
             _tray.Visible = true;
-            _tray.MouseClick += delegate(object s, MouseEventArgs e)
+            _trayClickTimer = new System.Windows.Forms.Timer();
+            _trayClickTimer.Interval = Math.Max(180, Math.Min(280, SystemInformation.DoubleClickTime));
+            _trayClickTimer.Tick += delegate
             {
-                if (e.Button == MouseButtons.Left &&
-                    _miniPlayer != null && !_miniPlayer.IsDisposed &&
+                _trayClickTimer.Stop();
+                if (_miniPlayer != null && !_miniPlayer.IsDisposed &&
                     _miniPlayer.IsSessionActive && _miniPlayer.IsMinimizedToTray)
                 {
                     _miniPlayer.RestoreFromTray();
                 }
+                else if (_dataRepairWin != null && !_dataRepairWin.IsDisposed && _dataRepairWin.IsMinimizedToTray)
+                {
+                    _dataRepairWin.RestoreFromTray();
+                }
+                else
+                {
+                    Restore();
+                }
             };
-            _tray.DoubleClick += delegate { Restore(); };
+
+            _tray.MouseClick += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left || e.Clicks != 1) return;
+                _trayClickTimer.Stop();
+                _trayClickTimer.Start();
+            };
+            _tray.DoubleClick += delegate
+            {
+                if (_trayClickTimer != null) _trayClickTimer.Stop();
+                Restore();
+            };
 
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Renderer = new DarkTrayMenuRenderer();
@@ -1129,8 +1163,9 @@ namespace PackLeader
 
         private void Restore()
         {
-            // 冷启动前端尚未就绪时不要提前把 Opacity 置 1（否则会直接暴露未渲染完的全黑 WebView2 底色）
-            if (!_webReady)
+            // 冷启动前端尚未就绪且从未显现时，暂挂到 web-ready 再显现（避免暴露未渲染的黑屏）；
+            // 若已经 reveal 过（例如 1.5s 兜底显现后再关到托盘），直接恢复，避免永久失效。
+            if (!_webReady && !_revealed)
             {
                 _restoreOnReady = true;
                 return;
@@ -1146,12 +1181,33 @@ namespace PackLeader
                 }
             }
             catch { }
+            bool needRefresh = !Visible || WindowState == FormWindowState.Minimized || Opacity < 1;
             if (Opacity < 1) Opacity = 1;
-            if (!Visible) Show();
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            if (!Visible)
+            {
+                Show();
+                try { ShowWindow(Handle, 5); } catch { } // SW_SHOW
+            }
+            if (WindowState == FormWindowState.Minimized)
+            {
+                WindowState = _wasMaximizedBeforeHide ? FormWindowState.Maximized : FormWindowState.Normal;
+            }
+            else if (_wasMaximizedBeforeHide && WindowState != FormWindowState.Maximized)
+            {
+                WindowState = FormWindowState.Maximized;
+            }
+            // 跨进程广播激活时 Windows 前台锁可能拒绝普通 SetForegroundWindow，用短暂 TopMost 置前兜底
+            try
+            {
+                bool prevTop = TopMost;
+                TopMost = true;
+                TopMost = prevTop;
+            }
+            catch { }
             Activate();
             SetForegroundWindow(Handle);
-            RefreshWebViewSurface();
+            if (needRefresh) RefreshWebViewSurface();
+            UpdateTrayText();
         }
 
         // 第二个实例（launcher 的单实例互斥）会把 PackLeaderActivate 广播过来：
@@ -1171,8 +1227,11 @@ namespace PackLeader
                 // 双击外部 .md 文件时仅弹出独立预览窗口，主界面保持后台隐藏/原状态不强行拉出
                 if (!IsMarkdownFile(opened))
                 {
-                    Restore();
-                    ConsumeOpenImmersiveSignal();
+                    // ConsumeOpenImmersiveSignal 内部会调用 Restore()，避免连调两次造成双倍重绘闪烁
+                    if (!ConsumeOpenImmersiveSignal())
+                    {
+                        Restore();
+                    }
                 }
             }
             if (m.Msg == WM_NCHITTEST && m.Result == (IntPtr)HTCLIENT)
@@ -1200,6 +1259,9 @@ namespace PackLeader
 
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
         [DllImport("user32.dll")]
         private static extern bool ReleaseCapture();
@@ -1267,6 +1329,11 @@ namespace PackLeader
                     FlushPendingOpenFile();
                     EnsurePlayerPollTimer();
                     ConsumeOpenImmersiveSignal();
+                    if (_pendingOpenSettings && _web != null && _web.CoreWebView2 != null)
+                    {
+                        _pendingOpenSettings = false;
+                        try { _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"open-settings\"}"); } catch { }
+                    }
                     return;
                 }
                 if (t == "register-file-assoc") { HandleRegisterFileAssoc(); return; }
@@ -2190,22 +2257,23 @@ namespace PackLeader
             catch (Exception ex) { Log("player-cmd: " + ex.Message); }
         }
 
-        private void ConsumeOpenImmersiveSignal()
+        private bool ConsumeOpenImmersiveSignal()
         {
             try
             {
-                if (!_webReady || _web == null || _web.CoreWebView2 == null) return;
+                if (!_webReady || _web == null || _web.CoreWebView2 == null) return false;
                 string dir = PlayerRuntimeDir();
                 string sigFile = Path.Combine(dir, "open-immersive.sig");
-                if (!File.Exists(sigFile)) return;
+                if (!File.Exists(sigFile)) return false;
                 try { File.Delete(sigFile); } catch { }
                 Restore();
                 string progFile = Path.Combine(dir, "last-playback.json");
                 string raw = File.Exists(progFile) ? File.ReadAllText(progFile, Encoding.UTF8).Trim() : "";
                 string recJson = raw.StartsWith("{") ? raw : "null";
                 _web.CoreWebView2.PostWebMessageAsJson("{\"t\":\"player-open-immersive\",\"record\":" + recJson + "}");
+                return true;
             }
-            catch (Exception ex) { Log("open-immersive: " + ex.Message); }
+            catch (Exception ex) { Log("open-immersive: " + ex.Message); return false; }
         }
 
         private static string[] ProxySignalDirs()
@@ -2599,13 +2667,18 @@ namespace PackLeader
         private void OnClosing(object sender, FormClosingEventArgs e)
         {
             SaveWindowBounds();
-            if (!_exiting && _tray != null && e.CloseReason == CloseReason.UserClosing)
+            // 即使启动早期 _tray 尚未创建完毕，用户点关闭也应隐藏到托盘并补建托盘，绝不误杀 host 退出
+            if (!_exiting && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
+                _wasMaximizedBeforeHide = (WindowState == FormWindowState.Maximized);
                 Hide();
+                DeferredInit();
+                UpdateTrayText();
                 return;
             }
             _closing = true;
+            try { if (_trayClickTimer != null) { _trayClickTimer.Stop(); _trayClickTimer.Dispose(); _trayClickTimer = null; } } catch { }
             try { if (_saveBoundsTimer != null) { _saveBoundsTimer.Stop(); _saveBoundsTimer.Dispose(); _saveBoundsTimer = null; } } catch { }
             try { if (_playerPollTimer != null) { _playerPollTimer.Stop(); _playerPollTimer.Dispose(); _playerPollTimer = null; } } catch { }
             try { if (_viewerWin != null && !_viewerWin.IsDisposed) _viewerWin.Close(); } catch { }

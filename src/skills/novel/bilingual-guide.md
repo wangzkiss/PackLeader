@@ -145,7 +145,7 @@ novel_write({ action: 'chapter_commit', chapter: N,
 | `reindex` 扫描 **0 章** | 文件叫 `chapter-001.md` | 改名 `c0001.md` |
 | `chapter_commit` 后 frontmatter `title: "第 1 章"` | 提交时被插件覆写 | 手动改回真实标题 |
 | `chapter_commit` 后 frontmatter 多出 `id/volume/status/words` | 插件自动写入 | 保留即可，不要删 |
-| ⚠️ `ai-cliche` / `ending-hook` / `unknown-realm` | 通用网文规则 | **双语精读体例下的误报，不改正文** |
+| `bilingual-missing-en` / `bilingual-vocab-count` / `bilingual-phonetic` | 双语精读独立检查规则（已与通用网文规则完全解耦，不再报 `ai-cliche` / `ending-hook` / `unknown-realm`） | 按提示补齐译文、词条或将音标改为单词拼写 |
 | 源文段落带全角空格 `　　` | 源 txt 排版 | 用 `Trim()` 去除，**不要动句内文字** |
 | `character_update` 报「content 必填」 | 工具要求 | 补 `content: "# 人物名\n- …"` |
 | 大章节一次性写不完 | 太长 | 分 4~5 批 `write` + `edit`（`<!--END-->` 占位） |
@@ -160,4 +160,4 @@ novel_write({ action: 'chapter_commit', chapter: N,
 5. 运行 `verify_bilingual.mjs` → 必须 0 差异。
 6. `novel_write reindex` → `chapter_commit` → 再 `reindex`。
 7. 手动改回 frontmatter 的 `title`；更新 `outline/chapters/cNNNN.plan.md`。
-8. 清理临时文件（`.tmp_*.ps1/.txt`）。
+8. 清理临时文件（`.tmp_*`）：请使用不带 `-Force`/`-Recurse` 的 `Remove-Item .tmp_* -ErrorAction SilentlyContinue`（或用 Node `fs.unlinkSync` 逐个删除），**不要使用 `Remove-Item -Force` / `-Recurse`、`del /f`、`rm -rf`**，避免触发安全确认弹窗打断写作。

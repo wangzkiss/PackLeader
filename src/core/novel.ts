@@ -880,7 +880,176 @@ function parseForbiddenWords(text: string): string[] {
   return out
 }
 
-/** 确定性规则一致性检查（零 token） */
+/** 判断当前工程/章节是否属于「中英双语精读」模式（与长篇网文写作走完全独立的检查规则，避免规则冲突） */
+export function isBilingualProject(meta: NovelMeta | null, body = ''): boolean {
+  if (meta) {
+    const genres = Array.isArray(meta.genre) ? meta.genre.join(' ') : ''
+    if (/双语|精读|bilingual/i.test(genres)) return true
+    if (/中英双语|双语精读|bilingual/i.test(meta.title || '')) return true
+    if (/学英语|英语精读|bilingual/i.test(meta.audience || '')) return true
+  }
+  if (body) {
+    const vocabHits = body.match(/\*\*词汇精解\*\*/g)?.length ?? 0
+    const quoteHits = body.match(/^\s*>\s*[A-Za-z["'‘“（(]/gm)?.length ?? 0
+    if (vocabHits >= 1 && quoteHits >= 1) return true
+  }
+  return false
+}
+
+/** 中英双语精读专属确定性规则检查（独立于长篇网文规则，不检查 ai-cliche / ending-hook / unknown-realm / word-count 等） */
+async function checkBilingualChapterText(
+  novelDir: string,
+  chapterNum: number,
+  body: string,
+  opts: { closeThreads?: string[] } = {},
+): Promise<LintIssue[]> {
+  const issues: LintIssue[] = []
+  const cid = formatChapterId(chapterNum)
+
+  // 1. 专有名词 / 译名统一检查（沿用 bible/glossary.md）
+  const glossary = parseGlossaryRules(await readTextSafe(join(novelDir, 'bible/glossary.md')))
+  for (const g of glossary) {
+    for (const w of g.wrong) {
+      if (body.includes(w)) {
+        issues.push({
+          level: 'error',
+          rule: 'glossary',
+          chapter: cid,
+          message: `译名/专有名词疑似错写：「${w}」应为「${g.standard}」`,
+        })
+      }
+    }
+  }
+
+  // 2. 伏笔关闭合法性检查（若提交时传了 closeThreads）
+  if (opts.closeThreads?.length) {
+    const threads = await readJsonSafe<NovelThread[]>(join(novelDir, 'memory/threads.json'), [])
+    const byId = new Map(threads.map((t) => [t.id, t]))
+    const byTitle = new Map(threads.map((t) => [t.title, t]))
+    for (const tid of opts.closeThreads) {
+      const hit = byId.get(tid) ?? byTitle.get(tid)
+      if (!hit) {
+        issues.push({ level: 'error', rule: 'thread-missing', chapter: cid, message: `试图关闭不存在的伏笔：${tid}` })
+      } else if (hit.status === 'closed') {
+        issues.push({ level: 'error', rule: 'thread-closed', chapter: cid, message: `伏笔 ${hit.id}（${hit.title}）已在 ${hit.closedAt || '此前'} 关闭，不能重复关闭` })
+      }
+    }
+  }
+
+  // 3. 双语三层体例解析检查：中文原句 → > 英文译文 → **词汇精解**（词条 ≥ 2，无音标 /.../）
+  const lines = body.replace(/\r\n/g, '\n').split('\n')
+  let blockCount = 0
+  let missingEnBlocks = 0
+  let lowVocabBlocks = 0
+  let phoneticHits = 0
+  const phoneticSamples: string[] = []
+
+  let inHeader = true
+  let curHasZh = false
+  let curHasEn = false
+  let curInVocab = false
+  let curVocabCount = 0
+
+  const flushBlock = () => {
+    if (!curHasZh) return
+    blockCount++
+    if (!curHasEn) missingEnBlocks++
+    if (curVocabCount < 2) lowVocabBlocks++
+    curHasZh = false
+    curHasEn = false
+    curInVocab = false
+    curVocabCount = 0
+  }
+
+  for (const rawLine of lines) {
+    const t = rawLine.trim()
+    if (!t) continue
+    // 跳过文件头的一级标题与紧跟的体例说明 blockquote
+    if (inHeader) {
+      if (t.startsWith('# ')) continue
+      if (t.startsWith('>') && !curHasZh) continue
+      if (/^[-*_]{3,}$/.test(t)) {
+        inHeader = false
+        continue
+      }
+      inHeader = false
+    }
+    if (/^[-*_]{3,}$/.test(t)) {
+      flushBlock()
+      continue
+    }
+    // 兼容旧版段落/句序标题行
+    if (/^#{2,4}\s+/.test(t)) {
+      flushBlock()
+      continue
+    }
+    if (t.startsWith('**词汇精解**') || t === '词汇精解') {
+      curInVocab = true
+      continue
+    }
+    if (curInVocab && /^[-*•]\s+/.test(t)) {
+      curVocabCount++
+      // 检查是否残留音标 /.../（排除 URL 如 http:// 或常见斜杠短语，匹配 IPA/音标字符）
+      const ipaMatch = t.match(/\/[^/\s]{2,32}\//)
+      if (ipaMatch && !/https?:\/\//.test(t) && /[ˈˌəɪʊɔɑæɛɜθðʃʒŋːa-zA-Z]/.test(ipaMatch[0])) {
+        phoneticHits++
+        if (phoneticSamples.length < 3) phoneticSamples.push(ipaMatch[0])
+      }
+      continue
+    }
+    if (t.startsWith('>')) {
+      const enText = t.replace(/^>+\s*/, '').trim()
+      if (enText) curHasEn = true
+      curInVocab = false
+      continue
+    }
+    // 新的中文原句开始：若上一句已有译文或词条，先结算上一块
+    if (curHasZh && (curHasEn || curInVocab || curVocabCount > 0)) {
+      flushBlock()
+    }
+    curHasZh = true
+    curInVocab = false
+  }
+  flushBlock()
+
+  if (blockCount === 0) {
+    issues.push({
+      level: 'error',
+      rule: 'bilingual-empty',
+      chapter: cid,
+      message: '未检测到双语三层句块（中文原句 → > 英文译文 → **词汇精解**），请检查章节格式',
+    })
+  } else {
+    if (missingEnBlocks > 0) {
+      issues.push({
+        level: 'error',
+        rule: 'bilingual-missing-en',
+        chapter: cid,
+        message: `有 ${missingEnBlocks} 个中文句块缺少「> 英文译文」行（共 ${blockCount} 块）`,
+      })
+    }
+    if (lowVocabBlocks > 0) {
+      issues.push({
+        level: 'warn',
+        rule: 'bilingual-vocab-count',
+        chapter: cid,
+        message: `有 ${lowVocabBlocks} 个句块的「**词汇精解**」词条少于 2 条（共 ${blockCount} 块）`,
+      })
+    }
+    if (phoneticHits > 0) {
+      issues.push({
+        level: 'warn',
+        rule: 'bilingual-phonetic',
+        chapter: cid,
+        message: `词汇精解中检测到 ${phoneticHits} 处音标（如 ${phoneticSamples.join('、')}），请改为括号内单词拼写（如（w-o-r-d））`,
+      })
+    }
+  }
+
+  return issues
+}
+
+/** 确定性规则一致性检查（零 token；自动区分「中英双语精读」与「长篇网文写作」两套独立规则） */
 export async function checkChapterText(
   novelDir: string,
   chapterNum: number,
@@ -890,6 +1059,9 @@ export async function checkChapterText(
   const issues: LintIssue[] = []
   const cid = formatChapterId(chapterNum)
   const meta = await readMeta(novelDir)
+  if (isBilingualProject(meta, body)) {
+    return checkBilingualChapterText(novelDir, chapterNum, body, { closeThreads: opts.closeThreads })
+  }
   const words = countWords(body)
 
   if (meta) {

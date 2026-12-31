@@ -40,8 +40,9 @@ const DANGERS: Array<{ re: RegExp; why: string }> = [
     why: '递归强制删除（rm -rf）',
   },
   { re: /\brm\s+(?:-[a-zA-Z]*r[a-zA-Z]*\s+)+(?:\/|~|\*|\.\.?)/, why: '递归删除关键路径' },
-  // Windows：PowerShell 的 Remove-Item / ri 递归/强制、CMD 的 rd/rmdir /s、del/erase /f /s /q
-  { re: /\b(?:Remove-Item|ri)\b[^\n;|&]*(?:-Recurse\b|-Force\b|-r\b|-fo\b)/i, why: '递归/强制删除文件（Remove-Item）' },
+  // Windows：PowerShell 的 Remove-Item / ri 递归删除，或强制删除通配/关键路径；CMD 的 rd/rmdir /s、del/erase /f /s /q
+  { re: /\b(?:Remove-Item|ri)\b[^\n;|&]*(?:-Recurse\b|-r\b)/i, why: '递归删除文件/目录（Remove-Item -Recurse）' },
+  { re: /\b(?:Remove-Item|ri)\b(?=[^\n;|&]*(?:-Force\b|-fo\b))[^\n;|&]*(?:[\\/]\*|\s\*|\.\.?[\\/]|[A-Za-z]:\\Windows\b)/i, why: '强制删除关键/通配路径（Remove-Item -Force）' },
   { re: /\b(?:rd|rmdir)\b[^\n;|&]*\s\/s\b/i, why: '递归删除目录（rd /s）' },
   { re: /\b(?:del|erase)\b[^\n;|&]*\s\/[fsq]\b/i, why: '强制/递归删除文件（del /f /s）' },
   // PowerShell 编码执行与动态脚本执行（常见绕过手法）

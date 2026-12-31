@@ -605,9 +605,12 @@ export function createNovelTools(opts: {
             storyTime: optString(args, 'story_time'),
             status: statusRaw === 'reviewed' ? 'reviewed' : 'draft',
           })
+          const isBilingualIssue = res.issues.some((it) => it.rule.startsWith('bilingual-'))
           const mustFix = res.issues.some((it) => it.level === 'error' || it.level === 'warn' || it.rule === 'ai-cliche' || it.rule === 'local-repeat')
           const fixHint = mustFix
-            ? '\n[提交前必做] 检测到上述规则、拼接重复或节奏问题（含 ai-cliche / local-repeat），请先针对对应段落局部改写并通读前后衔接，重新调用 chapter_write 验证消除后再 chapter_commit。'
+            ? isBilingualIssue
+              ? '\n[提交前必做] 检测到上述双语精读体例问题（缺译文 / 词条不足 / 音标残留），请按三层对照格式修正后重新调用 chapter_write 验证再 chapter_commit。'
+              : '\n[提交前必做] 检测到上述规则、拼接重复或节奏问题（含 ai-cliche / local-repeat），请先针对对应段落局部改写并通读前后衔接，重新调用 chapter_write 验证消除后再 chapter_commit。'
             : ''
           return {
             content: `已写入章节草稿 ${res.id}《${title}》（${res.words} 字）→ ${res.path}\n${formatIssues(res.issues)}${fixHint}`,

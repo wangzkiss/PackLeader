@@ -1764,12 +1764,14 @@
 
 
 /* ---------- 插件浏览器（3 列收缩卡片网格 + 选中展开配置 + 保存收缩） ---------- */
-.settings.skills-modal {
+.settings.skills-modal,
+.settings.general-modal {
   width: min(1040px, 92vw);
   max-height: min(86vh, 800px);
 }
 
-.skills-modal .settings-title {
+.skills-modal .settings-title,
+.general-modal .settings-title {
   display: flex;
   align-items: center;
   gap: 14px;
@@ -2362,4 +2364,19 @@
 :root[data-theme='light'] .plg-collapse-btn,
 :root[data-theme='light'] .plg-btn-cancel {
   color: #334155;
+}
+
+/* 通用设置展开态内嵌表单微调 */
+.gen-exp-body {
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.gen-exp-body .gen-card {
+  margin: 0;
+  border-radius: 10px;
+}
+
+:root[data-theme='light'] .gen-exp-body {
+  border-top-color: rgba(15, 23, 42, 0.08);
 }

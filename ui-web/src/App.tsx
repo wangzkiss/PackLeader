@@ -1895,9 +1895,21 @@ export default function App() {
       {dataRepairOpen && <DataRepairModal onClose={() => setDataRepairOpen(false)} />}
       {generalOpen && (
         <div className="settings-mask" onClick={() => setGeneralOpen(false)}>
-          <div className="settings" onClick={(e) => e.stopPropagation()}>
-            <div className="settings-title">通用设置</div>
-            <div className="settings-sub">管理主题、对比度、字号、配色方案、界面字体、悬浮插件与快捷键，修改后立即生效并自动记住。</div>
+          <div className="settings general-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="settings-title">
+              <div className="plg-modal-head-left">
+                <span>通用设置</span>
+              </div>
+              <button
+                type="button"
+                className="settings-close"
+                title="关闭（Esc）"
+                aria-label="关闭"
+                onClick={() => setGeneralOpen(false)}
+              >
+                ×
+              </button>
+            </div>
             <div className="settings-scroll">
               <GeneralSettingsPanel
                 webPlugins={webPlugins}
@@ -1913,6 +1925,7 @@ export default function App() {
               />
             </div>
             <div className="settings-foot">
+              <span className="skills-foot-status">点击任意卡片展开配置，外观与快捷键修改即时生效</span>
               <span className="grow" />
               <button type="button" className="ghost" onClick={() => setGeneralOpen(false)}>
                 关闭

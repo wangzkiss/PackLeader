@@ -152,14 +152,16 @@ novel_write({ action: 'chapter_commit', chapter: N,
 | `reindex` 扫描 **0 章** | 文件叫 `chapter-001.md` | 改名 `c0001.md` |
 | `chapter_commit` 后 frontmatter `title: "第 1 章"` | 提交时被插件覆写 | 手动改回真实标题 |
 | `chapter_commit` 后 frontmatter 多出 `id/volume/status/words` | 插件自动写入 | 保留即可，不要删 |
-| `bilingual-missing-en` / `bilingual-vocab-count` / `bilingual-phonetic` | 双语精读独立检查规则（已与通用网文规则完全解耦，不再报 `ai-cliche` / `ending-hook` / `unknown-realm`） | 按提示补齐译文、词条或将音标改为单词拼写 |
+| `bilingual-missing-en` / `bilingual-vocab-count` / `bilingual-phonetic` / `bilingual-en-pos` | 双语精读独立检查规则（已与通用网文规则完全解耦，不再报 `ai-cliche` / `ending-hook` / `unknown-realm`） | 按提示补齐译文、词条；音标改为括号内字母拼写；英文词性缩写（`*n.*` `*adj.*` …）改为中文词性 |
+| 旧章（c0001–c0019）词条用的是英文词性缩写，会报 `bilingual-en-pos` | 新规则要求中文词性（方便中文朗读） | 旧章**不回改**：TTS 朗读时 `sanitizeTtsText` 会自动把 `*n.*` / `*adj.*` 等转成「名词」/「形容词」；只有新写的章一律用中文词性 |
+| 词条里连**词根解释**的 `flooding n. 水灾` / `adj. + -hearted` 也命中 `bilingual-en-pos` | 该检查正则是 `(?:n\|v\|adj\|adv\|prep\|conj\|pron\|int\|num\|art\|aux)\.` 全行匹配，不看是否带星号 | 新章里凡要提词性（含派生词、构词说明）都写中文：「flooding 名词 水灾」「形容词 + -hearted」 |
 | 源文段落带全角空格 `　　` | 源 txt 排版 | 用 `Trim()` 去除，**不要动句内文字** |
 | `character_update` 报「content 必填」 | 工具要求 | 补 `content: "# 人物名\n- …"` |
 | 大章节一次性写不完 | 太长 | 分 4~5 批 `write` + `edit`（`<!--END-->` 占位） |
 | `write` 后 `reindex` 前就 commit | 未索引 | 必须先 `reindex` |
 | `edit` 追加后文件末尾不再有 `<!--END-->` | 某批替换时把占位符一起吞了 | 追加前先 grep 一次占位符；没了就在文件末补回 `<!--END-->` 再继续 |
 | `chapter_commit` 反复报 `duplicate-text`（每次只暴露一条，提交一次改一条，很耗步数） | 词条与前章「整行相同」或「≥40 字符连续重叠」 | **别一条条试**：先写脚本把本章所有 `- **` 词条行与前 18 章全部词条行做对比，输出「整行重复」清单 → 批量换同义表达；再跑一次 **40 字符窗口** 重叠检测（把前章每条词条的所有 40 字符子串放进 Set，逐条扫本章），剩下的重叠也批量换掉，然后才提交 |
-| 词条读音写法与旧章「撞车」（`**uneasy**（u-n-e-a-s-y） *adj.* 不安`） | 旧章用 IPA、新章用字母拼写时不会撞；同为新格式就会撞 | 换短语形式最省事：`**feel uneasy** 不安` / `**desolate land** 荒芜之地`（改成短语，字符前缀自然不同） |
+| 词条与旧章「撞车」（`**uneasy**（u-n-e-a-s-y） 形容词 不安`） | 同为新格式（字母拼写读音）时会整行/40 字符级重叠 | 换短语形式最省事：`**feel uneasy** 不安` / `**desolate land** 荒芜之地`（改成短语，字符前缀自然不同） |
 
 ## 十一、推荐工作流（单章）
 

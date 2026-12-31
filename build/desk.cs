@@ -2459,7 +2459,7 @@ namespace PackLeader
             {
                 try
                 {
-                    if (_dataRepairWin != null && !_dataRepairWin.IsDisposed) _dataRepairWin.Close();
+                    if (_dataRepairWin != null && !_dataRepairWin.IsDisposed) _dataRepairWin.MinimizeToTray();
                 }
                 catch { }
                 return;
@@ -2506,7 +2506,7 @@ namespace PackLeader
                 OpenOrRestoreDataRepairWindow();
                 return;
             }
-            if (_dataRepairWin.IsMinimizedToTray || !_dataRepairWin.Visible)
+            if (_dataRepairWin.IsMinimizedToTray || !_dataRepairWin.Visible || _dataRepairWin.WindowState == FormWindowState.Minimized)
             {
                 _dataRepairWin.RestoreFromTray();
             }
@@ -2529,7 +2529,7 @@ namespace PackLeader
             try { if (_saveBoundsTimer != null) { _saveBoundsTimer.Stop(); _saveBoundsTimer.Dispose(); _saveBoundsTimer = null; } } catch { }
             try { if (_playerPollTimer != null) { _playerPollTimer.Stop(); _playerPollTimer.Dispose(); _playerPollTimer = null; } } catch { }
             try { if (_viewerWin != null && !_viewerWin.IsDisposed) _viewerWin.Close(); } catch { }
-            try { if (_dataRepairWin != null && !_dataRepairWin.IsDisposed) _dataRepairWin.Close(); } catch { }
+            try { if (_dataRepairWin != null && !_dataRepairWin.IsDisposed) _dataRepairWin.ForceClose(); } catch { }
             try { if (_miniPlayer != null && !_miniPlayer.IsDisposed) _miniPlayer.Close(); } catch { }
             try { if (_hostIn != null) _hostIn.Close(); } catch { }
             try

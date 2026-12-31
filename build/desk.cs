@@ -733,12 +733,12 @@ namespace PackLeader
                 if (_miniPlayer != null && !_miniPlayer.IsDisposed && _miniPlayer.IsSessionActive && _miniPlayer.IsMinimizedToTray)
                 {
                     string st = _miniPlayer.StatusText ?? "播放中";
-                    string combined = "PackLeader · " + st + " (单击恢复播放器)";
+                    string combined = "PackLeader · " + st + " (单击打开主窗口)";
                     _tray.Text = combined.Length <= 60 ? combined : combined.Substring(0, 60);
                 }
                 else if (_dataRepairWin != null && !_dataRepairWin.IsDisposed && _dataRepairWin.IsMinimizedToTray)
                 {
-                    string combined = "PackLeader · 数据补数工作台已最小化 (单击恢复)";
+                    string combined = "PackLeader · 数据补数工作台已最小化 (单击打开主窗口)";
                     _tray.Text = combined.Length <= 60 ? combined : combined.Substring(0, 60);
                 }
                 else if (!Visible)
@@ -754,42 +754,16 @@ namespace PackLeader
             catch { }
         }
 
-        /** 主程序托盘左键单击：优先恢复最小化到托盘的迷你播放器 / 数据补数工作台；
-         *  独立播放器正在朗读时直接进入沉浸式阅读界面，否则恢复主窗口。 */
+        /** 主程序托盘左键单击：只恢复并置前主程序主界面。
+         *  不代开迷你播放器 / 数据补数工作台 / 沉浸式阅读界面——那些界面各有自己的入口
+         *  （托盘右键菜单、迷你播放控件按钮、播放器托盘菜单等）。 */
         private void OnTrayLeftClick()
         {
             try
             {
-                if (_miniPlayer != null && !_miniPlayer.IsDisposed &&
-                    _miniPlayer.IsSessionActive && _miniPlayer.IsMinimizedToTray)
-                {
-                    _miniPlayer.RestoreFromTray();
-                    return;
-                }
-                if (_dataRepairWin != null && !_dataRepairWin.IsDisposed && _dataRepairWin.IsMinimizedToTray)
-                {
-                    _dataRepairWin.RestoreFromTray();
-                    return;
-                }
-                if (TryOpenImmersiveReaderFromTray()) return;
                 Restore();
             }
             catch (Exception ex) { Log("tray-click: " + ex.Message); }
-        }
-
-        /** 独立朗读播放器在跑时，写 open-immersive.sig 并恢复主窗口，由轮询消费后进入沉浸式阅读界面 */
-        private bool TryOpenImmersiveReaderFromTray()
-        {
-            try
-            {
-                if (Process.GetProcessesByName("PackLeaderPlayer").Length == 0) return false;
-                string sigPath = Path.Combine(PlayerRuntimeDir(), "open-immersive.sig");
-                Directory.CreateDirectory(PlayerRuntimeDir());
-                File.WriteAllText(sigPath, DateTime.UtcNow.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture), Encoding.UTF8);
-                Restore();
-                return true;
-            }
-            catch { return false; }
         }
 
         private void CreateTray()

@@ -71,6 +71,7 @@ import { createUpdateController } from './host/handlers/update.ts'
 import { handleBookTtsCommand } from './host/handlers/books.ts'
 import { handleSyncCommand } from './host/handlers/sync.ts'
 import { handleDailyReportCommand } from './host/handlers/daily-report.ts'
+import { handleDataRepairCommand } from './host/handlers/data-repair.ts'
 import { discoverAllLocalNovelProjects, handleNovelCommand, rememberNovelDir } from './host/handlers/novel.ts'
 import { handlePluginsCommand } from './host/handlers/plugins.ts'
 import { handleProxyCommand } from './host/handlers/proxy.ts'
@@ -1159,6 +1160,13 @@ async function main(): Promise<void> {
         getSkillState: () => skillStates?.['daily-report'],
         createLlm: () => createSessionLlm(session),
         getModelName: () => sessionLlmConfig(session).model,
+        send,
+      })
+    ) return
+    if (
+      await handleDataRepairCommand(cmd, {
+        dataDir: opts.dataDir,
+        getSkillState: (id) => skillStates?.[id],
         send,
       })
     ) return

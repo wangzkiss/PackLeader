@@ -306,6 +306,30 @@ export const SKILL_DEFS: SkillDef[] = [
       '生成后可调用 daily_report(action="save") 归档保存。',
   },
   {
+    id: 'data-repair',
+    title: '数据补数预览（R01 掉零修复）',
+    summary: '基于 Archery 只读巡检掉零读数块、可视化展示修复前后对比与电量影响，并生成带指纹的 Archery 审批工单与回滚 SQL。',
+    tool: 'data-repair',
+    files: [
+      'SKILL.md',
+      'repair_api.mjs',
+      'detect_zero_drop.sql',
+      'preview_zero_drop.sql',
+      'apply_zero_drop.sql',
+      'rollback_zero_drop.sql',
+      'ddl_data_repair.sql',
+    ],
+    entry: 'repair_api.mjs',
+    fields: [
+      { key: 'instance', label: '默认 Archery 实例', placeholder: '数智能效saas现网-doris', defaultValue: '数智能效saas现网-doris' },
+      { key: 'defaultDb', label: '默认租户库', placeholder: 'chujiang_dm', defaultValue: 'chujiang_dm' },
+      { key: 'threshold', label: '默认单步阈值 (%)', type: 'number', placeholder: '5.0', defaultValue: '5.0' },
+    ],
+    contextHint: (cfg) =>
+      `- data-repair：数据补数预览插件已启用（默认实例 ${cfg.instance || '数智能效saas现网-doris'}，默认库 ${cfg.defaultDb || 'chujiang_dm'}）。` +
+      '用户可在顶栏「数据补数」打开可视化前后对比工作台；只读查询复用 archery 插件，写操作只生成带 sha256 指纹的 SQL 交 Archery 网页工单人工审批。',
+  },
+  {
     id: 'clash-proxy',
     title: '网络代理（Clash / Mihomo）',
     summary: '内置 Clash/Mihomo 代理插件：订阅管理、节点测速与切换、规则覆写、实时连接监控；支持仅代理 PackLeader 与 CLI（内网自动直连）或开启 Windows 系统代理。',

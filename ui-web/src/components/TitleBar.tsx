@@ -35,6 +35,7 @@ export function TitleBar({
   onUsage,
   onNovel,
   onDailyReport,
+  onDataRepair,
   onProxy,
   proxyRunning,
   webPlugins,
@@ -56,6 +57,7 @@ export function TitleBar({
   onUsage: () => void
   onNovel?: () => void
   onDailyReport?: () => void
+  onDataRepair?: () => void
   onProxy?: () => void
   proxyRunning?: boolean
   webPlugins?: WebPluginItem[]
@@ -176,6 +178,19 @@ export function TitleBar({
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
               <rect x="2.6" y="2.2" width="10.8" height="11.6" rx="1.8" stroke="currentColor" strokeWidth="1.3" />
               <path d="M5.2 5.6h5.6M5.2 8.2h5.6M5.2 10.8h3.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+            </svg>
+          </button>
+        )}
+        {onDataRepair && (
+          <button
+            className="win-btn gear-btn"
+            title="数据补数预览工作台（R01 掉零修复）"
+            onClick={onDataRepair}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
+              <path d="M2.4 11.4 5.8 7.6l2.8 2.4L13.6 4.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+              <circle cx="5.8" cy="7.6" r="1.15" fill="currentColor" />
+              <circle cx="8.6" cy="10" r="1.15" fill="currentColor" />
             </svg>
           </button>
         )}

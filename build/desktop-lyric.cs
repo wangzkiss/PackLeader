@@ -289,7 +289,7 @@ namespace PackLeader
         // 下列尺寸/边距均以 96dpi 逻辑像素为基准，实际绘制时统一乘 _scale（高 DPI 屏按比例放大）
         private const int MinWinWidth = 380;
         private const int MaxWinWidth = 1560;
-        private const int ToolbarHeight = 32;
+        private const int ToolbarHeight = 40;
         private const int ResizeEdgeGrip = 10;
 
         // 当前窗口 DPI 缩放（96dpi = 1.0）
@@ -299,6 +299,7 @@ namespace PackLeader
         private bool _legacyMetrics = false;
         private float _toolbarFontMul = 1f;
         private Rectangle _toolbarCapsule = Rectangle.Empty;
+        private readonly List<int> _toolbarDividers = new List<int>();
 
         private readonly Action _onStateChanged;
         private readonly Action _onRequestClose;
@@ -341,6 +342,7 @@ namespace PackLeader
         private bool _hovered = false;
         private int _unlockFlashTicks = 0;
         private int _hoverToolIdx = -1;
+        private int _hoverResizeEdge = 0;
         private bool _dragging = false;
         private int _resizingDir = 0; // -1 = 左边缘调宽，+1 = 右边缘调宽
         private Point _dragStartScreen;
@@ -400,10 +402,11 @@ namespace PackLeader
 
         private void ApplyMenuFontScale()
         {
-            float targetSize = Math.Max(7f, 9f * _scale);
+            // WinForms ContextMenuStrip 使用 Point 字体时已由系统按 DPI 自动缩放，不再额外乘 _scale 避免双倍放大
+            float targetSize = 9f;
             if (_menuFont != null && Math.Abs(_menuFont.Size - targetSize) < 0.05f) return;
             Font old = _menuFont;
-            _menuFont = new Font("Microsoft YaHei UI", targetSize, FontStyle.Regular);
+            _menuFont = new Font("Microsoft YaHei UI", targetSize, FontStyle.Regular, GraphicsUnit.Point);
             if (_ctxMenu != null) _ctxMenu.Font = _menuFont;
             if (old != null) old.Dispose();
         }
@@ -507,6 +510,7 @@ namespace PackLeader
             {
                 _hovered = false;
                 _hoverToolIdx = -1;
+                _hoverResizeEdge = 0;
             }
             else if (flashIfUnlocked)
             {
@@ -849,7 +853,11 @@ namespace PackLeader
                 if (inside != _hovered)
                 {
                     _hovered = inside;
-                    if (!inside) _hoverToolIdx = -1;
+                    if (!inside)
+                    {
+                        _hoverToolIdx = -1;
+                        _hoverResizeEdge = 0;
+                    }
                     _dirty = true;
                 }
             }
@@ -885,7 +893,7 @@ namespace PackLeader
             int linesCount = _layoutMode == LyricLayoutMode.OneLine
                 ? 1
                 : (_layoutMode == LyricLayoutMode.ThreeLineScroll ? 3 : 2);
-            float bodyH = linesCount * (linePx + Sf(8f)) + Sf(18f);
+            float bodyH = linesCount * (linePx + Sf(8f)) + Sf(22f);
             return (int)Math.Ceiling(Sf(ToolbarHeight) + bodyH);
         }
 
@@ -966,50 +974,58 @@ namespace PackLeader
         }
 
         private Font _toolbarFont;
-        private float _toolbarFontKeyPt = -1f;
+        private float _toolbarFontKeyPx = -1f;
 
         private Font GetToolbarFont()
         {
-            float pt = Math.Max(5.5f, 8.5f * _scale * _toolbarFontMul);
-            if (_toolbarFont != null && Math.Abs(_toolbarFontKeyPt - pt) < 0.05f) return _toolbarFont;
+            // 显式使用 GraphicsUnit.Pixel，彻底避免高 DPI 下 Point 字体被 GDI+ 与 _scale 双重放大
+            float px = Math.Max(8.5f, 11.5f * _scale * _toolbarFontMul);
+            if (_toolbarFont != null && Math.Abs(_toolbarFontKeyPx - px) < 0.05f) return _toolbarFont;
             Font old = _toolbarFont;
-            _toolbarFont = new Font("Microsoft YaHei UI", pt, FontStyle.Regular);
-            _toolbarFontKeyPt = pt;
+            _toolbarFont = new Font("Microsoft YaHei UI", px, FontStyle.Regular, GraphicsUnit.Pixel);
+            _toolbarFontKeyPx = px;
             if (old != null) old.Dispose();
             return _toolbarFont;
         }
 
         private static int MeasureToolbarText(Graphics g, string text, Font tf)
         {
-            using (StringFormat sf = new StringFormat())
+            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
             {
                 sf.Alignment = StringAlignment.Center;
                 sf.LineAlignment = StringAlignment.Center;
-                sf.FormatFlags = StringFormatFlags.NoWrap;
+                sf.FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
                 SizeF sz = g.MeasureString(text, tf, 4096, sf);
-                // 留 4%+2px 余量：GDI+ 测量与实际绘制有细微差异，贴着测宽会被 Ellipsis 误截断
                 return (int)Math.Ceiling(sz.Width * 1.04f) + 2;
             }
         }
 
+        private static bool HasDividerAfter(int idx)
+        {
+            // 分组：[配色] | [排版] | [A- A+] | [透明度 底衬] | [锁定] | [关闭]
+            return idx == 0 || idx == 1 || idx == 3 || idx == 5 || idx == 6;
+        }
+
         private void LayoutToolbarButtons()
         {
-            // 顶部悬浮胶囊工具条内的 8 个快捷按钮（宽度按文字实际测量，窄窗口依次缩字/缩留白/缩间距）：
+            // 顶部悬浮单层玻璃胶囊工具条内的 8 个快捷按钮：
             // 0: 配色  1: 排版/行数  2: A-  3: A+  4: 透明度  5: 底衬  6: 锁定  7: 关闭
             string[] labels = ToolbarLabels();
-            int btnH = S(24);
-            int iconLead = S(13);   // 彩点 / 锁图标占位
-            int minBtnW = S(20);
-            int margin = S(6);
-            int availW = Math.Max(S(120), Width - margin * 2);
+            int btnH = S(22);
+            int colorLead = S(15);  // 彩点 + 间距
+            int lockLead = S(14);   // 锁图标 + 间距
+            int minBtnW = S(22);
+            int margin = S(12);
+            int capPadX = S(6);
+            int availW = Math.Max(S(140), Width - margin * 2 - capPadX * 2);
 
-            // 候选档位：字号倍率 × 按钮左右留白(逻辑) × 按钮间距(逻辑)
-            float[] mulSteps = new float[] { 1f, 0.9f, 0.8f, 0.72f, 0.64f, 0.56f };
-            float[] padSteps = new float[] { 6f, 4f, 3f, 2f };
-            float[] gapSteps = new float[] { 4f, 3f, 2f, 1f };
+            float[] mulSteps = new float[] { 1f, 0.92f, 0.84f, 0.76f, 0.68f };
+            float[] padSteps = new float[] { 8f, 6f, 4.5f, 3f };
+            float[] gapSteps = new float[] { 3f, 2f, 1f };
 
             int[] widths = new int[labels.Length];
-            int gap = S(4);
+            int gap = S(3);
+            int divExtra = S(7);
             int totalW = 0;
             bool fitted = false;
             using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
@@ -1029,48 +1045,75 @@ namespace PackLeader
                         {
                             int padH = S(padSteps[pi]);
                             int curGap = S(gapSteps[gi]);
+                            int curDivExtra = Math.Max(S(4), S(7f - gi * 1.5f));
                             totalW = 0;
                             for (int i = 0; i < labels.Length; i++)
                             {
-                                int extra = (i == 0 || i == 6) ? iconLead : 0;
-                                widths[i] = Math.Max(minBtnW, textW[i] + padH * 2 + extra);
-                                totalW += widths[i] + (i > 0 ? curGap : 0);
+                                if (i == 7)
+                                {
+                                    widths[i] = btnH; // 关闭按钮为精致正圆/胶囊按钮
+                                }
+                                else
+                                {
+                                    int extra = i == 0 ? colorLead : (i == 6 ? lockLead : 0);
+                                    widths[i] = Math.Max(minBtnW, textW[i] + padH * 2 + extra);
+                                }
+                                totalW += widths[i];
+                                if (i < labels.Length - 1)
+                                {
+                                    totalW += HasDividerAfter(i) ? (curGap + curDivExtra) : curGap;
+                                }
                             }
                             if (totalW <= availW)
                             {
                                 gap = curGap;
+                                divExtra = curDivExtra;
                                 fitted = true;
                                 break;
                             }
                         }
                     }
                 }
-                if (!fitted)
+                if (!fitted && totalW > availW && totalW > 0)
                 {
-                    // 仍放不下（极窄）：保持文字不截断，按比例压缩整条工具条并居中，允许轻微裁切
-                    if (totalW > availW && totalW > 0)
+                    float k = (float)availW / totalW;
+                    for (int i = 0; i < widths.Length; i++) widths[i] = Math.Max(minBtnW, (int)Math.Floor(widths[i] * k));
+                    totalW = 0;
+                    for (int i = 0; i < widths.Length; i++)
                     {
-                        float k = (float)availW / totalW;
-                        for (int i = 0; i < widths.Length; i++) widths[i] = Math.Max(minBtnW, (int)Math.Floor(widths[i] * k));
-                        totalW = 0;
-                        for (int i = 0; i < widths.Length; i++) totalW += widths[i] + (i > 0 ? gap : 0);
+                        totalW += widths[i];
+                        if (i < labels.Length - 1) totalW += HasDividerAfter(i) ? (gap + divExtra) : gap;
                     }
                 }
             }
 
-            int curX = Math.Max(margin, (Width - totalW) / 2);
-            int btnY = Math.Max(0, (ToolbarH - btnH) / 2);
+            _toolbarDividers.Clear();
+            int curX = Math.Max(margin + capPadX, (Width - totalW) / 2);
+            int btnY = Math.Max(S(4), (ToolbarH - btnH) / 2);
             for (int i = 0; i < widths.Length; i++)
             {
                 _toolBtns[i] = new Rectangle(curX, btnY, widths[i], btnH);
-                curX += widths[i] + gap;
+                curX += widths[i];
+                if (i < widths.Length - 1)
+                {
+                    if (HasDividerAfter(i))
+                    {
+                        int step = gap + divExtra;
+                        _toolbarDividers.Add(curX + step / 2);
+                        curX += step;
+                    }
+                    else
+                    {
+                        curX += gap;
+                    }
+                }
             }
 
-            // 整条胶囊底板（按钮组外包一圈半透明深色圆角底）
-            int capPadX = S(4), capPadY = Math.Max(1, S(3));
+            // 单层悬浮胶囊底板（圆润全胶囊，四周留出呼吸感）
+            int capPadY = Math.Max(2, S(3));
             int left = _toolBtns[0].X - capPadX;
             int right = _toolBtns[labels.Length - 1].Right + capPadX;
-            int top = Math.Max(0, _toolBtns[0].Y - capPadY);
+            int top = Math.Max(S(2), _toolBtns[0].Y - capPadY);
             int bottom = Math.Min(Height, _toolBtns[0].Bottom + capPadY);
             _toolbarCapsule = new Rectangle(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
         }
@@ -1186,14 +1229,16 @@ namespace PackLeader
             }
 
             int hit = HitToolButton(e.Location);
-            if (hit != _hoverToolIdx)
+            int edge = hit >= 0 ? 0 : HitResizeEdge(e.Location);
+            if (hit != _hoverToolIdx || edge != _hoverResizeEdge)
             {
                 _hoverToolIdx = hit;
+                _hoverResizeEdge = edge;
                 _dirty = true;
             }
 
             if (hit >= 0) Cursor = UiCursors.Hand;
-            else if (HitResizeEdge(e.Location) != 0) Cursor = Cursors.SizeWE;
+            else if (edge != 0) Cursor = Cursors.SizeWE;
             else Cursor = UiCursors.Grab;
         }
 
@@ -1227,6 +1272,7 @@ namespace PackLeader
             {
                 _useCustomColor = false;
                 _presetIdx = (_presetIdx + 1) % Presets.Length;
+                LayoutToolbarButtons();
                 SaveConfig();
                 _dirty = true;
             }
@@ -1259,6 +1305,7 @@ namespace PackLeader
             else if (idx == 5) // 切换常驻半透明底衬
             {
                 _alwaysBackdrop = !_alwaysBackdrop;
+                LayoutToolbarButtons();
                 SaveConfig();
                 _dirty = true;
             }
@@ -1300,6 +1347,7 @@ namespace PackLeader
             int clamped = Math.Max(25, Math.Min(100, pct));
             if (clamped == _opacityPct) return;
             _opacityPct = clamped;
+            LayoutToolbarButtons();
             SaveConfig();
             _dirty = true;
             if (Visible) RenderLayered();
@@ -1371,8 +1419,9 @@ namespace PackLeader
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.ShowImageMargin = false;
             menu.Font = _menuFont;
-            menu.BackColor = Color.FromArgb(0x18, 0x1C, 0x24);
+            menu.BackColor = Color.FromArgb(0x15, 0x19, 0x22);
             menu.ForeColor = Color.FromArgb(0xE2, 0xE8, 0xF0);
+            menu.Renderer = new DarkLyricMenuRenderer();
             menu.Closed += delegate { _menuOpen = false; _dirty = true; };
 
             // 行数与排版子菜单
@@ -1519,43 +1568,78 @@ namespace PackLeader
                     bool showFrame = (!_locked && _hovered) || _unlockFlashTicks > 0;
                     double lyricAlphaScale = Math.Max(0.25, Math.Min(1.0, _opacityPct / 100.0));
 
-                    // 1. 绘制背景底衬 / 悬停边框（尺寸随 DPI 缩放）
+                    // 1. 绘制背景底衬 / 悬停磨砂玻璃卡片（尺寸随 DPI 缩放）
                     int tbH = ToolbarH;
-                    Rectangle bodyRect = new Rectangle(S(2), tbH, Width - S(4), Height - tbH - S(2));
-                    int cornerRad = Math.Max(6, S(12));
+                    Rectangle bodyRect = new Rectangle(S(4), tbH + S(2), Width - S(8), Height - tbH - S(6));
+                    float cornerRad = Math.Max(10f, Sf(16f));
                     if (showFrame)
                     {
-                        using (GraphicsPath bgPath = RoundRect(new Rectangle(S(1), S(1), Width - S(2), Height - S(2)), cornerRad))
-                        using (SolidBrush bgBr = new SolidBrush(Color.FromArgb(148, 0x0E, 0x12, 0x1B)))
+                        RectangleF frameRect = new RectangleF(Sf(1.5f), Sf(1.5f), Width - Sf(3f), Height - Sf(3f));
+                        using (GraphicsPath bgPath = RoundRectF(frameRect, cornerRad))
+                        using (LinearGradientBrush bgBr = new LinearGradientBrush(
+                            frameRect,
+                            Color.FromArgb(116, 0x0E, 0x13, 0x1E),
+                            Color.FromArgb(148, 0x08, 0x0B, 0x12),
+                            LinearGradientMode.Vertical))
                         using (Pen borderPen = new Pen(
-                            _unlockFlashTicks > 0 ? Color.FromArgb(215, 0xFB, 0xBF, 0x24) : Color.FromArgb(120, 0x60, 0xA5, 0xFA),
-                            Math.Max(1f, Sf(1.2f))))
+                            _unlockFlashTicks > 0 ? Color.FromArgb(215, 0xFB, 0xBF, 0x24) : Color.FromArgb(46, 0xFF, 0xFF, 0xFF),
+                            Math.Max(1f, Sf(1f))))
                         {
                             g.FillPath(bgBr, bgPath);
                             g.DrawPath(borderPen, bgPath);
                         }
-                        // 左右调宽把手（一对小竖条）
-                        int midY = tbH + bodyRect.Height / 2;
-                        int gripHalf = S(10);
-                        using (Pen gripPen = new Pen(Color.FromArgb(95, 0x94, 0xA3, 0xB8), Math.Max(1.5f, Sf(2f))))
+
+                        // 顶部微光高光线，增强玻璃质感
+                        float sheenMargin = cornerRad * 0.9f;
+                        if (Width > sheenMargin * 2f + Sf(20f))
                         {
-                            gripPen.StartCap = LineCap.Round;
-                            gripPen.EndCap = LineCap.Round;
-                            g.DrawLine(gripPen, S(6), midY - gripHalf, S(6), midY + gripHalf);
-                            g.DrawLine(gripPen, Width - S(7), midY - gripHalf, Width - S(7), midY + gripHalf);
+                            using (Pen sheenPen = new Pen(Color.FromArgb(24, 0xFF, 0xFF, 0xFF), Math.Max(1f, Sf(1f))))
+                            {
+                                g.DrawLine(sheenPen, sheenMargin, Sf(2.5f), Width - sheenMargin, Sf(2.5f));
+                            }
+                        }
+
+                        // 左右调宽把手（精致细胶囊，悬停边缘时点亮）
+                        int midY = tbH + bodyRect.Height / 2;
+                        int gripHalf = S(12);
+                        Color leftGripColor = _hoverResizeEdge < 0
+                            ? Color.FromArgb(210, 0xF8, 0xFA, 0xFC)
+                            : Color.FromArgb(85, 0xCB, 0xD5, 0xE1);
+                        Color rightGripColor = _hoverResizeEdge > 0
+                            ? Color.FromArgb(210, 0xF8, 0xFA, 0xFC)
+                            : Color.FromArgb(85, 0xCB, 0xD5, 0xE1);
+                        float gripW = Math.Max(2f, Sf(2.4f));
+                        using (Pen lp = new Pen(leftGripColor, gripW))
+                        using (Pen rp = new Pen(rightGripColor, gripW))
+                        {
+                            lp.StartCap = LineCap.Round;
+                            lp.EndCap = LineCap.Round;
+                            rp.StartCap = LineCap.Round;
+                            rp.EndCap = LineCap.Round;
+                            g.DrawLine(lp, S(7), midY - gripHalf, S(7), midY + gripHalf);
+                            g.DrawLine(rp, Width - S(8), midY - gripHalf, Width - S(8), midY + gripHalf);
                         }
                     }
                     else if (_alwaysBackdrop)
                     {
-                        int bgAlpha = (int)Math.Round(135 * lyricAlphaScale);
-                        using (GraphicsPath bgPath = RoundRect(bodyRect, cornerRad))
-                        using (SolidBrush bgBr = new SolidBrush(Color.FromArgb(bgAlpha, 0x0B, 0x0E, 0x15)))
+                        int topAlpha = (int)Math.Round(122 * lyricAlphaScale);
+                        int botAlpha = (int)Math.Round(148 * lyricAlphaScale);
+                        int lineAlpha = (int)Math.Round(28 * lyricAlphaScale);
+                        RectangleF backRect = new RectangleF(bodyRect.X, bodyRect.Y, bodyRect.Width, bodyRect.Height);
+                        using (GraphicsPath bgPath = RoundRectF(backRect, cornerRad))
+                        using (LinearGradientBrush bgBr = new LinearGradientBrush(
+                            backRect,
+                            Color.FromArgb(topAlpha, 0x0D, 0x11, 0x1A),
+                            Color.FromArgb(botAlpha, 0x08, 0x0A, 0x10),
+                            LinearGradientMode.Vertical))
+                        using (Pen backPen = new Pen(Color.FromArgb(lineAlpha, 0xFF, 0xFF, 0xFF), Math.Max(1f, Sf(1f))))
                         {
                             g.FillPath(bgBr, bgPath);
+                            g.DrawPath(backPen, bgPath);
                         }
                     }
 
-                    // 2. 悬停顶部胶囊控制条
+                    // 2. 悬停顶部单层磨砂胶囊控制条
                     if (!_locked && _hovered)
                     {
                         DrawToolbar(g);
@@ -1569,120 +1653,159 @@ namespace PackLeader
             }
         }
 
-        /** 顶部悬浮胶囊工具条：整体圆角底板 + 8 个按钮（配色/行数/A-/A+/透明度/底衬/锁定/关闭） */
+        /** 顶部悬浮单层磨砂玻璃胶囊工具条：无双层嵌套边框，分组细分隔线 + 悬停柔和微光底 */
         private void DrawToolbar(Graphics g)
         {
             Color rStart, rEnd, unread, stroke;
             GetEffectiveColors(out rStart, out rEnd, out unread, out stroke);
             string[] labels = ToolbarLabels();
-            float rad = Math.Max(4f, Sf(7f));
             float strokeW = Math.Max(1f, Sf(1f));
 
-            // 整条胶囊底板：半透明深色圆角 + 细描边，把按钮收成一条悬浮胶囊
             if (_toolbarCapsule.Width > 4 && _toolbarCapsule.Height > 4)
             {
-                using (GraphicsPath capPath = RoundRectF(_toolbarCapsule, Math.Max(6f, Sf(11f))))
-                using (SolidBrush capBr = new SolidBrush(Color.FromArgb(150, 0x0C, 0x10, 0x18)))
-                using (Pen capPen = new Pen(Color.FromArgb(70, 0x8A, 0xB4, 0xF8), strokeW))
+                RectangleF capR = new RectangleF(_toolbarCapsule.X, _toolbarCapsule.Y, _toolbarCapsule.Width, _toolbarCapsule.Height);
+                float capRad = capR.Height / 2f;
+
+                // 胶囊下方柔和投影，拉出悬浮层次
+                RectangleF shadowR = new RectangleF(capR.X, capR.Y + Sf(2.2f), capR.Width, capR.Height);
+                using (GraphicsPath shadowPath = RoundRectF(shadowR, capRad))
+                using (SolidBrush shadowBr = new SolidBrush(Color.FromArgb(62, 0x00, 0x00, 0x00)))
+                {
+                    g.FillPath(shadowBr, shadowPath);
+                }
+
+                // 单层黑曜石玻璃胶囊底板 + 极细半透明白边
+                using (GraphicsPath capPath = RoundRectF(capR, capRad))
+                using (LinearGradientBrush capBr = new LinearGradientBrush(
+                    capR,
+                    Color.FromArgb(218, 0x17, 0x1C, 0x28),
+                    Color.FromArgb(232, 0x0D, 0x10, 0x18),
+                    LinearGradientMode.Vertical))
+                using (Pen capPen = new Pen(Color.FromArgb(48, 0xFF, 0xFF, 0xFF), strokeW))
                 {
                     g.FillPath(capBr, capPath);
                     g.DrawPath(capPen, capPath);
                 }
+
+                // 分组间极细竖向分隔线
+                float divPad = Math.Max(4f, Sf(6.5f));
+                using (Pen divPen = new Pen(Color.FromArgb(32, 0xFF, 0xFF, 0xFF), Math.Max(1f, Sf(1f))))
+                {
+                    for (int d = 0; d < _toolbarDividers.Count; d++)
+                    {
+                        float dx = _toolbarDividers[d];
+                        g.DrawLine(divPen, dx, capR.Top + divPad, dx, capR.Bottom - divPad);
+                    }
+                }
             }
 
+            Font tf = GetToolbarFont();
+            for (int i = 0; i < _toolBtns.Length; i++)
             {
-                Font tf = GetToolbarFont();
-                for (int i = 0; i < _toolBtns.Length; i++)
+                Rectangle r = _toolBtns[i];
+                if (r.Width <= 2 || r.Height <= 2) continue;
+                bool hov = (_hoverToolIdx == i);
+                bool isClose = (i == 7);
+                bool isActive = (i == 5 && _alwaysBackdrop);
+                float btnRad = r.Height / 2f;
+
+                // 常态完全无边框；仅在悬停或激活态浮现柔和圆角微光底
+                if (isClose && hov)
                 {
-                    Rectangle r = _toolBtns[i];
-                    if (r.Width <= 2 || r.Height <= 2) continue;
-                    bool hov = (_hoverToolIdx == i);
-                    bool isClose = (i == 7);
-                    bool isActive = (i == 5 && _alwaysBackdrop);
-
-                    Color fill = isClose && hov
-                        ? Color.FromArgb(215, 0xC0, 0x2B, 0x2B)
-                        : hov
-                            ? Color.FromArgb(235, 0x28, 0x32, 0x45)
-                            : isActive
-                                ? Color.FromArgb(215, 0x1E, 0x3A, 0x5F)
-                                : Color.FromArgb(190, 0x15, 0x1A, 0x24);
-                    Color border = hov
-                        ? Color.FromArgb(190, 0x60, 0xA5, 0xFA)
-                        : Color.FromArgb(95, 0x3B, 0x45, 0x59);
-
-                    using (GraphicsPath gp = RoundRectF(new RectangleF(r.X, r.Y, r.Width, r.Height), rad))
-                    using (SolidBrush br = new SolidBrush(fill))
-                    using (Pen pen = new Pen(border, strokeW))
+                    using (GraphicsPath gp = RoundRectF(new RectangleF(r.X, r.Y, r.Width, r.Height), btnRad))
+                    using (SolidBrush br = new SolidBrush(Color.FromArgb(200, 0xE1, 0x1D, 0x48)))
+                    {
+                        g.FillPath(br, gp);
+                    }
+                }
+                else if (hov)
+                {
+                    using (GraphicsPath gp = RoundRectF(new RectangleF(r.X, r.Y, r.Width, r.Height), btnRad))
+                    using (SolidBrush br = new SolidBrush(Color.FromArgb(38, 0xFF, 0xFF, 0xFF)))
+                    {
+                        g.FillPath(br, gp);
+                    }
+                }
+                else if (isActive)
+                {
+                    using (GraphicsPath gp = RoundRectF(new RectangleF(r.X, r.Y, r.Width, r.Height), btnRad))
+                    using (SolidBrush br = new SolidBrush(Color.FromArgb(46, rEnd.R, rEnd.G, rEnd.B)))
+                    using (Pen pen = new Pen(Color.FromArgb(95, rEnd.R, rEnd.G, rEnd.B), strokeW))
                     {
                         g.FillPath(br, gp);
                         g.DrawPath(pen, gp);
                     }
+                }
 
-                    if (isClose)
-                    {
-                        // 关闭按钮用矢量 ×（随 DPI 缩放、比文字更清晰）
-                        DrawCloseGlyph(g, r, hov);
-                        continue;
-                    }
+                if (isClose)
+                {
+                    DrawCloseGlyph(g, r, hov);
+                    continue;
+                }
 
-                    Rectangle textR = r;
-                    if (i == 0)
+                Rectangle textR = r;
+                if (i == 0)
+                {
+                    // 配色按钮左侧一枚流光渐变小圆点 + 柔光外晕
+                    float dotD = Math.Max(7f, Sf(8.5f));
+                    RectangleF dotR = new RectangleF(r.X + Sf(6.5f), r.Y + (r.Height - dotD) / 2f, dotD, dotD);
+                    RectangleF haloR = new RectangleF(dotR.X - Sf(1.6f), dotR.Y - Sf(1.6f), dotD + Sf(3.2f), dotD + Sf(3.2f));
+                    using (SolidBrush haloBr = new SolidBrush(Color.FromArgb(65, rEnd.R, rEnd.G, rEnd.B)))
                     {
-                        // 配色按钮左侧一枚渐变小彩点（对应当前主题的已读流光色）
-                        float dotD = Math.Max(6f, Sf(9f));
-                        RectangleF dotR = new RectangleF(r.X + Sf(6f), r.Y + (r.Height - dotD) / 2f, dotD, dotD);
-                        using (LinearGradientBrush dotBr = new LinearGradientBrush(
-                            new RectangleF(dotR.X - 1f, dotR.Y - 1f, dotD + 2f, dotD + 2f), rStart, rEnd, 45f))
-                        {
-                            g.FillEllipse(dotBr, dotR);
-                        }
-                        using (Pen dotPen = new Pen(Color.FromArgb(150, 0x00, 0x00, 0x00), strokeW))
-                        {
-                            g.DrawEllipse(dotPen, dotR);
-                        }
-                        int lead = (int)Math.Ceiling(dotD + Sf(8f));
-                        textR = new Rectangle(r.X + lead, r.Y, Math.Max(4, r.Width - lead), r.Height);
+                        g.FillEllipse(haloBr, haloR);
                     }
-                    else if (i == 6)
+                    using (LinearGradientBrush dotBr = new LinearGradientBrush(
+                        new RectangleF(dotR.X - 1f, dotR.Y - 1f, dotD + 2f, dotD + 2f), rStart, rEnd, 45f))
                     {
-                        // 锁定按钮左侧用矢量绘制小锁图标（避免 GDI+ 渲染 Emoji 显示为方框）
-                        DrawLockGlyph(g, r);
-                        int lead = S(15);
-                        textR = new Rectangle(r.X + lead, r.Y, Math.Max(4, r.Width - lead), r.Height);
+                        g.FillEllipse(dotBr, dotR);
                     }
+                    int lead = (int)Math.Ceiling(dotD + Sf(7.5f));
+                    textR = new Rectangle(r.X + lead, r.Y, Math.Max(4, r.Width - lead), r.Height);
+                }
+                else if (i == 6)
+                {
+                    DrawLockGlyph(g, r, hov);
+                    int lead = S(14);
+                    textR = new Rectangle(r.X + lead, r.Y, Math.Max(4, r.Width - lead), r.Height);
+                }
 
-                    using (StringFormat sf = new StringFormat())
+                Color fgColor = hov
+                    ? Color.FromArgb(255, 0xFF, 0xFF, 0xFF)
+                    : isActive
+                        ? Color.FromArgb(245, rStart.R, rStart.G, rStart.B)
+                        : Color.FromArgb(222, 0xE2, 0xE8, 0xF0);
+
+                using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+                {
+                    sf.Alignment = StringAlignment.Center;
+                    sf.LineAlignment = StringAlignment.Center;
+                    sf.FormatFlags = StringFormatFlags.NoWrap;
+                    sf.Trimming = StringTrimming.EllipsisCharacter;
+                    using (SolidBrush fg = new SolidBrush(fgColor))
                     {
-                        sf.Alignment = StringAlignment.Center;
-                        sf.LineAlignment = StringAlignment.Center;
-                        sf.FormatFlags = StringFormatFlags.NoWrap;
-                        sf.Trimming = StringTrimming.EllipsisCharacter;
-                        using (SolidBrush fg = new SolidBrush(Color.FromArgb(245, 0xF1, 0xF5, 0xF9)))
-                        {
-                            g.DrawString(labels[i], tf, fg, textR, sf);
-                        }
+                        g.DrawString(labels[i], tf, fg, textR, sf);
                     }
                 }
             }
         }
 
-        private void DrawLockGlyph(Graphics g, Rectangle r)
+        private void DrawLockGlyph(Graphics g, Rectangle r, bool hov)
         {
-            float w = Math.Max(7f, Sf(8f));
-            float h = Math.Max(9f, Sf(10f));
-            float x = r.X + Math.Max(4f, Sf(7f));
+            float w = Math.Max(6.5f, Sf(7.5f));
+            float h = Math.Max(8.5f, Sf(9.5f));
+            float x = r.X + Math.Max(4f, Sf(6.5f));
             float y = r.Y + (r.Height - h) / 2f;
-            using (Pen lockPen = new Pen(Color.FromArgb(230, 0xCB, 0xD5, 0xE1), Math.Max(1.1f, Sf(1.25f))))
+            Color col = hov ? Color.FromArgb(250, 0xFF, 0xFF, 0xFF) : Color.FromArgb(205, 0xCB, 0xD5, 0xE1);
+            using (Pen lockPen = new Pen(col, Math.Max(1.1f, Sf(1.2f))))
             {
                 lockPen.LineJoin = LineJoin.Round;
                 float arcW = w * 0.62f;
                 float arcX = x + (w - arcW) / 2f;
                 g.DrawArc(lockPen, arcX, y, arcW, arcW, 180f, 180f);
-                g.DrawLine(lockPen, arcX, y + arcW / 2f, arcX, y + h * 0.5f);
-                g.DrawLine(lockPen, arcX + arcW, y + arcW / 2f, arcX + arcW, y + h * 0.5f);
-                using (SolidBrush body = new SolidBrush(Color.FromArgb(225, 0xCB, 0xD5, 0xE1)))
-                using (GraphicsPath gp = RoundRectF(new RectangleF(x, y + h * 0.44f, w, h * 0.56f), Math.Max(1.5f, Sf(1.6f))))
+                g.DrawLine(lockPen, arcX, y + arcW / 2f, arcX, y + h * 0.48f);
+                g.DrawLine(lockPen, arcX + arcW, y + arcW / 2f, arcX + arcW, y + h * 0.48f);
+                using (SolidBrush body = new SolidBrush(col))
+                using (GraphicsPath gp = RoundRectF(new RectangleF(x, y + h * 0.44f, w, h * 0.56f), Math.Max(1.4f, Sf(1.6f))))
                 {
                     g.FillPath(body, gp);
                 }
@@ -1691,10 +1814,11 @@ namespace PackLeader
 
         private void DrawCloseGlyph(Graphics g, Rectangle r, bool hov)
         {
-            float len = Math.Max(7f, Sf(7f));
+            float len = Math.Max(6.5f, Sf(7.2f));
             float cx = r.X + r.Width / 2f;
             float cy = r.Y + r.Height / 2f;
-            using (Pen p = new Pen(Color.FromArgb(hov ? 255 : 225, 0xE8, 0xEE, 0xF6), Math.Max(1.4f, Sf(1.6f))))
+            Color col = hov ? Color.FromArgb(255, 0xFF, 0xFF, 0xFF) : Color.FromArgb(195, 0xCB, 0xD5, 0xE1);
+            using (Pen p = new Pen(col, Math.Max(1.3f, Sf(1.45f))))
             {
                 p.StartCap = LineCap.Round;
                 p.EndCap = LineCap.Round;
@@ -1714,7 +1838,7 @@ namespace PackLeader
                 DrawSingleKaraokeLine(
                     g,
                     placeholder,
-                    new RectangleF(area.X + Sf(16f), area.Y + Sf(4f), area.Width - Sf(32f), area.Height - Sf(8f)),
+                    new RectangleF(area.X + Sf(16f), area.Y + Sf(6f), area.Width - Sf(32f), area.Height - Sf(12f)),
                     _fontSizePt * 0.92f,
                     StringAlignment.Center,
                     _loading ? 0.5 : 0.0,
@@ -1722,7 +1846,8 @@ namespace PackLeader
                     readEnd,
                     unread,
                     stroke,
-                    alphaScale * 0.85);
+                    alphaScale * 0.85,
+                    true);
                 return;
             }
 
@@ -1732,31 +1857,33 @@ namespace PackLeader
             string next = idx + 1 < _lines.Length ? _lines[idx + 1] : "";
             double sweep = _displayProgress;
 
-            float padX = Sf(20f);
+            float padX = Sf(22f);
             float availW = Math.Max(Sf(120f), area.Width - padX * 2f);
 
             if (_layoutMode == LyricLayoutMode.OneLine)
             {
-                RectangleF row = new RectangleF(area.X + padX, area.Y + Sf(4f), availW, area.Height - Sf(8f));
-                DrawSingleKaraokeLine(g, curr, row, _fontSizePt, StringAlignment.Center, sweep, readStart, readEnd, unread, stroke, alphaScale);
+                RectangleF row = new RectangleF(area.X + padX, area.Y + Sf(6f), availW, area.Height - Sf(12f));
+                DrawSingleKaraokeLine(g, curr, row, _fontSizePt, StringAlignment.Center, sweep, readStart, readEnd, unread, stroke, alphaScale, true);
             }
             else if (_layoutMode == LyricLayoutMode.TwoLineCenter)
             {
-                float rowH = (area.Height - Sf(10f)) / 2f;
-                RectangleF row1 = new RectangleF(area.X + padX, area.Y + Sf(4f), availW, rowH);
-                RectangleF row2 = new RectangleF(area.X + padX, area.Y + Sf(6f) + rowH, availW, rowH);
-                DrawSingleKaraokeLine(g, curr, row1, _fontSizePt, StringAlignment.Center, sweep, readStart, readEnd, unread, stroke, alphaScale);
+                float innerH = area.Height - Sf(14f);
+                float row1H = innerH * 0.54f;
+                float row2H = innerH - row1H;
+                RectangleF row1 = new RectangleF(area.X + padX, area.Y + Sf(6f), availW, row1H);
+                RectangleF row2 = new RectangleF(area.X + padX, area.Y + Sf(8f) + row1H, availW, row2H);
+                DrawSingleKaraokeLine(g, curr, row1, _fontSizePt, StringAlignment.Center, sweep, readStart, readEnd, unread, stroke, alphaScale, true);
                 if (!string.IsNullOrEmpty(next))
                 {
-                    DrawSingleKaraokeLine(g, next, row2, _fontSizePt * 0.86f, StringAlignment.Center, 0.0, readStart, readEnd, unread, stroke, alphaScale * 0.82);
+                    DrawSingleKaraokeLine(g, next, row2, _fontSizePt * 0.85f, StringAlignment.Center, 0.0, readStart, readEnd, unread, stroke, alphaScale * 0.78, false);
                 }
             }
             else if (_layoutMode == LyricLayoutMode.TwoLineKtv)
             {
                 // 经典 KTV 奇偶交替：偶数句在左上，奇数句在右下，视线无需频繁上下跳动
-                float rowH = (area.Height - Sf(10f)) / 2f;
-                RectangleF topRow = new RectangleF(area.X + padX + Sf(8f), area.Y + Sf(4f), availW - Sf(16f), rowH);
-                RectangleF botRow = new RectangleF(area.X + padX + Sf(8f), area.Y + Sf(6f) + rowH, availW - Sf(16f), rowH);
+                float rowH = (area.Height - Sf(14f)) / 2f;
+                RectangleF topRow = new RectangleF(area.X + padX + Sf(8f), area.Y + Sf(6f), availW - Sf(16f), rowH);
+                RectangleF botRow = new RectangleF(area.X + padX + Sf(8f), area.Y + Sf(8f) + rowH, availW - Sf(16f), rowH);
                 bool evenActive = (idx % 2 == 0);
                 string topText = evenActive ? curr : next;
                 string botText = evenActive ? next : curr;
@@ -1767,14 +1894,15 @@ namespace PackLeader
                         g,
                         topText,
                         topRow,
-                        _fontSizePt * (evenActive ? 1.0f : 0.92f),
+                        _fontSizePt * (evenActive ? 1.0f : 0.9f),
                         StringAlignment.Near,
                         evenActive ? sweep : 0.0,
                         readStart,
                         readEnd,
                         unread,
                         stroke,
-                        alphaScale * (evenActive ? 1.0 : 0.85));
+                        alphaScale * (evenActive ? 1.0 : 0.80),
+                        evenActive);
                 }
                 if (!string.IsNullOrEmpty(botText))
                 {
@@ -1782,32 +1910,35 @@ namespace PackLeader
                         g,
                         botText,
                         botRow,
-                        _fontSizePt * (!evenActive ? 1.0f : 0.92f),
+                        _fontSizePt * (!evenActive ? 1.0f : 0.9f),
                         StringAlignment.Far,
                         !evenActive ? sweep : 0.0,
                         readStart,
                         readEnd,
                         unread,
                         stroke,
-                        alphaScale * (!evenActive ? 1.0 : 0.85));
+                        alphaScale * (!evenActive ? 1.0 : 0.80),
+                        !evenActive);
                 }
             }
             else // ThreeLineScroll（上句淡化 + 当前句居中放大扫色 + 下句预读）
             {
-                float rowH = (area.Height - Sf(12f)) / 3f;
-                RectangleF rPrev = new RectangleF(area.X + padX, area.Y + Sf(3f), availW, rowH);
-                RectangleF rCurr = new RectangleF(area.X + padX, area.Y + Sf(5f) + rowH, availW, rowH + Sf(2f));
-                RectangleF rNext = new RectangleF(area.X + padX, area.Y + Sf(8f) + rowH * 2f, availW, rowH);
+                float innerH = area.Height - Sf(16f);
+                float sideH = innerH * 0.30f;
+                float currH = innerH * 0.40f;
+                RectangleF rPrev = new RectangleF(area.X + padX, area.Y + Sf(6f), availW, sideH);
+                RectangleF rCurr = new RectangleF(area.X + padX, area.Y + Sf(8f) + sideH, availW, currH);
+                RectangleF rNext = new RectangleF(area.X + padX, area.Y + Sf(10f) + sideH + currH, availW, sideH);
 
                 if (!string.IsNullOrEmpty(prev))
                 {
-                    // 已读完的上一句保留柔和已读色并半透明淡出
-                    DrawSingleKaraokeLine(g, prev, rPrev, _fontSizePt * 0.82f, StringAlignment.Center, 1.0, readStart, readEnd, unread, stroke, alphaScale * 0.48);
+                    // 已读完的上一句保留柔和已读色并轻盈淡出
+                    DrawSingleKaraokeLine(g, prev, rPrev, _fontSizePt * 0.80f, StringAlignment.Center, 1.0, readStart, readEnd, unread, stroke, alphaScale * 0.50, false);
                 }
-                DrawSingleKaraokeLine(g, curr, rCurr, _fontSizePt, StringAlignment.Center, sweep, readStart, readEnd, unread, stroke, alphaScale);
+                DrawSingleKaraokeLine(g, curr, rCurr, _fontSizePt, StringAlignment.Center, sweep, readStart, readEnd, unread, stroke, alphaScale, true);
                 if (!string.IsNullOrEmpty(next))
                 {
-                    DrawSingleKaraokeLine(g, next, rNext, _fontSizePt * 0.85f, StringAlignment.Center, 0.0, readStart, readEnd, unread, stroke, alphaScale * 0.78);
+                    DrawSingleKaraokeLine(g, next, rNext, _fontSizePt * 0.82f, StringAlignment.Center, 0.0, readStart, readEnd, unread, stroke, alphaScale * 0.74, false);
                 }
             }
         }
@@ -1823,7 +1954,8 @@ namespace PackLeader
             Color readEnd,
             Color unreadColor,
             Color strokeColor,
-            double alphaScale)
+            double alphaScale,
+            bool isCurrent)
         {
             if (string.IsNullOrWhiteSpace(text) || box.Width <= 20 || box.Height <= 8) return;
 
@@ -1868,24 +2000,28 @@ namespace PackLeader
 
                     RectangleF tb = path.GetBounds();
                     int aMain = ClampByte(255 * alphaScale);
-                    int aStroke = ClampByte(235 * alphaScale);
-                    int aShadow = ClampByte(145 * alphaScale);
+                    // 当前行清晰锐利，上下预览行描边与阴影更轻盈，拉开主次层次、消除厚重黑框感
+                    int aStroke = ClampByte((isCurrent ? 210 : 145) * alphaScale);
+                    int aShadow = ClampByte((isCurrent ? 115 : 70) * alphaScale);
+                    float shadowW = Math.Max(1.6f, emPx * (isCurrent ? 0.105f : 0.075f));
+                    float strokeW = Math.Max(1.2f, emPx * (isCurrent ? 0.078f : 0.056f));
+                    float shadowDy = Math.Max(1.2f, emPx * (isCurrent ? 0.06f : 0.045f));
 
                     // 1) 柔和立体投影
                     using (GraphicsPath shadowPath = (GraphicsPath)path.Clone())
                     using (Matrix sm = new Matrix())
                     {
-                        sm.Translate(0f, Sf(2.0f));
+                        sm.Translate(0f, shadowDy);
                         shadowPath.Transform(sm);
-                        using (Pen shadowPen = new Pen(Color.FromArgb(aShadow, 0, 0, 0), Math.Max(2f, Sf(3.6f))))
+                        using (Pen shadowPen = new Pen(Color.FromArgb(aShadow, 0, 0, 0), shadowW))
                         {
                             shadowPen.LineJoin = LineJoin.Round;
                             g.DrawPath(shadowPen, shadowPath);
                         }
                     }
 
-                    // 2) 圆润暗色外描边（确保在纯白网页或深色编辑器上都锐利无毛边）
-                    using (Pen strokePen = new Pen(Color.FromArgb(aStroke, strokeColor.R, strokeColor.G, strokeColor.B), Math.Max(1.8f, Sf(3.0f))))
+                    // 2) 精致暗色外描边（兼顾亮/暗背景可读性且不显厚重）
+                    using (Pen strokePen = new Pen(Color.FromArgb(aStroke, strokeColor.R, strokeColor.G, strokeColor.B), strokeW))
                     {
                         strokePen.LineJoin = LineJoin.Round;
                         g.DrawPath(strokePen, path);
@@ -1914,12 +2050,15 @@ namespace PackLeader
                             {
                                 g.FillPath(readBr, path);
                             }
-                            // 已读部分轻微高光内缘提升通透感
-                            int glowAlpha = ClampByte(90 * alphaScale);
-                            using (Pen glowPen = new Pen(Color.FromArgb(glowAlpha, readEnd.R, readEnd.G, readEnd.B), Math.Max(0.9f, Sf(0.9f))))
+                            if (isCurrent)
                             {
-                                glowPen.LineJoin = LineJoin.Round;
-                                g.DrawPath(glowPen, path);
+                                // 当前句已读部分轻微流光内缘提升通透感
+                                int glowAlpha = ClampByte(75 * alphaScale);
+                                using (Pen glowPen = new Pen(Color.FromArgb(glowAlpha, readEnd.R, readEnd.G, readEnd.B), Math.Max(0.8f, Sf(0.85f))))
+                                {
+                                    glowPen.LineJoin = LineJoin.Round;
+                                    g.DrawPath(glowPen, path);
+                                }
                             }
                         }
                         finally
@@ -2189,5 +2328,40 @@ namespace PackLeader
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hWnd);
+    }
+
+    /** 暗色磨砂右键菜单渲染器，与桌面歌词暗色玻璃主题保持一致 */
+    internal sealed class DarkLyricMenuRenderer : ToolStripProfessionalRenderer
+    {
+        public DarkLyricMenuRenderer() : base(new DarkLyricColorTable()) { }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            e.TextColor = e.Item.Selected
+                ? Color.FromArgb(0xFF, 0xFF, 0xFF)
+                : Color.FromArgb(0xE2, 0xE8, 0xF0);
+            base.OnRenderItemText(e);
+        }
+
+        protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+        {
+            e.ArrowColor = Color.FromArgb(0x94, 0xA3, 0xB8);
+            base.OnRenderArrow(e);
+        }
+    }
+
+    internal sealed class DarkLyricColorTable : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground { get { return Color.FromArgb(0x15, 0x19, 0x22); } }
+        public override Color MenuBorder { get { return Color.FromArgb(0x2E, 0x36, 0x46); } }
+        public override Color MenuItemBorder { get { return Color.FromArgb(0x33, 0x41, 0x55); } }
+        public override Color MenuItemSelected { get { return Color.FromArgb(0x26, 0x2E, 0x3F); } }
+        public override Color MenuItemSelectedGradientBegin { get { return Color.FromArgb(0x26, 0x2E, 0x3F); } }
+        public override Color MenuItemSelectedGradientEnd { get { return Color.FromArgb(0x26, 0x2E, 0x3F); } }
+        public override Color SeparatorDark { get { return Color.FromArgb(0x28, 0x30, 0x3E); } }
+        public override Color SeparatorLight { get { return Color.FromArgb(0x15, 0x19, 0x22); } }
+        public override Color ImageMarginGradientBegin { get { return Color.FromArgb(0x15, 0x19, 0x22); } }
+        public override Color ImageMarginGradientMiddle { get { return Color.FromArgb(0x15, 0x19, 0x22); } }
+        public override Color ImageMarginGradientEnd { get { return Color.FromArgb(0x15, 0x19, 0x22); } }
     }
 }

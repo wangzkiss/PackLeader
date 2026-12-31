@@ -543,7 +543,7 @@ export function createTurnController(ctx: TurnControllerCtx): TurnController {
           : res.reason === 'max-steps'
             ? `子代理达到最大步数上限（${res.steps} 步）`
             : res.reason === 'error'
-              ? '子代理执行出错'
+              ? res.error || '子代理执行出错'
               : undefined
       return { ok, text: (res.text ?? '').trim(), steps: res.steps, ms: Date.now() - t0, ...(error ? { error } : {}) }
     } catch (e) {
@@ -692,10 +692,14 @@ export function createTurnController(ctx: TurnControllerCtx): TurnController {
           run.turnPerf = null
         }
         if (activeRuns.get(sid) === run) {
+          const turnErr =
+            ('error' in r && typeof r.error === 'string' && r.error.trim() ? r.error.trim() : '') ||
+            (r.reason === 'error' && r.text ? r.text.trim() : '')
           send({
             type: 'turn-end',
             session: sid,
             reason: r.reason,
+            ...(turnErr ? { error: turnErr } : {}),
             ms: Date.now() - t0,
             text: r.text,
             stats: run.timeline.stats(),

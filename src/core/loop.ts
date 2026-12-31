@@ -131,6 +131,7 @@ export interface TurnResult {
   steps: number
   toolCalls: number
   reason: 'done' | 'max-steps' | 'error' | 'cancelled'
+  error?: string
 }
 
 // 单轮步数上限：复杂任务（多文件改动 + 验证闭环）40 步常常不够，中途被强制收尾；
@@ -975,6 +976,7 @@ export class Agent {
 
     let finalText = ''
     let reason: TurnResult['reason'] = 'done'
+    let errorReason: string | undefined
     let steps = 0
     let totalCalls = 0
     let mimicRetryUsed = false
@@ -1270,6 +1272,7 @@ export class Agent {
               '建议调低思考等级、执行 /compact 压缩上下文，或发送「直接给出结论」重试。'
             renderer?.onNotice?.(warnMsg)
             finalText = warnMsg
+            errorReason = warnMsg
             reason = 'error'
             break
           }
@@ -1451,6 +1454,7 @@ export class Agent {
             (specHint ? `\n${specHint}` : '')
           renderer?.onNotice?.(msg)
           finalText = msg
+          errorReason = msg
           reason = 'error'
           break
         }
@@ -1463,6 +1467,7 @@ export class Agent {
               : `检测到模型连续 ${maxRepeatStreakInStep} 次以完全相同的参数重复调用 ${lastRepeatToolName || toolSummary}，已自动熔断中止本轮以避免死循环。`
           renderer?.onNotice?.(msg)
           finalText = msg
+          errorReason = msg
           reason = 'error'
           break
         }
@@ -1558,7 +1563,7 @@ export class Agent {
       throw e
     }
 
-    await session.append({ kind: 'turn/end', turn, reason })
+    await session.append({ kind: 'turn/end', turn, reason, ...(errorReason ? { error: errorReason } : {}) })
     this.syncAudit()
     if (this.opts.hooks?.hasHooks('TurnEnd')) {
       void this.opts.hooks
@@ -1566,7 +1571,7 @@ export class Agent {
         .catch(() => {})
     }
     ;(globalThis as any).gc?.()
-    return { text: finalText, steps, toolCalls: totalCalls, reason }
+    return { text: finalText, steps, toolCalls: totalCalls, reason, ...(errorReason ? { error: errorReason } : {}) }
   }
 
   /**

@@ -2091,9 +2091,9 @@ namespace PackLeader
             _tray.Text = "PackLeader 独立朗读播放器";
             _tray.ContextMenuStrip = _menu;
             _tray.Visible = true;
-            // 单击立即恢复迷你播放控件并进入沉浸式阅读界面。注意 NotifyIcon 的 MouseClick 里
-            // MouseEventArgs.Clicks 恒为 0（WinForms 在 WmMouseUp 里固定传 0），不能按 Clicks==1 过滤；
-            // 双击时 WinForms 用自己的 _doubleClick 抑制第二次 MouseClick，双击即等于一次单击。
+            // 单击只显示迷你播放控件（不打开沉浸式阅读界面，沉浸式阅读走菜单项/迷你控件按钮）。
+            // 注意 NotifyIcon 的 MouseClick 里 MouseEventArgs.Clicks 恒为 0（WinForms 在 WmMouseUp 里固定传 0），
+            // 不能按 Clicks==1 过滤；双击时 WinForms 用自己的 _doubleClick 抑制第二次 MouseClick。
             _tray.MouseClick += delegate(object s, MouseEventArgs ev)
             {
                 if (ev.Button != MouseButtons.Left) return;
@@ -2103,7 +2103,6 @@ namespace PackLeader
                     _miniForm.ShowInactive();
                     try { _miniForm.BringToFront(); } catch { }
                 }
-                OpenImmersiveReader();
             };
         }
 

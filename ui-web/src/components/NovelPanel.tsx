@@ -148,7 +148,10 @@ function loadTtsRate(): number {
 
 function loadTtsVoiceId(): string {
   try {
-    return localStorage.getItem('pl.novel.ttsVoice') || ''
+    const id = localStorage.getItem('pl.novel.ttsVoice') || ''
+    // 默认音色不用在线语音（豆包等 cloud:）：在线语音只能靠用户手动切换才生效
+    if (id.startsWith('cloud:')) return ''
+    return id
   } catch {
     return ''
   }
@@ -1811,7 +1814,7 @@ export function NovelPanel({
             if (nextState !== 'idle') setTtsOpen(true)
           }
           setTtsParaIdx(rec.paraIdx)
-          if (typeof rec.voiceId === 'string' && rec.voiceId.trim()) {
+          if (typeof rec.voiceId === 'string' && rec.voiceId.trim() && !rec.voiceId.trim().startsWith('cloud:')) {
             const vid = rec.voiceId.trim()
             setVoiceId((prev) => {
               if (prev === vid) return prev
@@ -2366,18 +2369,7 @@ export function NovelPanel({
       setCloudTtsVoices(res.cloudVoices)
       const nextVoices = listReaderVoices(sapiVoices, res.cloudVoices)
       setVoices(nextVoices)
-      if (res.cloudConfig?.configured && res.cloudVoices.length > 0) {
-        const nextId = res.cloudVoices[0]!.id
-        setVoiceId(nextId)
-        try {
-          localStorage.setItem('pl.novel.ttsVoice', nextId)
-        } catch {
-          /* ignore */
-        }
-        if (ttsState === 'playing' || ttsState === 'loading') {
-          startTtsFrom(Math.max(0, ttsParaIdx), { voiceId: nextId, keepSource: true })
-        }
-      }
+      // 不自动把当前音色切换成在线语音（豆包等）：默认保持离线音色，在线语音只在用户手动切换时才用
     }
   }
 
@@ -2468,18 +2460,7 @@ export function NovelPanel({
       setCloudTtsVoices(res.cloudVoices)
       const list = listReaderVoices(sapiVoices, res.cloudVoices)
       setVoices(list)
-      if (res.cloudConfig?.configured && res.cloudVoices.length > 0) {
-        const nextId = res.cloudVoices[0]!.id
-        setVoiceId(nextId)
-        try {
-          localStorage.setItem('pl.novel.ttsVoice', nextId)
-        } catch {
-          /* ignore */
-        }
-        if (ttsState === 'playing' || ttsState === 'loading') {
-          startTtsFrom(Math.max(0, ttsParaIdx), { voiceId: nextId, keepSource: true })
-        }
-      }
+      // 不自动把当前音色切换成在线语音（豆包等）：默认保持离线音色，在线语音只在用户手动切换时才用
     }
     setTtsConfigModalOpen(false)
     setTtsNotice('在线语音服务配置已保存')

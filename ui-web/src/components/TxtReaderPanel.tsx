@@ -147,7 +147,11 @@ export function TxtReaderPanel({ open, onOpen, onClose }: Props) {
   const [ttsNotice, setTtsNotice] = useState('')
   const [voices, setVoices] = useState<ReaderVoice[]>([])
   const [sapiVoices, setSapiVoices] = useState<SapiNaturalVoice[]>([])
-  const [voiceId, setVoiceId] = useState<string>(() => loadStr('pl.novel.ttsVoice'))
+  // 默认音色不用在线语音（豆包等 cloud:）：在线语音只有用户手动切换才生效
+  const [voiceId, setVoiceId] = useState<string>(() => {
+    const id = loadStr('pl.novel.ttsVoice')
+    return id.startsWith('cloud:') ? '' : id
+  })
   const [ttsRate, setTtsRate] = useState<number>(() => loadNum('pl.novel.ttsRate', 1.2, 0.8, 1.8))
   const [autoNext, setAutoNext] = useState<boolean>(() => loadStr('pl.novel.ttsAutoNext', '1') !== '0')
   const [sleepMode, setSleepMode] = useState<SleepMode>('off')

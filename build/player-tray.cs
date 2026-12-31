@@ -24,9 +24,27 @@ namespace PackLeader
 {
     internal static class PlayerProgram
     {
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        private static void EnableDpiAwareness()
+        {
+            try
+            {
+                // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (IntPtr)(-4)
+                if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+            }
+            catch { }
+            try { SetProcessDPIAware(); } catch { }
+        }
+
         [STAThread]
         private static void Main(string[] args)
         {
+            EnableDpiAwareness();
             string playerDir = ResolvePlayerDir(args);
             bool createdNew = false;
             using (Mutex mutex = new Mutex(true, @"Local\PackLeaderPlayerTrayMutex", out createdNew))
@@ -2685,9 +2703,88 @@ namespace PackLeader
         private ContextMenuStrip _rateMenu;
         private ContextMenuStrip _voiceMenu;
         private Font _rateMenuFont;
+        private const int BaseWidth = 532;
+        private const int BaseHeight = 54;
+        private const int WM_DPICHANGED = 0x02E0;
+        private float _scale = 1.0f;
         private readonly Rectangle[] _btns = new Rectangle[9];
         private static readonly string[] BtnActs = new string[] { "prev", "toggle", "next", "rate", "voice", "lyric", "tray", "restore", "close" };
         private static readonly double[] Rates = new double[] { 0.8, 1.0, 1.2, 1.4, 1.6, 1.8 };
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        private int S(float v) { return Math.Max(1, (int)Math.Round(v * _scale)); }
+
+        private float ComputeAdaptiveScale()
+        {
+            float dpiScale = 1.0f;
+            try
+            {
+                if (IsHandleCreated)
+                {
+                    uint dpi = GetDpiForWindow(Handle);
+                    if (dpi >= 72 && dpi <= 480) dpiScale = dpi / 96f;
+                }
+            }
+            catch { }
+            if (Math.Abs(dpiScale - 1.0f) < 0.01f)
+            {
+                try
+                {
+                    using (Graphics g = CreateGraphics())
+                    {
+                        if (g.DpiX >= 72f && g.DpiX <= 480f) dpiScale = g.DpiX / 96f;
+                    }
+                }
+                catch { }
+            }
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            float maxFit = wa.Width > 0 ? (wa.Width * 0.90f) / BaseWidth : 2.5f;
+            return Math.Max(0.75f, Math.Min(dpiScale, maxFit));
+        }
+
+        private void ApplyAdaptiveScale(bool keepInScreen)
+        {
+            float next = ComputeAdaptiveScale();
+            bool changed = Math.Abs(next - _scale) > 0.02f || Width != (int)Math.Round(BaseWidth * next) || Height != (int)Math.Round(BaseHeight * next);
+            _scale = next;
+            if (changed)
+            {
+                ClientSize = new Size(S(BaseWidth), S(BaseHeight));
+                ApplyRoundedRegion();
+                RebuildRateMenuSizes();
+                if (_voiceMenu != null)
+                {
+                    _voiceMenu.Padding = new Padding(S(6), S(7), S(6), S(7));
+                    _voiceMenu.MaximumSize = new Size(S(312), S(430));
+                    RebuildVoiceMenuItems();
+                }
+            }
+            if (keepInScreen) ClampToVisibleScreen();
+            Invalidate();
+        }
+
+        private void ClampToVisibleScreen()
+        {
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            int x = Location.X;
+            int y = Location.Y;
+            if (x + Width > wa.Right - 8) x = wa.Right - Width - 8;
+            if (y + Height > wa.Bottom - 8) y = wa.Bottom - Height - 8;
+            if (x < wa.Left + 8) x = wa.Left + 8;
+            if (y < wa.Top + 8) y = wa.Top + 8;
+            if (x != Location.X || y != Location.Y) Location = new Point(x, y);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == WM_DPICHANGED)
+            {
+                ApplyAdaptiveScale(true);
+            }
+        }
 
         public StandaloneMiniForm(Action<string, double?> onAction, Action<string, string> onVoiceSelected, double rate, bool showLyric, List<VoiceOptionItem> voices, string currentVoiceId)
         {
@@ -2697,23 +2794,26 @@ namespace PackLeader
             _showLyric = showLyric;
             _voices = voices ?? new List<VoiceOptionItem>();
             _currentVoiceId = currentVoiceId ?? "";
+            AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             TopMost = true;
             ShowInTaskbar = false;
             DoubleBuffered = true;
-            ClientSize = new Size(532, 54);
+            _scale = ComputeAdaptiveScale();
+            ClientSize = new Size(S(BaseWidth), S(BaseHeight));
             BackColor = Color.FromArgb(0x14, 0x19, 0x24);
             Cursor = UiCursors.Grab;
             ApplyRoundedRegion();
             LoadPos();
+            ApplyAdaptiveScale(true);
             LayoutButtons();
             BuildRateMenu();
             BuildVoiceMenu();
 
             _animTimer = new System.Windows.Forms.Timer();
             _animTimer.Interval = 110;
-            _animTimer.Tick += delegate { if (_playing) { _eqTick++; Invalidate(new Rectangle(10, 10, 34, 34)); } };
+            _animTimer.Tick += delegate { if (_playing) { _eqTick++; Invalidate(new Rectangle(S(10), S(10), S(34), S(34))); } };
             _animTimer.Start();
         }
 
@@ -2748,7 +2848,7 @@ namespace PackLeader
 
         private void ApplyRoundedRegion()
         {
-            using (GraphicsPath gp = RoundRect(new Rectangle(0, 0, Width, Height), 14))
+            using (GraphicsPath gp = RoundRect(new Rectangle(0, 0, Width, Height), S(14)))
             {
                 Region = new Region(gp);
             }
@@ -2780,24 +2880,37 @@ namespace PackLeader
             catch { }
         }
 
+        private void RebuildRateMenuSizes()
+        {
+            if (_rateMenu == null) return;
+            _rateMenu.Padding = new Padding(S(5), S(6), S(5), S(6));
+            int w = S(104);
+            int h = S(30);
+            foreach (ToolStripItem ti in _rateMenu.Items)
+            {
+                ti.AutoSize = false;
+                ti.Size = new Size(w, h);
+            }
+        }
+
         private void BuildRateMenu()
         {
-            _rateMenuFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
+            _rateMenuFont = new Font("Microsoft YaHei UI", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
             _rateMenu = new ContextMenuStrip();
             _rateMenu.Font = _rateMenuFont;
             _rateMenu.ShowImageMargin = false;
             _rateMenu.ShowCheckMargin = false;
-            _rateMenu.Padding = new Padding(5, 6, 5, 6);
+            _rateMenu.Padding = new Padding(S(5), S(6), S(5), S(6));
             _rateMenu.BackColor = Color.FromArgb(0x18, 0x1E, 0x2B);
             _rateMenu.ForeColor = Color.FromArgb(0xE2, 0xE8, 0xF0);
-            _rateMenu.Renderer = new RateMenuRenderer();
+            _rateMenu.Renderer = new RateMenuRenderer(() => _scale);
             foreach (double r in Rates)
             {
                 double val = r;
                 ToolStripMenuItem item = new ToolStripMenuItem(val.ToString("0.0", CultureInfo.InvariantCulture) + "x");
                 item.Tag = val;
                 item.AutoSize = false;
-                item.Size = new Size(104, 30);
+                item.Size = new Size(S(104), S(30));
                 item.ForeColor = Color.FromArgb(0xE2, 0xE8, 0xF0);
                 item.Click += delegate
                 {
@@ -2833,13 +2946,14 @@ namespace PackLeader
         private void ShowRateDropdown()
         {
             if (_rateMenu == null) BuildRateMenu();
+            RebuildRateMenuSizes();
             Rectangle btn = _btns[3];
-            Point screenBelow = PointToScreen(new Point(btn.Left, btn.Bottom + 6));
+            Point screenBelow = PointToScreen(new Point(S(btn.Left), S(btn.Bottom + 6)));
             Rectangle wa = Screen.FromControl(this).WorkingArea;
-            int estH = Rates.Length * 30 + 16;
+            int estH = Rates.Length * S(30) + S(16);
             if (screenBelow.Y + estH > wa.Bottom)
             {
-                Point screenAbove = PointToScreen(new Point(btn.Left, btn.Top - estH - 6));
+                Point screenAbove = PointToScreen(new Point(S(btn.Left), S(btn.Top) - estH - S(6)));
                 _rateMenu.Show(screenAbove);
             }
             else
@@ -2850,7 +2964,9 @@ namespace PackLeader
 
         private sealed class RateMenuRenderer : ToolStripProfessionalRenderer
         {
-            public RateMenuRenderer() : base(new RateColorTable()) { }
+            private readonly Func<float> _getScale;
+            public RateMenuRenderer(Func<float> getScale) : base(new RateColorTable()) { _getScale = getScale; }
+            private float Sc { get { return _getScale != null ? _getScale() : 1f; } }
 
             protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
             {
@@ -2897,22 +3013,24 @@ namespace PackLeader
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                float sc = Sc;
                 ToolStripMenuItem mi = e.Item as ToolStripMenuItem;
                 bool isCur = (mi != null && mi.Checked);
                 if (isCur)
                 {
-                    int cy = e.Item.Height / 2;
-                    using (Pen cp = new Pen(Color.FromArgb(0x60, 0xA5, 0xFA), 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    float cy = e.Item.Height / 2f;
+                    using (Pen cp = new Pen(Color.FromArgb(0x60, 0xA5, 0xFA), 1.8f * sc) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     {
-                        g.DrawLine(cp, 14, cy, 18, cy + 4);
-                        g.DrawLine(cp, 18, cy + 4, 25, cy - 4);
+                        g.DrawLine(cp, 14f * sc, cy, 18f * sc, cy + 4f * sc);
+                        g.DrawLine(cp, 18f * sc, cy + 4f * sc, 25f * sc, cy - 4f * sc);
                     }
                 }
-                using (Font f = new Font("Microsoft YaHei UI", 9.5f, isCur ? FontStyle.Bold : FontStyle.Regular))
+                using (Font f = new Font("Microsoft YaHei UI", 12.6f * sc, isCur ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
                 using (SolidBrush tb = new SolidBrush(isCur ? Color.FromArgb(0xF8, 0xFA, 0xFC) : Color.FromArgb(0xD8, 0xE2, 0xF2)))
                 using (StringFormat sf = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter })
                 {
-                    g.DrawString(e.Text, f, tb, new RectangleF(34, 0, e.Item.Width - 38, e.Item.Height), sf);
+                    float left = 34f * sc;
+                    g.DrawString(e.Text, f, tb, new RectangleF(left, 0, Math.Max(10f, e.Item.Width - left - 4f * sc), e.Item.Height), sf);
                 }
             }
         }
@@ -2928,7 +3046,9 @@ namespace PackLeader
         /** 音色选择下拉菜单专属渲染器：分组标题 + 矢量云朵/星光图标 + 单行防折行 + 右侧蓝色勾选 */
         private sealed class VoiceMenuRenderer : ToolStripProfessionalRenderer
         {
-            public VoiceMenuRenderer() : base(new RateColorTable()) { }
+            private readonly Func<float> _getScale;
+            public VoiceMenuRenderer(Func<float> getScale) : base(new RateColorTable()) { _getScale = getScale; }
+            private float Sc { get { return _getScale != null ? _getScale() : 1f; } }
 
             protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
             {
@@ -2998,9 +3118,10 @@ namespace PackLeader
                 if (mi == null) return;
 
                 // 分组标题行
+                float sc = Sc;
                 if (string.Equals(mi.Tag as string, "__header__", StringComparison.Ordinal))
                 {
-                    using (Font hf = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Regular))
+                    using (Font hf = new Font("Microsoft YaHei UI", 11.4f * sc, FontStyle.Regular, GraphicsUnit.Pixel))
                     using (SolidBrush hb = new SolidBrush(Color.FromArgb(0x88, 0x94, 0xA8)))
                     using (StringFormat hsf = new StringFormat(StringFormatFlags.NoWrap)
                     {
@@ -3009,31 +3130,39 @@ namespace PackLeader
                         Trimming = StringTrimming.EllipsisCharacter,
                     })
                     {
-                        g.DrawString(e.Text, hf, hb, new RectangleF(12, 0, e.Item.Width - 24, e.Item.Height), hsf);
+                        g.DrawString(e.Text, hf, hb, new RectangleF(12f * sc, 0, Math.Max(10f, e.Item.Width - 24f * sc), e.Item.Height), hsf);
                     }
                     return;
                 }
 
                 VoiceOptionItem opt = mi.Tag as VoiceOptionItem;
                 bool isCur = mi.Checked;
-                int cy = e.Item.Height / 2;
-                int textLeft = 14;
+                float cy = e.Item.Height / 2f;
+                float textLeft = 14f * sc;
                 string grp = opt != null ? (opt.Group ?? "") : "";
 
                 if (string.Equals(grp, "cloud", StringComparison.OrdinalIgnoreCase))
                 {
-                    DrawCloudBadge(g, 13, cy);
-                    textLeft = 36;
+                    GraphicsState st = g.Save();
+                    g.TranslateTransform(13f * sc, cy);
+                    g.ScaleTransform(sc, sc);
+                    DrawCloudBadge(g, 0, 0);
+                    g.Restore(st);
+                    textLeft = 36f * sc;
                 }
                 else if (string.Equals(grp, "neural", StringComparison.OrdinalIgnoreCase))
                 {
-                    DrawSparkleBadge(g, 13, cy);
-                    textLeft = 36;
+                    GraphicsState st = g.Save();
+                    g.TranslateTransform(13f * sc, cy);
+                    g.ScaleTransform(sc, sc);
+                    DrawSparkleBadge(g, 0, 0);
+                    g.Restore(st);
+                    textLeft = 36f * sc;
                 }
 
-                int rightPad = isCur ? 34 : 14;
+                float rightPad = (isCur ? 34f : 14f) * sc;
                 string display = CleanVoiceDisplayLabel(e.Text);
-                using (Font f = new Font("Microsoft YaHei UI", 9.3f, isCur ? FontStyle.Bold : FontStyle.Regular))
+                using (Font f = new Font("Microsoft YaHei UI", 12.4f * sc, isCur ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
                 using (SolidBrush tb = new SolidBrush(isCur ? Color.FromArgb(0xF8, 0xFA, 0xFC) : Color.FromArgb(0xDC, 0xE5, 0xF2)))
                 using (StringFormat sf = new StringFormat(StringFormatFlags.NoWrap)
                 {
@@ -3048,11 +3177,11 @@ namespace PackLeader
 
                 if (isCur)
                 {
-                    int rx = e.Item.Width - 25;
-                    using (Pen cp = new Pen(Color.FromArgb(0x60, 0xA5, 0xFA), 1.85f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    float rx = e.Item.Width - 25f * sc;
+                    using (Pen cp = new Pen(Color.FromArgb(0x60, 0xA5, 0xFA), 1.85f * sc) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     {
-                        g.DrawLine(cp, rx, cy, rx + 4, cy + 4);
-                        g.DrawLine(cp, rx + 4, cy + 4, rx + 11, cy - 4);
+                        g.DrawLine(cp, rx, cy, rx + 4f * sc, cy + 4f * sc);
+                        g.DrawLine(cp, rx + 4f * sc, cy + 4f * sc, rx + 11f * sc, cy - 4f * sc);
                     }
                 }
             }
@@ -3119,16 +3248,16 @@ namespace PackLeader
 
         private void BuildVoiceMenu()
         {
-            if (_rateMenuFont == null) _rateMenuFont = new Font("Microsoft YaHei UI", 9.3f, FontStyle.Regular);
+            if (_rateMenuFont == null) _rateMenuFont = new Font("Microsoft YaHei UI", 12.4f, FontStyle.Regular, GraphicsUnit.Pixel);
             _voiceMenu = new ContextMenuStrip();
             _voiceMenu.Font = _rateMenuFont;
             _voiceMenu.ShowImageMargin = false;
             _voiceMenu.ShowCheckMargin = false;
-            _voiceMenu.Padding = new Padding(6, 7, 6, 7);
+            _voiceMenu.Padding = new Padding(S(6), S(7), S(6), S(7));
             _voiceMenu.BackColor = Color.FromArgb(0x17, 0x1D, 0x28);
             _voiceMenu.ForeColor = Color.FromArgb(0xE2, 0xE8, 0xF0);
-            _voiceMenu.MaximumSize = new Size(312, 430);
-            _voiceMenu.Renderer = new VoiceMenuRenderer();
+            _voiceMenu.MaximumSize = new Size(S(312), S(430));
+            _voiceMenu.Renderer = new VoiceMenuRenderer(() => _scale);
             _voiceMenu.Opening += delegate
             {
                 _voiceMenuOpen = true;
@@ -3147,19 +3276,19 @@ namespace PackLeader
         private void AddVoiceSection(string title, List<VoiceOptionItem> items, bool addTopSep)
         {
             if (items == null || items.Count == 0) return;
-            const int itemW = 286;
+            int itemW = S(286);
             if (addTopSep)
             {
                 ToolStripSeparator sep = new ToolStripSeparator();
                 sep.AutoSize = false;
-                sep.Size = new Size(itemW, 9);
+                sep.Size = new Size(itemW, S(9));
                 _voiceMenu.Items.Add(sep);
             }
             ToolStripMenuItem hdr = new ToolStripMenuItem(title);
             hdr.Tag = "__header__";
             hdr.Enabled = false;
             hdr.AutoSize = false;
-            hdr.Size = new Size(itemW, 25);
+            hdr.Size = new Size(itemW, S(25));
             _voiceMenu.Items.Add(hdr);
 
             foreach (VoiceOptionItem v in items)
@@ -3171,7 +3300,7 @@ namespace PackLeader
                 item.Tag = opt;
                 item.Checked = isCur;
                 item.AutoSize = false;
-                item.Size = new Size(itemW, 34);
+                item.Size = new Size(itemW, S(34));
                 item.ForeColor = isCur ? Color.FromArgb(0xF8, 0xFA, 0xFC) : Color.FromArgb(0xDC, 0xE5, 0xF2);
                 item.Click += delegate
                 {
@@ -3229,17 +3358,17 @@ namespace PackLeader
             if (_voiceMenu == null) BuildVoiceMenu();
             RebuildVoiceMenuItems();
             Rectangle btn = _btns[4];
-            int exactH = 16;
+            int exactH = S(16);
             foreach (ToolStripItem ti in _voiceMenu.Items) exactH += ti.Height;
-            int estH = Math.Min(430, Math.Max(48, exactH));
-            int menuW = 300;
+            int estH = Math.Min(S(430), Math.Max(S(48), exactH));
+            int menuW = S(300);
             Rectangle wa = Screen.FromControl(this).WorkingArea;
-            Point screenBelow = PointToScreen(new Point(btn.Left, btn.Bottom + 6));
+            Point screenBelow = PointToScreen(new Point(S(btn.Left), S(btn.Bottom + 6)));
             int sx = Math.Min(screenBelow.X, wa.Right - menuW - 8);
             if (sx < wa.Left + 8) sx = wa.Left + 8;
             if (screenBelow.Y + estH > wa.Bottom)
             {
-                Point screenAbove = PointToScreen(new Point(btn.Left, btn.Top - estH - 6));
+                Point screenAbove = PointToScreen(new Point(S(btn.Left), S(btn.Top) - estH - S(6)));
                 _voiceMenu.Show(new Point(sx, Math.Max(wa.Top + 8, screenAbove.Y)));
             }
             else
@@ -3269,20 +3398,24 @@ namespace PackLeader
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            g.ScaleTransform(_scale, _scale);
+
+            int W = BaseWidth;
+            int H = BaseHeight;
 
             // 1. 深空流光渐变底色
             using (LinearGradientBrush bgBr = new LinearGradientBrush(
-                new Rectangle(0, 0, Width, Height),
+                new Rectangle(0, 0, W, H),
                 Color.FromArgb(0x1B, 0x22, 0x31),
                 Color.FromArgb(0x12, 0x17, 0x22),
                 LinearGradientMode.Vertical))
             {
-                g.FillRectangle(bgBr, 0, 0, Width, Height);
+                g.FillRectangle(bgBr, 0, 0, W, H);
             }
 
             // 顶部微光流光高光带
             using (LinearGradientBrush topGlow = new LinearGradientBrush(
-                new Rectangle(40, 0, Width - 80, 2),
+                new Rectangle(40, 0, W - 80, 2),
                 Color.FromArgb(0, 0x38, 0xBD, 0xF8),
                 Color.FromArgb(90, 0x60, 0xA5, 0xFA),
                 LinearGradientMode.Horizontal))
@@ -3296,11 +3429,11 @@ namespace PackLeader
                 };
                 cb.Positions = new float[] { 0f, 0.5f, 1f };
                 topGlow.InterpolationColors = cb;
-                g.FillRectangle(topGlow, 40, 0, Width - 80, 2);
+                g.FillRectangle(topGlow, 40, 0, W - 80, 2);
             }
 
             // 外框细腻描边
-            using (GraphicsPath borderPath = RoundRect(new Rectangle(0, 0, Width - 1, Height - 1), 14))
+            using (GraphicsPath borderPath = RoundRect(new Rectangle(0, 0, W - 1, H - 1), 14))
             using (Pen border = new Pen(Color.FromArgb(0x30, 0x3B, 0x52), 1.1f))
             {
                 g.DrawPath(border, borderPath);
@@ -3350,11 +3483,11 @@ namespace PackLeader
                 leftPart = _status.Substring(0, dotIdx).Trim();
                 rightPart = " " + _status.Substring(dotIdx).Trim();
             }
-            using (Font fMain = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold))
-            using (Font fSub = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Regular))
+            using (Font fMain = new Font("Microsoft YaHei UI", 12.6f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fSub = new Font("Microsoft YaHei UI", 11.8f, FontStyle.Regular, GraphicsUnit.Pixel))
             using (SolidBrush brMain = new SolidBrush(Color.FromArgb(0xF1, 0xF5, 0xF9)))
             using (SolidBrush brSub = new SolidBrush(Color.FromArgb(0x94, 0xA3, 0xB8)))
-            using (StringFormat lsf = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
+            using (StringFormat lsf = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter })
             {
                 SizeF szMain = g.MeasureString(leftPart, fMain, 120, lsf);
                 g.DrawString(leftPart, fMain, brMain, new RectangleF(48, 10, szMain.Width + 2, 32), lsf);
@@ -3430,7 +3563,7 @@ namespace PackLeader
                         g.FillPath(bg, rp);
                         g.DrawPath(bd, rp);
                     }
-                    using (Font rf = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Regular))
+                    using (Font rf = new Font("Microsoft YaHei UI", 12.0f, FontStyle.Regular, GraphicsUnit.Pixel))
                     using (SolidBrush rb = new SolidBrush(Color.FromArgb(0xF1, 0xF5, 0xF9)))
                     using (StringFormat rsf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
                     {
@@ -3576,12 +3709,12 @@ namespace PackLeader
             }
 
             // 5. 底部流光进度条 + 发光青色进度圆点
-            int trackY = Height - 4;
+            int trackY = H - 4;
             using (SolidBrush track = new SolidBrush(Color.FromArgb(0x23, 0x2C, 0x3E)))
             {
-                g.FillRectangle(track, 10, trackY, Width - 20, 3);
+                g.FillRectangle(track, 10, trackY, W - 20, 3);
             }
-            int fillW = (int)Math.Round((Width - 20) * Math.Max(0, Math.Min(100, _progress)) / 100.0);
+            int fillW = (int)Math.Round((W - 20) * Math.Max(0, Math.Min(100, _progress)) / 100.0);
             if (fillW > 1)
             {
                 Rectangle fillRect = new Rectangle(10, trackY, fillW, 3);
@@ -3593,7 +3726,7 @@ namespace PackLeader
                 {
                     g.FillRectangle(fillGrad, fillRect);
                 }
-                int dotX = Math.Min(Width - 14, 10 + fillW);
+                int dotX = Math.Min(W - 14, 10 + fillW);
                 int dotY = trackY + 1;
                 using (SolidBrush dotGlow = new SolidBrush(Color.FromArgb(95, 0x38, 0xBD, 0xF8)))
                 {
@@ -3665,13 +3798,15 @@ namespace PackLeader
             {
                 _dragging = false;
                 Cursor = UiCursors.Grab;
+                ApplyAdaptiveScale(true);
                 SavePos();
             }
         }
 
         private int HitBtn(Point p)
         {
-            for (int i = 0; i < _btns.Length; i++) if (_btns[i].Contains(p)) return i;
+            Point lp = new Point((int)Math.Round(p.X / _scale), (int)Math.Round(p.Y / _scale));
+            for (int i = 0; i < _btns.Length; i++) if (_btns[i].Contains(lp)) return i;
             return -1;
         }
 
@@ -3691,14 +3826,21 @@ namespace PackLeader
                     int x, y;
                     if (parts.Length >= 2 && int.TryParse(parts[0], out x) && int.TryParse(parts[1], out y))
                     {
-                        Location = new Point(x, y);
-                        return;
+                        Rectangle candidate = new Rectangle(x, y, Width, Height);
+                        foreach (Screen scr in Screen.AllScreens)
+                        {
+                            if (scr.WorkingArea.IntersectsWith(candidate))
+                            {
+                                Location = new Point(x, y);
+                                return;
+                            }
+                        }
                     }
                 }
             }
             catch { }
             Rectangle wa = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1920, 1080);
-            Location = new Point(wa.Right - Width - 28, wa.Bottom - Height - 28);
+            Location = new Point(wa.Right - Width - S(28), wa.Bottom - Height - S(28));
         }
 
         private void SavePos()

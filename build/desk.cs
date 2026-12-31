@@ -2979,6 +2979,73 @@ namespace PackLeader
 
         private const int BaseWidth = 448;
         private const int CompactHeight = 52;
+        private const int WM_DPICHANGED = 0x02E0;
+        private float _scale = 1.0f;
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        private int S(float v) { return Math.Max(1, (int)Math.Round(v * _scale)); }
+
+        private float ComputeAdaptiveScale()
+        {
+            float dpiScale = 1.0f;
+            try
+            {
+                if (IsHandleCreated)
+                {
+                    uint dpi = GetDpiForWindow(Handle);
+                    if (dpi >= 72 && dpi <= 480) dpiScale = dpi / 96f;
+                }
+            }
+            catch { }
+            if (Math.Abs(dpiScale - 1.0f) < 0.01f)
+            {
+                try
+                {
+                    using (Graphics g = CreateGraphics())
+                    {
+                        if (g.DpiX >= 72f && g.DpiX <= 480f) dpiScale = g.DpiX / 96f;
+                    }
+                }
+                catch { }
+            }
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            float maxFit = wa.Width > 0 ? (wa.Width * 0.90f) / BaseWidth : 2.5f;
+            return Math.Max(0.75f, Math.Min(dpiScale, maxFit));
+        }
+
+        private void ApplyAdaptiveScale(bool keepInScreen)
+        {
+            float next = ComputeAdaptiveScale();
+            bool changed = Math.Abs(next - _scale) > 0.02f || Width != (int)Math.Round(BaseWidth * next) || Height != (int)Math.Round(CompactHeight * next);
+            _scale = next;
+            if (changed)
+            {
+                ClientSize = new Size(S(BaseWidth), S(CompactHeight));
+            }
+            if (keepInScreen)
+            {
+                Rectangle wa = Screen.FromControl(this).WorkingArea;
+                int x = Location.X;
+                int y = Location.Y;
+                if (x + Width > wa.Right - 8) x = wa.Right - Width - 8;
+                if (y + Height > wa.Bottom - 8) y = wa.Bottom - Height - 8;
+                if (x < wa.Left + 8) x = wa.Left + 8;
+                if (y < wa.Top + 8) y = wa.Top + 8;
+                if (x != Location.X || y != Location.Y) Location = new Point(x, y);
+            }
+            Invalidate();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == WM_DPICHANGED)
+            {
+                ApplyAdaptiveScale(true);
+            }
+        }
 
         private readonly Action<string, double?> _onAction;
         private readonly Action _onTrayStateChanged;
@@ -3040,12 +3107,14 @@ namespace PackLeader
             _onAction = onAction;
             _onTrayStateChanged = onTrayStateChanged;
             _showLyric = LoadShowLyric();
+            AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             TopMost = true;
             ShowInTaskbar = false;
             DoubleBuffered = true;
-            ClientSize = new Size(BaseWidth, CompactHeight);
+            _scale = ComputeAdaptiveScale();
+            ClientSize = new Size(S(BaseWidth), S(CompactHeight));
             BackColor = Color.FromArgb(0x13, 0x15, 0x1A);
             Cursor = UiCursors.Grab;
 
@@ -3114,7 +3183,7 @@ namespace PackLeader
                 if (_playing || _loading)
                 {
                     _animTick++;
-                    Invalidate(new Rectangle(10, 10, 30, 30));
+                    Invalidate(new Rectangle(S(10), S(10), S(30), S(30)));
                 }
             };
 
@@ -3451,9 +3520,10 @@ namespace PackLeader
 
         private int HitButton(Point p)
         {
+            Point lp = new Point((int)Math.Round(p.X / _scale), (int)Math.Round(p.Y / _scale));
             for (int i = 0; i < _btns.Length; i++)
             {
-                if (_btns[i].Contains(p)) return i;
+                if (_btns[i].Contains(lp)) return i;
             }
             return -1;
         }
@@ -3477,11 +3547,11 @@ namespace PackLeader
             }
 
             Rectangle wa = Screen.FromControl(this).WorkingArea;
-            Point btnTopLeft = PointToScreen(new Point(_btns[3].Left, _btns[3].Top));
-            Point btnBottomLeft = PointToScreen(new Point(_btns[3].Left, _btns[3].Bottom));
+            Point btnTopLeft = PointToScreen(new Point(S(_btns[3].Left), S(_btns[3].Top)));
+            Point btnBottomLeft = PointToScreen(new Point(S(_btns[3].Left), S(_btns[3].Bottom)));
             Size menuSize = _rateMenu.GetPreferredSize(Size.Empty);
 
-            int x = btnBottomLeft.X + (_btns[3].Width - menuSize.Width) / 2;
+            int x = btnBottomLeft.X + (S(_btns[3].Width) - menuSize.Width) / 2;
             if (x < wa.Left + 4) x = wa.Left + 4;
             if (x + menuSize.Width > wa.Right - 4) x = wa.Right - menuSize.Width - 4;
 
@@ -3603,6 +3673,7 @@ namespace PackLeader
                 _dragging = false;
                 Capture = false;
                 Cursor = UiCursors.Grab;
+                ApplyAdaptiveScale(true);
                 SavePos();
             }
         }
@@ -3622,11 +3693,15 @@ namespace PackLeader
             Graphics g = e.Graphics;
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            g.ScaleTransform(_scale, _scale);
+
+            int W = BaseWidth;
+            int H = CompactHeight;
 
             // 外框
             using (Pen border = new Pen(Color.FromArgb(0x2D, 0x33, 0x40), 1f))
             {
-                g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+                g.DrawRectangle(border, 0, 0, W - 1, H - 1);
             }
 
             // 左侧蓝色音柱方块底板
@@ -3666,16 +3741,17 @@ namespace PackLeader
             }
 
             // 状态文字（如 播放中 · 2/84）
-            Rectangle textRect = new Rectangle(44, 10, 128, 30);
-            using (Font f = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Regular))
+            RectangleF textRect = new RectangleF(44, 10, 128, 30);
+            using (Font f = new Font("Microsoft YaHei UI", 11.8f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (SolidBrush tb = new SolidBrush(Color.FromArgb(0xE2, 0xE6, 0xEF)))
+            using (StringFormat sf = new StringFormat(StringFormatFlags.NoWrap)
             {
-                TextRenderer.DrawText(
-                    g,
-                    _status,
-                    f,
-                    textRect,
-                    Color.FromArgb(0xE2, 0xE6, 0xEF),
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                Alignment = StringAlignment.Near,
+                LineAlignment = StringAlignment.Center,
+                Trimming = StringTrimming.EllipsisCharacter,
+            })
+            {
+                g.DrawString(_status, f, tb, textRect, sf);
             }
 
             // 右侧 7 个按钮（含语速胶囊与「词」字幕开关）
@@ -3762,17 +3838,17 @@ namespace PackLeader
             }
 
             // 底部 2px 进度条
-            Rectangle progBg = new Rectangle(1, Height - 3, Width - 2, 2);
+            Rectangle progBg = new Rectangle(1, H - 3, W - 2, 2);
             using (SolidBrush bgBr = new SolidBrush(Color.FromArgb(0x1E, 0x22, 0x2B)))
             {
                 g.FillRectangle(bgBr, progBg);
             }
-            int pw = (int)Math.Round((Width - 2) * (_progress / 100.0));
+            int pw = (int)Math.Round((W - 2) * (_progress / 100.0));
             if (pw > 0)
             {
                 using (SolidBrush fgBr = new SolidBrush(Color.FromArgb(0x4F, 0x8F, 0xF7)))
                 {
-                    g.FillRectangle(fgBr, 1, Height - 3, pw, 2);
+                    g.FillRectangle(fgBr, 1, H - 3, pw, 2);
                 }
             }
         }
@@ -3816,16 +3892,16 @@ namespace PackLeader
                 else if (idx == 3) // 语速下拉选择器（如 1.4x ▾）
                 {
                     string rateLabel = _rate.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "x";
-                    Rectangle labelRect = new Rectangle(r.X + 3, r.Y, r.Width - 15, r.Height);
-                    using (Font rf = new Font("Segoe UI", 8.2f, FontStyle.Bold))
+                    RectangleF labelRect = new RectangleF(r.X + 3, r.Y, r.Width - 15, r.Height);
+                    using (Font rf = new Font("Segoe UI", 11.0f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (SolidBrush rb = new SolidBrush(color))
+                    using (StringFormat rsf = new StringFormat(StringFormatFlags.NoWrap)
                     {
-                        TextRenderer.DrawText(
-                            g,
-                            rateLabel,
-                            rf,
-                            labelRect,
-                            color,
-                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                        Alignment = StringAlignment.Center,
+                        LineAlignment = StringAlignment.Center,
+                    })
+                    {
+                        g.DrawString(rateLabel, rf, rb, labelRect, rsf);
                     }
                     int ax = r.Right - 9;
                     int ay = cy;

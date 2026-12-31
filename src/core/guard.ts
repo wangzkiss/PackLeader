@@ -43,8 +43,27 @@ export function canonicalJson(value: unknown): string {
   }
 }
 
+/** 纯展示/说明类参数键：不改变工具实际执行效果，判重时忽略（防止模型仅递增 description 如「第60次重跑」绕过死循环检测） */
+const NON_FUNCTIONAL_ARG_KEYS = new Set(['description', 'explanation', 'toolSummary'])
+
+/** 剥离纯说明字段并对 shell 命令做轻量空白归一化，生成语义稳定的判重参数 */
+function normalizeArgsForSignature(name: string, args: unknown): unknown {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args
+  const src = args as Record<string, unknown>
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(src)) {
+    if (NON_FUNCTIONAL_ARG_KEYS.has(k)) continue
+    if (name === 'shell' && k === 'command' && typeof v === 'string') {
+      out[k] = v.trim().replace(/\s+/g, ' ')
+    } else {
+      out[k] = v
+    }
+  }
+  return out
+}
+
 export function callSignature(name: string, args: unknown): string {
-  return `${name}:${canonicalJson(args)}`
+  return `${name}:${canonicalJson(normalizeArgsForSignature(name, args))}`
 }
 
 export class RepeatToolGuard {

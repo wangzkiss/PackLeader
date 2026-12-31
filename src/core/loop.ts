@@ -1303,6 +1303,7 @@ export class Agent {
         }
 
         maxRepeatStreakInStep = 0
+        let maxRepeatWindowCountInStep = 0
         lastRepeatToolName = ''
         const stepTextTrim = (res.text ?? '').trim()
         const stepFp =
@@ -1383,11 +1384,17 @@ export class Agent {
                 }
               }
             }
-            // 连续或周期重复护栏（3/5/8 次）：附带提醒，并记录连续重复次数供死循环熔断判断
+            // 连续或周期重复护栏（3/5/8 次）：附带提醒，并记录连续/窗口重复次数供死循环熔断判断
             const guard = repeatGuard.observe(call.name, call.args)
-            if (call.name !== 'waitfor' && guard.streak > maxRepeatStreakInStep) {
-              maxRepeatStreakInStep = guard.streak
-              lastRepeatToolName = call.name
+            if (call.name !== 'waitfor') {
+              if (guard.streak > maxRepeatStreakInStep) {
+                maxRepeatStreakInStep = guard.streak
+                lastRepeatToolName = call.name
+              }
+              if (guard.count > maxRepeatWindowCountInStep) {
+                maxRepeatWindowCountInStep = guard.count
+                if (!lastRepeatToolName) lastRepeatToolName = call.name
+              }
             }
             if (guard.reminder) {
               result.content = `${result.content}\n\n${guard.reminder}`
@@ -1458,13 +1465,15 @@ export class Agent {
           reason = 'error'
           break
         }
-        // 死循环硬熔断：连续 ≥3 步思考文本与工具调用完全一致，或连续 ≥8 次完全相同参数调用同一工具
-        if (consecutiveIdenticalSteps >= 3 || maxRepeatStreakInStep >= 8) {
+        // 死循环硬熔断：连续 ≥3 步回复与工具调用完全一致、连续 ≥5 次相同语义调用同一工具、或滑动窗口内周期打转 ≥8 次
+        if (consecutiveIdenticalSteps >= 3 || maxRepeatStreakInStep >= 5 || maxRepeatWindowCountInStep >= 8) {
           const toolSummary = res.toolCalls.map((c) => c.name).join(', ') || lastRepeatToolName || 'tool'
           const msg =
             consecutiveIdenticalSteps >= 3
               ? `检测到模型连续 ${consecutiveIdenticalSteps} 步输出完全相同的回复与工具调用（${toolSummary}），已自动熔断中止本轮以避免死循环。`
-              : `检测到模型连续 ${maxRepeatStreakInStep} 次以完全相同的参数重复调用 ${lastRepeatToolName || toolSummary}，已自动熔断中止本轮以避免死循环。`
+              : maxRepeatStreakInStep >= 5
+                ? `检测到模型连续 ${maxRepeatStreakInStep} 次以相同命令/参数重复调用 ${lastRepeatToolName || toolSummary}，已自动熔断中止本轮以避免死循环。`
+                : `检测到模型在近期步骤中累计 ${maxRepeatWindowCountInStep} 次循环重复调用 ${lastRepeatToolName || toolSummary}，已自动熔断中止本轮以避免死循环。`
           renderer?.onNotice?.(msg)
           finalText = msg
           errorReason = msg
